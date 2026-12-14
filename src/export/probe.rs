@@ -1,7 +1,8 @@
 //! Export probe (3.22) — every export format against one seeded project,
 //! checked for what it promises: every paragraph present in reading order,
 //! the `--book-name`, `--status` and `--tag` scopes honoured, the EPUB
-//! reimportable, the HTML site complete, the DOCX readable. Runs the real CLI
+//! reimportable (and `--paragraph-headings` surfacing one `<h3>` per
+//! paragraph), the HTML site complete, the DOCX readable. Runs the real CLI
 //! entry points (`cli::export::run`, `cli::docx::run`,
 //! `cli::import_epub::run`) over a temp project; the PDF step runs only when
 //! `typst` is on `PATH` and is reported either way. `#[ignore]`d because it
@@ -228,6 +229,13 @@ fn check_full_book(label: &str, text: &str, problems: &mut Vec<String>, out: &mu
     // `= Title` headings shape the document (`assemble_typst_source`); the
     // chapter-built ones (EPUB/DOCX/HTML) use the chapter titles as headings
     // and strip each paragraph's leading `= Title` (`epub.rs`).
+    if label == "EPUB" {
+        for p in MAIN {
+            if text.contains(&format!("<h3>{}</h3>", p.title)) {
+                problems.push(format!("[{label}] paragraph heading `{}` emitted without --paragraph-headings", p.title));
+            }
+        }
+    }
     if matches!(label, "EPUB" | "DOCX" | "HTML") {
         // Standard manuscript format (DOCX) sets chapter headings in capitals.
         let haystack = if label == "DOCX" { text.to_uppercase() } else { text.to_string() };
@@ -379,6 +387,34 @@ fn export_probe() {
                     }
                     check_full_book("EPUB", &text, &mut problems, out);
                     out.push(format!("  [EPUB] {} entries", names.len()));
+                }
+            },
+        }
+        // ---- EPUB --paragraph-headings (3.22): scene titles as <h3> ----------
+        // The flag is `inkhaven epub` only; `export epub` and the Bund word keep
+        // the default. The "EPUB+H" label takes the flat-export branch of
+        // `check_full_book`, which wants every paragraph title present.
+        let epub_h = outdir.join("book-headings.epub");
+        match crate::cli::epub::run(&root, book, Some(&epub_h), None, None, true) {
+            Err(e) => problems.push(format!("[EPUB+H] export failed: {e}")),
+            Ok(()) => match zip_text(&epub_h) {
+                Err(e) => problems.push(format!("[EPUB+H] {e}")),
+                Ok((_names, text)) => {
+                    check_full_book("EPUB+H", &text, &mut problems, out);
+                    for p in MAIN {
+                        let h3 = format!("<h3>{}</h3>", p.title);
+                        match text.matches(&h3).count() {
+                            1 => {}
+                            n => problems.push(format!("[EPUB+H] `{h3}` appears {n} times, want 1")),
+                        }
+                    }
+                    // Night is a subchapter: its <h2> precedes Lantern's <h3>.
+                    let night = text.find("<h2>Night</h2>");
+                    let lantern = text.find("<h3>Lantern</h3>");
+                    if !matches!((night, lantern), (Some(a), Some(b)) if a < b) {
+                        problems.push(format!("[EPUB+H] subchapter <h2> must precede its paragraph <h3> ({night:?} vs {lantern:?})"));
+                    }
+                    out.push("  [EPUB+H] --paragraph-headings: one <h3> per paragraph, under the branch headings".into());
                 }
             },
         }

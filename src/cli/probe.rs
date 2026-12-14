@@ -654,6 +654,37 @@ fn mutations_probe() {
         let clean_scan = scan_classes(&root);
         out.push(format!("  [SEED] `{book_path}` / `{arrival_path}` / `{quay_path}`, `{ledger_path}`; scan {clean_scan:?}"));
 
+        // ---- stats: the read-only table over the seeded project ---------------
+        {
+            let (_cfg, store) = open(&root);
+            let h = Hierarchy::load(&store).unwrap();
+            match crate::cli::stats::render(&h, None, chrono::Utc::now()) {
+                Err(e) => note!(format!("[STATS] render failed: {e}")),
+                Ok(text) => {
+                    let rows: Vec<&str> = text.lines().filter(|l| l.starts_with("Quay") || l.starts_with("Ledger")).collect();
+                    if rows.len() != 2 {
+                        note!(format!("[STATS] expected a Quay and a Ledger row, got {rows:?}"));
+                    }
+                    if !text.contains("paragraphs:    2") {
+                        note!(format!("[STATS] summary should count 2 paragraphs:\n{text}"));
+                    }
+                    // Both bodies were written through the store: the counts are live.
+                    let words: i64 = h
+                        .iter()
+                        .filter(|n| n.kind == NodeKind::Paragraph && h.ancestors(n).iter().any(|a| a.id == book_id))
+                        .map(|n| n.word_count as i64)
+                        .sum();
+                    if words == 0 || !text.contains(&format!("total words:   {words}")) {
+                        note!(format!("[STATS] total words should be {words}:\n{text}"));
+                    }
+                    if text.contains("Help") || text.contains("Scripts") {
+                        note!("[STATS] a system book leaked into the table".into());
+                    }
+                    out.push(format!("  [STATS] 2 rows, {words} words, system books excluded"));
+                }
+            }
+        }
+
         // ---- add: chapter, paragraph, --after, book ---------------------------
         macro_rules! step {
             ($label:expr, $r:expr $(,)?) => {{

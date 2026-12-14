@@ -1,5 +1,6 @@
 //! TUI-fired hooks probe (3.22) — the lifecycle hooks the editor itself fires
-//! (`hook.on_status_promoted`, `hook.on_goal_hit`, `hook.on_streak_milestone`,
+//! (`hook.on_status_promoted` from both the manual cycle and the auto-promote
+//! on a word target, `hook.on_goal_hit`, `hook.on_streak_milestone`,
 //! `hook.on_assemble`), driven through the real `App` on a trusted temp project
 //! whose bootstrap stores every argument in a Bund variable the probe reads
 //! back. The store-fired hooks (`on_create` … `on_delete`) are covered by
@@ -142,6 +143,134 @@ fn tui_hooks_probe() {
         }
         let _ = app.save_current();
         check!(var("seen.goal").is_err(), "on_goal_hit does not re-fire while still over the line");
+
+        // ---- auto-promote on target (3.22) --------------------------------------
+        // The first save at or over the paragraph's word target promotes it one
+        // rung, writes one status_change ledger row and fires on_status_promoted
+        // once; later saves over the line do nothing until a manual cycle clears
+        // the bookkeeping, after which the next save promotes again.
+        let clear_status_vars = || {
+            for v in ["seen.status_uuid", "seen.status_from", "seen.status_to"] {
+                let _ = crate::scripting::eval(&format!("\"{v}\" var-"));
+            }
+        };
+        let promoted_to = |status: &str| -> i64 {
+            crate::progress::with_active(|s| s.status_promotions_recent(1))
+                .and_then(|r| r.ok())
+                .unwrap_or_default()
+                .into_iter()
+                .find(|(to, _)| to == status)
+                .map(|(_, n)| n)
+                .unwrap_or(0)
+        };
+        use crate::tui::status_helpers::{display_status, next_status};
+        clear_status_vars();
+        app.reload_hierarchy();
+        let status_before = app.hierarchy.get(pid).and_then(|n| n.status.clone());
+        let words_before = app.hierarchy.get(pid).map(|n| n.word_count as i64).unwrap_or(0);
+        // `word_count` on the node counts every whitespace token; the save path
+        // counts prose through `progress::count_words`, which skips markup, so
+        // the two can differ by a few words. A one-word save stays under a +4
+        // target either way, and a ten-word save clears it either way.
+        let target = (words_before + 4) as i32;
+        let set = app.set_paragraph_target_now(pid, Some(target));
+        check!(set.is_ok(), "the word target is set to {target} with {words_before} words on file ({set:?})");
+
+        if let Some(doc) = app.opened.as_mut() {
+            doc.textarea.insert_str(" One.");
+        }
+        let _ = app.save_current();
+        app.reload_hierarchy();
+        let status_below = app.hierarchy.get(pid).and_then(|n| n.status.clone());
+        check!(status_below == status_before, "a save below the target leaves the status alone ({status_below:?})");
+        check!(var("seen.status_to").is_err(), "on_status_promoted stays quiet below the target");
+
+        let rung1 = next_status(status_before.as_deref());
+        let rung1_lower = rung1.to_ascii_lowercase();
+        let ledger_before = promoted_to(&rung1_lower);
+        if let Some(doc) = app.opened.as_mut() {
+            doc.textarea.insert_str("\n\nTen more plain words carry this paragraph over its word target.\n");
+        }
+        let _ = app.save_current();
+        app.reload_hierarchy();
+        let after = app.hierarchy.get(pid).cloned();
+        check!(
+            after.as_ref().and_then(|n| n.status.as_deref()) == Some(rung1),
+            "crossing the target promoted {status_before:?} → {rung1} (got {:?})",
+            after.as_ref().and_then(|n| n.status.clone())
+        );
+        check!(
+            after.as_ref().and_then(|n| n.target_hit_at_status.as_deref()) == Some(rung1),
+            "target_hit_at_status records the rung ({:?})",
+            after.as_ref().and_then(|n| n.target_hit_at_status.clone())
+        );
+        check!(app.status.starts_with("goal-hit:"), "the status line announces the goal hit ({})", app.status);
+        check!(
+            var("seen.status_to").as_deref() == Ok(rung1_lower.as_str()),
+            "on_status_promoted carried `to` = {rung1_lower} (got {:?})",
+            var("seen.status_to")
+        );
+        let from_want = display_status(status_before.as_deref()).to_ascii_lowercase();
+        check!(
+            var("seen.status_from").as_deref() == Ok(from_want.as_str()),
+            "on_status_promoted carried `from` = {from_want} (got {:?})",
+            var("seen.status_from")
+        );
+        check!(
+            var("seen.status_uuid").as_deref() == Ok(pid.to_string().as_str()),
+            "on_status_promoted carried the paragraph's uuid"
+        );
+        let ledger_after = promoted_to(&rung1_lower);
+        check!(
+            ledger_after == ledger_before + 1,
+            "one status_change ledger row for the promotion ({ledger_before} → {ledger_after})"
+        );
+
+        // Idempotent per (paragraph, status): more words, same rung, no row, no hook.
+        clear_status_vars();
+        if let Some(doc) = app.opened.as_mut() {
+            doc.textarea.insert_str("Still over the line.");
+        }
+        let _ = app.save_current();
+        app.reload_hierarchy();
+        check!(
+            app.hierarchy.get(pid).and_then(|n| n.status.as_deref()) == Some(rung1),
+            "a second save over the target keeps {rung1}"
+        );
+        check!(var("seen.status_to").is_err(), "on_status_promoted does not re-fire at the same rung");
+        check!(promoted_to(&rung1_lower) == ledger_after, "no second ledger row at the same rung");
+
+        // A manual cycle clears the bookkeeping: the next save promotes again.
+        let cycled = app.cycle_status_single(pid);
+        app.reload_hierarchy();
+        let manual = app.hierarchy.get(pid).and_then(|n| n.status.clone());
+        check!(
+            cycled.is_ok() && app.hierarchy.get(pid).map(|n| n.target_hit_at_status.is_none()) == Some(true),
+            "a manual cycle to {manual:?} clears target_hit_at_status ({cycled:?})"
+        );
+        clear_status_vars();
+        let rung3 = next_status(manual.as_deref());
+        if let Some(doc) = app.opened.as_mut() {
+            doc.textarea.insert_str(" Again.");
+        }
+        let _ = app.save_current();
+        app.reload_hierarchy();
+        check!(
+            app.hierarchy.get(pid).and_then(|n| n.status.as_deref()) == Some(rung3),
+            "after the manual cycle the next save promotes {manual:?} → {rung3} (got {:?})",
+            app.hierarchy.get(pid).and_then(|n| n.status.clone())
+        );
+        check!(
+            var("seen.status_to").as_deref() == Ok(rung3.to_ascii_lowercase().as_str()),
+            "on_status_promoted fired again from the new rung (got {:?})",
+            var("seen.status_to")
+        );
+        // Clearing the target drops the bookkeeping too.
+        let cleared = app.set_paragraph_target_now(pid, None);
+        check!(
+            cleared.is_ok() && app.hierarchy.get(pid).map(|n| n.target_words.is_none() && n.target_hit_at_status.is_none()) == Some(true),
+            "clearing the target also clears target_hit_at_status ({cleared:?})"
+        );
 
         // ---- on_assemble ( uuid slug root_typ files_written -- ) -----------------
         // The probe book was created straight in the store; the editor's
