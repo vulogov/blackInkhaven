@@ -125,12 +125,12 @@ impl Drop for AppGuard {
 /// resets to its prior value on drop. Used inside `eval` so a
 /// panic still clears the flag and subsequent hooks fire
 /// normally.
-struct EvalGuard {
+pub(crate) struct EvalGuard {
     prev: bool,
 }
 
 impl EvalGuard {
-    fn enter() -> Self {
+    pub(crate) fn enter() -> Self {
         let prev = IN_BUND_EVAL.with(|c| c.replace(true));
         Self { prev }
     }
@@ -194,6 +194,13 @@ pub fn init_adam() -> Result<()> {
     if ADAM.get().is_some() {
         return Ok(());
     }
+    // 3.22 — the bootstrap and the Script nodes run before `ADAM` is set. A
+    // store mutation inside them (`ink.tree.add` with `store_write` enabled)
+    // fired a hook, which found no Adam yet and called `init_adam` again:
+    // unbounded recursion, a new VM and a new node per level, until the stack
+    // overflowed at project open. Marking this thread "in eval" makes those
+    // hooks short-circuit exactly as they do for an interactive script.
+    let _initialising = EvalGuard::enter();
     let mut bund = Bund::new();
     stdlib::register_ink_stdlib(&mut bund.vm)
         .map_err(|e| anyhow!("register ink stdlib: {e}"))?;
@@ -482,6 +489,14 @@ mod trust_tests {
         assert_eq!(trust_decision(&policy, &dir), TrustOutcome::Trusted);
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// 3.22 — is a lambda named `name` registered? Takes only the read lock, so
+/// `hooks::fire` can answer "nothing to run" without the write lock it would
+/// otherwise take — and deadlock on — when the hook fires from inside a
+/// key-bound lambda that is already holding it.
+pub(crate) fn hook_defined(name: &str) -> bool {
+    ADAM.get().is_some_and(|a| a.read().vm.lambdas.contains_key(name))
 }
 
 /// Run `f` with a mutable reference to Adam. Returns `None` when

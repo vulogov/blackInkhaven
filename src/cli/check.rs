@@ -224,6 +224,13 @@ fn scope_paragraphs(
         Some(pid) => {
             let id = Uuid::parse_str(pid.trim())
                 .map_err(|e| anyhow!("bad paragraph id `{pid}`: {e}"))?;
+            // 3.22 — an unknown id used to report "nothing to check" and exit 0.
+            let node = hierarchy
+                .get(id)
+                .ok_or_else(|| anyhow!("check: no paragraph with id {pid}"))?;
+            if node.kind != NodeKind::Paragraph {
+                return Err(anyhow!("check: {pid} is a {}, not a paragraph", node.kind.as_str()));
+            }
             vec![id]
         }
         None => hierarchy

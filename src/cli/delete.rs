@@ -7,6 +7,23 @@ use crate::store::Store;
 use crate::store::hierarchy::Hierarchy;
 use crate::store::node::NodeKind;
 
+/// Refuse a CLI mutation that targets the read-only Help book: `node` itself
+/// or any ancestor carries the `help` system tag. Shared by `delete`, `add`
+/// and `paragraph move|copy` (3.22 — the latter two used to accept a Help
+/// parent, and the next `import-help`/`rebuild-help` wiped the user's node).
+pub(crate) fn refuse_inside_help(h: &Hierarchy, node: &crate::store::node::Node) -> Result<()> {
+    let help = std::iter::once(node)
+        .chain(h.ancestors(node))
+        .find(|a| a.protected && a.system_tag.as_deref() == Some(crate::store::SYSTEM_TAG_HELP));
+    if let Some(help_anc) = help {
+        return Err(Error::Store(format!(
+            "`{}` lives inside the read-only Help book (`{}`)",
+            node.title, help_anc.title
+        )));
+    }
+    Ok(())
+}
+
 pub fn run(project: &Path, node_path: &str, yes: bool) -> Result<()> {
     let layout = ProjectLayout::new(project);
     layout.require_initialized()?;
@@ -24,14 +41,7 @@ pub fn run(project: &Path, node_path: &str, yes: bool) -> Result<()> {
             node.title
         )));
     }
-    if let Some(help_anc) = h.ancestors(node).into_iter().find(|a| {
-        a.protected && a.system_tag.as_deref() == Some(crate::store::SYSTEM_TAG_HELP)
-    }) {
-        return Err(Error::Store(format!(
-            "`{}` lives inside the read-only Help book (`{}`)",
-            node.title, help_anc.title
-        )));
-    }
+    refuse_inside_help(&h, node)?;
     let ids = h.collect_subtree(node.id);
     let descendant_count = ids.len().saturating_sub(1);
 

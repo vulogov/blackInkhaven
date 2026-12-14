@@ -102,7 +102,9 @@ honest about what you actually wrote.
 
 The streak is the trailing run of "writing days" (≥1 save with
 `word_delta > 0`) ending today, allowing `streak_grace_per_week`
-skipped days inside a rolling 7-day window.
+skipped days inside a rolling 7-day window. Six is the most grace a
+7-day window can mean; larger values are read as 6. A streak never
+starts before your first writing day.
 
 Today counts as soon as you save new words; until then it is
 *pending* — it neither extends the streak nor spends grace, so the

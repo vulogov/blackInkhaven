@@ -1772,11 +1772,14 @@ impl super::super::App {
         // 1.2.6+ — descent picker overlay. Renders above
         // the swim lanes when active.
         if let Some(descent) = state.descent.as_ref() {
-            let dw = (modal_w / 2).max(40).min(modal_w - 4);
-            let dh = (descent.choices.len() as u16 + 4).min(modal_h - 4);
-            let dx = rect.x + (modal_w - dw) / 2;
-            let dy = rect.y + (modal_h - dh) / 2;
-            let drect = Rect { x: dx, y: dy, width: dw, height: dh };
+            // 3.22 — sized from the clipped `rect`, not the requested modal
+            // size: on a terminal narrower than 80 columns the picker used to
+            // extend past the frame and `Clear` panicked.
+            let dw = (rect.width / 2).max(40).min(rect.width.saturating_sub(4)).max(1);
+            let dh = (descent.choices.len() as u16 + 4).min(rect.height.saturating_sub(4)).max(1);
+            let dx = rect.x + rect.width.saturating_sub(dw) / 2;
+            let dy = rect.y + rect.height.saturating_sub(dh) / 2;
+            let drect = Rect { x: dx, y: dy, width: dw, height: dh }.intersection(rect);
             f.render_widget(ratatui::widgets::Clear, drect);
             let dblock = Block::default()
                 .borders(Borders::ALL)

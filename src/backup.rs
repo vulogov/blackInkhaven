@@ -182,27 +182,37 @@ pub fn create_backup(
     let mut buf = Vec::with_capacity(8 * 1024);
     let mut done = 0usize;
     let mut progress = progress;
-    for path in to_include {
-        let rel = path
-            .strip_prefix(project_root)
-            .map_err(|e| Error::Store(format!("backup: strip prefix: {e}")))?;
-        let zip_name = rel
-            .to_str()
-            .ok_or_else(|| Error::Store(format!("backup: non-UTF8 path: {}", rel.display())))?
-            .replace(std::path::MAIN_SEPARATOR, "/");
-        zip.start_file(&zip_name, opts)
-            .map_err(|e| Error::Store(format!("backup: zip start {zip_name}: {e}")))?;
-        let mut src = std::fs::File::open(&path).map_err(Error::Io)?;
-        buf.clear();
-        src.read_to_end(&mut buf).map_err(Error::Io)?;
-        zip.write_all(&buf).map_err(Error::Io)?;
-        done += 1;
-        if let Some(cb) = progress.as_deref_mut() {
-            cb(done, total);
+    let written = (|| -> Result<()> {
+        for path in to_include {
+            let rel = path
+                .strip_prefix(project_root)
+                .map_err(|e| Error::Store(format!("backup: strip prefix: {e}")))?;
+            let zip_name = rel
+                .to_str()
+                .ok_or_else(|| Error::Store(format!("backup: non-UTF8 path: {}", rel.display())))?
+                .replace(std::path::MAIN_SEPARATOR, "/");
+            zip.start_file(&zip_name, opts)
+                .map_err(|e| Error::Store(format!("backup: zip start {zip_name}: {e}")))?;
+            let mut src = std::fs::File::open(&path)
+                .map_err(|e| Error::Store(format!("backup: open {}: {e}", path.display())))?;
+            buf.clear();
+            src.read_to_end(&mut buf)
+                .map_err(|e| Error::Store(format!("backup: read {}: {e}", path.display())))?;
+            zip.write_all(&buf).map_err(Error::Io)?;
+            done += 1;
+            if let Some(cb) = progress.as_deref_mut() {
+                cb(done, total);
+            }
         }
+        zip.finish()
+            .map_err(|e| Error::Store(format!("backup: zip finalise: {e}")))?;
+        Ok(())
+    })();
+    // 3.22 — a failure mid-archive used to leave `<name>.zip.part` behind.
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
     }
-    zip.finish()
-        .map_err(|e| Error::Store(format!("backup: zip finalise: {e}")))?;
     // Atomically publish the completed archive.
     std::fs::rename(&tmp_path, &out_path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp_path);

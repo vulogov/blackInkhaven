@@ -139,6 +139,18 @@ pub fn assemble_typst_source_profiled(
         if node.kind != NodeKind::Paragraph {
             continue;
         }
+        // 3.22 — whole-project mode (no user book to scope to) used to walk
+        // every book, so Help, the Typst skeleton, Snippets and the
+        // companions' books came out as "the manuscript". System books are
+        // never manuscript prose.
+        if root_id.is_none()
+            && hierarchy
+                .ancestors(node)
+                .iter()
+                .any(|a| a.kind == NodeKind::Book && a.system_tag.is_some())
+        {
+            continue;
+        }
         // 1.2.6+: skip event paragraphs AND any paragraph whose
         // parent is the Timeline chapter — timeline data is
         // metadata about the manuscript, not manuscript prose.

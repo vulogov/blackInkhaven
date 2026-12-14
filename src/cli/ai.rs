@@ -95,17 +95,17 @@ pub fn run(project: &Path, prompt: &str, provider: Option<&str>) -> Result<()> {
             StreamMsg::Done(_) => break,
             StreamMsg::Error(e) => {
                 let _ = stdout.write_all(b"\n");
-                eprintln!("inference error: {e}");
-                return Ok(());
+                // 3.22 — a failed request exits non-zero so scripts can tell.
+                return Err(crate::error::Error::Config(format!("inference error: {e}")));
             }
         }
     }
     if wrote_anything {
         let _ = stdout.write_all(b"\n");
+        Ok(())
     } else {
-        eprintln!("(no tokens received)");
+        Err(crate::error::Error::Config("no tokens received".into()))
     }
-    Ok(())
 }
 
 #[cfg(test)]

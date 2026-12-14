@@ -1609,7 +1609,10 @@ fn do_gaps(vm: &mut VM) -> Result<&mut VM> {
             gapmod::swadesh_100(&cfg.language),
         )
     } else {
-        let body = std::fs::read_to_string(&scope)
+        // 3.22 — a file scope is confined to the project like every other
+        // fs read; this word is `store_read` and used to open any host path.
+        let resolved = super::helpers::resolve_fs_path(tag, &scope)?;
+        let body = std::fs::read_to_string(&resolved)
             .map_err(|e| anyhow!("{tag}: scope `{scope}` is not a builtin nor a readable file: {e}"))?;
         let parsed = gapmod::ScopeFile::from_hjson(&body).map_err(|e| anyhow!("{tag}: {e}"))?;
         let nm = parsed.name.clone().unwrap_or_else(|| scope.clone());

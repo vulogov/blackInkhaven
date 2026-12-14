@@ -34,15 +34,23 @@ impl AiClient {
         // resolver keyed on the model string; without any, the stock client
         // (adapter and host from the model name) is unchanged.
         let targets = custom_targets(cfg)?;
+        // 3.22 — genai's default reqwest client has no timeouts, so a server
+        // that accepted the connection and stalled hung every request (and the
+        // blocking callers) forever. Connect quickly or fail; a stream that
+        // goes silent for three minutes is dead.
+        let mut web = genai::WebConfig::default()
+            .with_connect_timeout(std::time::Duration::from_secs(20));
+        web.read_timeout = Some(std::time::Duration::from_secs(180));
+        let builder = Client::builder().with_web_config(web);
         let client = if targets.is_empty() {
-            Client::default()
+            builder.build()
         } else {
             let resolver = ServiceTargetResolver::from_resolver_fn(
                 move |st: ServiceTarget| -> std::result::Result<ServiceTarget, genai::resolver::Error> {
                     Ok(resolve_custom_target(&targets, st))
                 },
             );
-            Client::builder().with_service_target_resolver(resolver).build()
+            builder.with_service_target_resolver(resolver).build()
         };
         Ok(Self {
             client: Arc::new(client),

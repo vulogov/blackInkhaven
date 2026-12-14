@@ -228,18 +228,27 @@ impl ProgressStore {
             };
             bl.insert(day, tw);
         }
+        // Baseline days ascending, for "the next baseline after day d".
+        let mut baseline_days: Vec<i64> = bl.keys().copied().collect();
+        baseline_days.sort_unstable();
         for i in 0..n {
             let d = today - (n as i64 - 1) + i as i64;
             let next_d_total = if d == today {
                 current_total
             } else {
-                // Use the next day's baseline as the "end" of
-                // day `d`. If the next-day baseline is missing
-                // (project wasn't open), fall back to this
-                // day's baseline (zero delta).
-                *bl.get(&(d + 1)).unwrap_or_else(|| {
-                    bl.get(&d).unwrap_or(&0)
-                })
+                // The end of day `d` is the next baseline that exists after
+                // it, or the live total when none does. 3.22 — using only
+                // `d + 1` lost the words of the last day before any gap of
+                // two or more days: Mon written, editor next opened Wed →
+                // Mon diffed against its own baseline (0), Tue had none (0),
+                // Wed started at the Mon+Tue total (0). Those words were in
+                // no cell, and the heatmap's streak disagreed with the
+                // event-based one.
+                let next = baseline_days.iter().copied().find(|&b| b > d);
+                match next {
+                    Some(b) => bl[&b],
+                    None => current_total,
+                }
             };
             // 3.22 — a day with no baseline of its own reads 0 (the project
             // wasn't open), even when the next day has one: diffing the
@@ -473,6 +482,23 @@ mod tests {
         assert_eq!(store.today_words(book, 145).unwrap(), 15);
         // No baseline for a day → that day reads as 0, not as the whole total.
         assert_eq!(store.today_words(Uuid::new_v4(), 145).unwrap(), 0);
+    }
+
+    #[test]
+    fn words_before_a_gap_land_on_their_own_day() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ProgressStore::open(&tmp.path().join("progress.duckdb")).unwrap();
+        let today = crate::dayclock::today_days();
+        let book = Uuid::new_v4();
+        // Opened Mon (100), wrote 50, closed; not opened Tue; opened Wed
+        // (=today) at 150 and wrote 20 so far.
+        store.record_baseline_at(today - 2, book, 100).unwrap();
+        store.record_baseline_at(today, book, 150).unwrap();
+        assert_eq!(store.last_n_daily(book, 170, 3).unwrap(), vec![50, 0, 20]);
+        // Not opened today yet: Mon's words are diffed against the live total.
+        let other = Uuid::new_v4();
+        store.record_baseline_at(today - 2, other, 100).unwrap();
+        assert_eq!(store.last_n_daily(other, 150, 3).unwrap(), vec![50, 0, 0]);
     }
 }
 

@@ -87,6 +87,74 @@ pub fn import_scrivener_project(
     Ok(report)
 }
 
+/// Where this item's text lives. Scrivener 3 keeps it at
+/// `Files/Data/<UUID>/content.rtf`; Scrivener 2 at `Files/Docs/<id>.rtf`
+/// with the binder's numeric id. 3.22 — only the `Files/Docs/<uuid>.rtf`
+/// shape was tried, so a real Scrivener 3 bundle imported every title
+/// with empty prose and no report entry. The first existing candidate
+/// wins; when none exists the Scrivener 3 path is returned so the
+/// caller's "missing file" handling and messages name it.
+fn locate_rtf(docs_dir: &Path, item: &BinderItem) -> PathBuf {
+    let data_dir = docs_dir
+        .parent()
+        .map(|files| files.join("Data"))
+        .unwrap_or_else(|| docs_dir.to_path_buf());
+    let upper = item.uuid.to_string().to_ascii_uppercase();
+    let mut candidates = vec![
+        data_dir.join(&upper).join("content.rtf"),
+        data_dir.join(item.uuid.to_string()).join("content.rtf"),
+        docs_dir.join(format!("{}.rtf", item.uuid)),
+    ];
+    if !item.raw_id.is_empty() {
+        candidates.push(docs_dir.join(format!("{}.rtf", item.raw_id)));
+        candidates.push(data_dir.join(&item.raw_id).join("content.rtf"));
+    }
+    candidates
+        .iter()
+        .find(|p| p.is_file())
+        .cloned()
+        .unwrap_or_else(|| candidates[0].clone())
+}
+
+#[cfg(test)]
+mod locate_tests {
+    use super::*;
+    use uuid::Uuid;
+
+    fn item(uuid: Uuid, raw_id: &str) -> BinderItem {
+        BinderItem {
+            uuid,
+            raw_id: raw_id.into(),
+            kind: "Text".into(),
+            title: "t".into(),
+            children: Vec::new(),
+            keywords: Vec::new(),
+            custom_meta: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn scrivener_3_data_layout_and_scrivener_2_numeric_ids_are_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let files = tmp.path().join("Files");
+        let docs = files.join("Docs");
+        std::fs::create_dir_all(&docs).unwrap();
+        let u = Uuid::parse_str("0f8fad5b-d9cb-469f-a165-70867728950e").unwrap();
+        // Scrivener 3: Files/Data/<UPPERCASE UUID>/content.rtf
+        let s3 = files.join("Data").join(u.to_string().to_ascii_uppercase());
+        std::fs::create_dir_all(&s3).unwrap();
+        std::fs::write(s3.join("content.rtf"), b"{\\rtf1}").unwrap();
+        assert_eq!(locate_rtf(&docs, &item(u, &u.to_string())), s3.join("content.rtf"));
+        // Scrivener 2: Files/Docs/<numeric id>.rtf, the uuid being synthetic.
+        std::fs::write(docs.join("42.rtf"), b"{\\rtf1}").unwrap();
+        let synthetic = Uuid::parse_str("11111111-2222-3333-4444-555555555555").unwrap();
+        assert_eq!(locate_rtf(&docs, &item(synthetic, "42")), docs.join("42.rtf"));
+        // Nothing on disk: the Scrivener 3 path is what the report names.
+        let missing = Uuid::parse_str("99999999-2222-3333-4444-555555555555").unwrap();
+        assert!(locate_rtf(&docs, &item(missing, "")).ends_with("content.rtf"));
+    }
+}
+
 struct WalkCtx<'a> {
     docs_dir: PathBuf,
     store: &'a Store,
@@ -270,11 +338,10 @@ impl<'a> WalkCtx<'a> {
             return Ok(());
         }
         let title = item.title.as_str();
-        let scriv_uuid = &item.uuid;
         // Convert the source RTF first. Missing file isn't fatal
         // — Scrivener routinely leaves "empty" Text items with
         // no .rtf at all; just create an empty paragraph.
-        let rtf_path = self.docs_dir.join(format!("{}.rtf", scriv_uuid));
+        let rtf_path = locate_rtf(&self.docs_dir, item);
         // Skip a symlinked .rtf: a hostile bundle could point it at an
         // out-of-bundle host file (config / credentials / source) to exfiltrate
         // its contents into the imported project. Treated like a missing file.

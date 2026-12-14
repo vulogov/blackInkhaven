@@ -157,6 +157,10 @@ The scan distinguishes:
   no bdslib content.  Warning: real data inconsistency.
 * **`missing-referenced-file`** — same shape, tagged when
   the rel-path looks malformed.
+* **`unreadable-referenced-file`** (3.22) — the file is there
+  but can't be read (permissions, a directory in its place, a
+  dangling symlink).  Warning, nothing lost, no autofix: fix
+  the permissions and re-scan.
 * **`corrupt-comments-sidecar`** — `.comments.json` that
   doesn't parse as JSON.  Warning.
 * **`bdslib-only`** — disk file missing but bdslib has

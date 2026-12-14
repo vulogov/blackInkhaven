@@ -272,10 +272,18 @@ impl DocumentStorage {
         self.meta.add_json_with_id(id, metadata.clone())?;
 
         let content_text = String::from_utf8_lossy(content).into_owned();
-        self.vectors.store_documents_batch(&[
+        // 3.22 — an embedding failure (no cached model offline, a dimension
+        // mismatch after `embeddings.model` changed) used to leave the row
+        // committed while the caller saw an error and retried into a
+        // duplicate. Undo the row so the store matches what was reported.
+        if let Err(e) = self.vectors.store_documents_batch(&[
             (&format!("{id_str}:meta"), metadata),
             (&format!("{id_str}:content"), serde_json::json!(content_text)),
-        ])?;
+        ]) {
+            let _ = self.meta.drop_json(id);
+            let _ = self.blobs.drop_blob(id);
+            return Err(e);
+        }
         Ok(id)
     }
 
@@ -382,7 +390,7 @@ impl DocumentStorage {
     pub fn search_document_text(&self, query: &str, limit: usize) -> Result<Vec<JsonValue>> {
         // Over-fetch so :meta and :content slots compete fairly
         // (matches bdslib's behaviour: pool of 4×limit candidates).
-        let pool = limit.max(1) * 4;
+        let pool = limit.clamp(1, 2_500) * 4; // bounded: the HNSW beam caps at MAX_OVERSEARCH
         let candidates = self
             .vectors
             .search_json(&serde_json::json!(query), pool)?;
@@ -399,7 +407,7 @@ impl DocumentStorage {
         limit: usize,
         keep: &dyn Fn(Uuid) -> bool,
     ) -> Result<Vec<JsonValue>> {
-        let pool = limit.max(1) * 4;
+        let pool = limit.clamp(1, 2_500) * 4; // bounded: the HNSW beam caps at MAX_OVERSEARCH
         let keep_slot = |slot_id: &str| Uuid::parse_str(strip_suffix(slot_id)).is_ok_and(keep);
         let candidates = self
             .vectors

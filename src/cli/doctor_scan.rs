@@ -59,6 +59,12 @@ pub enum ScanClass {
     /// Kept as a separate class so the user can
     /// see the path-malformation pattern.
     MissingReferencedFile,
+    /// 3.22 — the paragraph's file exists but could not be read
+    /// (permissions, a directory in its place, a dangling symlink).
+    /// Nothing is lost; no autofix — this used to be reported as
+    /// `missing-referenced-file`, whose autofix deleted the row and
+    /// left the prose on disk as an orphan.
+    UnreadableReferencedFile,
     /// `<paragraph>.comments.json` doesn't parse as
     /// JSON.  User comments unreadable.
     CorruptCommentsSidecar,
@@ -207,6 +213,7 @@ impl ScanClass {
             ScanClass::ZeroByteFile => "zero-byte-file",
             ScanClass::OrphanParagraphRow => "orphan-paragraph-row",
             ScanClass::MissingReferencedFile => "missing-referenced-file",
+            ScanClass::UnreadableReferencedFile => "unreadable-referenced-file",
             ScanClass::CorruptCommentsSidecar => "corrupt-comments-sidecar",
             ScanClass::BdslibOnly => "bdslib-only",
             ScanClass::DroppedCharacter => "dropped-character",
@@ -234,6 +241,7 @@ impl ScanClass {
             "zero-byte-file" => ScanClass::ZeroByteFile,
             "orphan-paragraph-row" => ScanClass::OrphanParagraphRow,
             "missing-referenced-file" => ScanClass::MissingReferencedFile,
+            "unreadable-referenced-file" => ScanClass::UnreadableReferencedFile,
             "corrupt-comments-sidecar" => ScanClass::CorruptCommentsSidecar,
             "bdslib-only" => ScanClass::BdslibOnly,
             "dropped-character" => ScanClass::DroppedCharacter,
@@ -256,10 +264,11 @@ impl ScanClass {
         })
     }
 
-    pub const ALL: [ScanClass; 21] = [
+    pub const ALL: [ScanClass; 22] = [
         ScanClass::ZeroByteFile,
         ScanClass::OrphanParagraphRow,
         ScanClass::MissingReferencedFile,
+        ScanClass::UnreadableReferencedFile,
         ScanClass::CorruptCommentsSidecar,
         ScanClass::BdslibOnly,
         ScanClass::DroppedCharacter,
@@ -1133,11 +1142,11 @@ fn scan_orphans_and_missing(
             }
             Err(e) => {
                 out.push(ScanFinding {
-                    class: ScanClass::MissingReferencedFile,
+                    class: ScanClass::UnreadableReferencedFile,
                     severity: ScanSeverity::Warning,
                     path: Some(abs.display().to_string()),
                     detail: format!(
-                        "paragraph row `{}` -> {}: {e}",
+                        "paragraph row `{}` -> {} exists but can't be read ({e}) — fix permissions; not deleted by autofix",
                         node.slug,
                         abs.display(),
                     ),
@@ -1366,6 +1375,10 @@ pub fn apply_fix_with(
         | ScanClass::SiblingSlugCollision
         | ScanClass::DuplicateSystemBook => Err(Error::Store(format!(
             "no autofix yet for class `{}` — referential-integrity repair is detection-only in this release",
+            finding.class.slug(),
+        ))),
+        ScanClass::UnreadableReferencedFile => Err(Error::Store(format!(
+            "no autofix for `{}` — the file is there but unreadable; fix its permissions and re-scan",
             finding.class.slug(),
         ))),
         // 3.22 — kept on purpose for the snapshot browser; pruning is explicit.

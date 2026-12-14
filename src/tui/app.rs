@@ -1281,7 +1281,7 @@ mod book_info_tests {
     fn filter_functions_substring_match() {
         let m: Vec<&'static str> = filter_functions("image").iter().map(|f| f.name).collect();
         assert!(m.contains(&"image"), "got: {m:?}");
-        assert!(m.contains(&"figure") == false || true);
+        assert!(!m.contains(&"heading"), "a substring filter must not match unrelated names: {m:?}");
     }
 
     #[test]
@@ -4130,6 +4130,19 @@ impl App {
             }
             _ => false,
         };
+        // A book created this session has no baseline for today, so its
+        // per-book "today" read 0 until tomorrow (3.22). It started today at
+        // 0; `ON CONFLICT DO NOTHING` keeps the project row untouched.
+        if let Some((known, _)) = self.progress_last_totals.as_ref() {
+            let fresh: Vec<(Uuid, i64)> = per_book_vec
+                .iter()
+                .filter(|(id, _)| !known.iter().any(|(k, _)| k == id))
+                .map(|(id, _)| (*id, 0))
+                .collect();
+            if !fresh.is_empty() {
+                crate::progress::capture_today_baselines(&fresh, project_total);
+            }
+        }
         self.progress_day = Some(today);
         self.progress_last_totals = Some((per_book_vec.clone(), project_total));
         let prev = self.progress_cache.clone();
@@ -4296,6 +4309,7 @@ impl App {
             self.pump_help_search();
             self.pump_bg_job();
             self.tick_autosave();
+            self.tick_progress_rollover();
             self.tick_crash_mirror();
             self.tick_health_pump();
             self.tick_fact_check();
@@ -4427,6 +4441,22 @@ impl App {
             Focus::Ai | Focus::AiPrompt => self.ai_input.insert_str(&text),
             Focus::SearchBar => self.search_input.insert_str(&text),
             Focus::Tree => {}
+        }
+    }
+
+    /// 3.22 — notice midnight without waiting for a save. The rollover
+    /// capture in `refresh_progress_cache` only ran from the save paths, so
+    /// an editor left open overnight showed yesterday's "today" in the
+    /// status bar all morning and, across two idle midnights, never captured
+    /// the skipped day's baseline. One cheap comparison per tick; the
+    /// refresh itself runs once per day boundary.
+    fn tick_progress_rollover(&mut self) {
+        if self
+            .progress_day
+            .is_some_and(|d| d != crate::dayclock::today_days())
+        {
+            self.refresh_progress_cache();
+            self.needs_redraw = true;
         }
     }
 
@@ -5064,7 +5094,20 @@ impl App {
                 match (result, pending) {
                     (Ok(raw), Some((word, lang, row, start_col, end_col))) => {
                         let suggestions = parse_ai_thesaurus(&raw, &word);
-                        if suggestions.is_empty() {
+                        // 3.22 — the span was captured before the round trip;
+                        // if the text there changed (typing, another paragraph
+                        // opened) a replacement would cut the wrong characters.
+                        let still_there = self.opened.as_ref().is_some_and(|d| {
+                            d.textarea.lines().get(row).is_some_and(|line| {
+                                line.chars().skip(start_col).take(end_col.saturating_sub(start_col)).collect::<String>()
+                                    == word
+                            })
+                        });
+                        if !still_there {
+                            self.status = format!(
+                                "thesaurus: `{word}` moved while the AI call ran — place the cursor on it and ask again"
+                            );
+                        } else if suggestions.is_empty() {
                             self.status = format!("`{word}` — no thesaurus suggestions ({lang} · AI)");
                         } else if !matches!(self.modal, Modal::None) {
                             // The user moved on to another panel while the
@@ -5817,6 +5860,15 @@ impl App {
 
         // Modal eats every other key.
         if !matches!(self.modal, Modal::None) {
+            // 3.22 — modal completions (find/replace, goto, thesaurus, snippet
+            // picker) edit `self.opened`; with the split's right pane focused
+            // that was the wrong buffer. Same swap as `handle_editor_key`.
+            if self.secondary_focused && self.secondary.is_some() {
+                std::mem::swap(&mut self.opened, &mut self.secondary);
+                let r = self.handle_modal_key(key);
+                std::mem::swap(&mut self.opened, &mut self.secondary);
+                return r;
+            }
             return self.handle_modal_key(key);
         }
 
@@ -9690,8 +9742,13 @@ impl App {
         };
         self.modal = Modal::None;
         // Reload the open paragraph if it was among the rewritten ones.
+        // 3.22 — `load_paragraph` is a no-op for the already-open id, so the
+        // stale buffer stayed and the next save wrote the old text back over
+        // the replacement. Close it first so the file is really re-read.
         if let Some(open_id) = self.opened.as_ref().map(|d| d.id) {
             if selected.iter().any(|pm| pm.para_id == open_id) {
+                self.snapshot_open_paragraph_cursor();
+                self.opened = None;
                 let _ = self.open_paragraph_by_uuid(open_id);
             }
         }
@@ -9722,6 +9779,14 @@ impl App {
         // 1.2.22 R.3 — project (book) scope: scan the whole manuscript
         // and open the per-match review instead of the in-buffer search.
         if scope_book {
+            // 3.22 — the scan reads store bodies; unsaved edits in the open
+            // buffer would be missed and then overwrite the result.
+            if self.opened.as_ref().is_some_and(|d| d.dirty) {
+                if let Err(e) = self.save_current() {
+                    self.status = format!("book replace: save first failed: {e}");
+                    return;
+                }
+            }
             match replace_with {
                 Some(repl) => self.open_replace_review(
                     pattern,
@@ -9883,6 +9948,11 @@ impl App {
     }
 
     fn do_replace_current(&mut self) {
+        // 3.22 — the match list goes stale as soon as the buffer changes
+        // (typing between Ctrl+R and Ctrl+X, the automatic first replacement
+        // in `commit_find`): re-scan before cutting so the span is the text
+        // the pattern actually matches, not whatever now sits at those columns.
+        self.refresh_search_after_edit();
         let (row, col_start, col_end, replacement) = {
             let Some(doc) = self.opened.as_ref() else {
                 return;
@@ -9910,6 +9980,14 @@ impl App {
         doc.textarea.cut();
         doc.textarea.insert_str(&replacement);
         doc.dirty = true;
+        // Continue from the cursor (just past the inserted text) so a
+        // replacement that itself contains the pattern (`Ann` → `Anna`) is
+        // not the next match.
+        let cursor = doc.textarea.cursor();
+        self.refresh_search_after_edit();
+        if let Some(state) = self.opened.as_mut().and_then(|d| d.search.as_mut()) {
+            state.seed_from_cursor(cursor);
+        }
     }
 
     fn refresh_search_after_edit(&mut self) {
@@ -9926,21 +10004,35 @@ impl App {
     }
 
     fn replace_all_remaining(&mut self) {
+        // 3.22 — one scan of the current buffer, applied from the last match
+        // to the first so earlier spans stay valid. The old loop re-scanned
+        // after every replacement and matched inside its own output when the
+        // replacement contained the pattern (`Ann` → `Anna`): 100 000
+        // iterations, a multi-second freeze and a paragraph full of `a`s.
+        self.refresh_search_after_edit();
+        let plan: Option<(Vec<(usize, usize, usize)>, String)> = self
+            .opened
+            .as_ref()
+            .and_then(|d| d.search.as_ref())
+            .and_then(|s| {
+                let replacement = s.replace_with.clone()?;
+                let spans = s.matches.iter().map(|m| (m.row, m.col_start, m.col_end)).collect();
+                Some((spans, replacement))
+            });
         let mut count = 0;
-        loop {
-            let has_any = self
-                .opened
-                .as_ref()
-                .and_then(|d| d.search.as_ref())
-                .map_or(false, |s| !s.matches.is_empty());
-            if !has_any {
-                break;
+        if let (Some((spans, replacement)), Some(doc)) = (plan, self.opened.as_mut()) {
+            for (row, col_start, col_end) in spans.into_iter().rev() {
+                doc.textarea
+                    .move_cursor(CursorMove::Jump(row as u16, col_start as u16));
+                doc.textarea.start_selection();
+                doc.textarea
+                    .move_cursor(CursorMove::Jump(row as u16, col_end as u16));
+                doc.textarea.cut();
+                doc.textarea.insert_str(&replacement);
+                count += 1;
             }
-            self.do_replace_current();
-            self.refresh_search_after_edit();
-            count += 1;
-            if count > 100_000 {
-                break;
+            if count > 0 {
+                doc.dirty = true;
             }
         }
         if let Some(doc) = self.opened.as_mut() {
@@ -24205,6 +24297,9 @@ impl App {
     }
 
     fn open_writing_streak_heatmap(&mut self) {
+        // The heatmap reads baselines live; make sure today's exists and the
+        // cached total is current before diffing against it.
+        self.refresh_progress_cache();
         let project_total = self
             .progress_cache
             .as_ref()
@@ -31335,14 +31430,18 @@ impl App {
         for c in prefill.chars() {
             input.insert_char(c);
         }
-        self.modal = Modal::TimelineEditEventPrompt { input, event_id };
+        self.modal = Modal::TimelineEditEventPrompt {
+            input,
+            event_id,
+            prefill: (start_str, end_str),
+        };
         self.status =
             "edit event: <start> | <end> | <track> · empty middle = no end · Enter commits · Esc cancels".into();
     }
 
     fn commit_edit_event_metadata(&mut self) {
         let taken = std::mem::replace(&mut self.modal, Modal::None);
-        let Modal::TimelineEditEventPrompt { input, event_id } = taken else {
+        let Modal::TimelineEditEventPrompt { input, event_id, prefill } = taken else {
             return;
         };
         let raw = input.as_str().to_owned();
@@ -31359,15 +31458,30 @@ impl App {
         let cal = crate::timeline::Calendar::from_config(
             self.cfg.timeline.calendar.clone(),
         );
-        let (start_point, precision) = match cal.parse(&start_str) {
-            Ok(pp) => pp,
-            Err(e) => {
-                self.status = format!("edit event: bad start `{start_str}`: {e}");
-                return;
+        let stored = self
+            .hierarchy
+            .get(event_id)
+            .and_then(|n| n.event.as_ref())
+            .map(|ev| (ev.start_ticks, ev.end_ticks, ev.precision));
+        // 3.22 — an untouched start keeps its ticks and precision: the
+        // display form is lossy (Season/Week/Hour show as a month or day),
+        // so re-parsing it on a plain Enter moved the event.
+        let (start_point, precision) = match stored {
+            Some((ticks, _, prec)) if start_str == prefill.0 => {
+                (crate::timeline::TimelinePoint::from_ticks(ticks), prec)
             }
+            _ => match cal.parse(&start_str) {
+                Ok(pp) => pp,
+                Err(e) => {
+                    self.status = format!("edit event: bad start `{start_str}`: {e}");
+                    return;
+                }
+            },
         };
         let end_ticks: Option<i64> = if end_str.is_empty() {
             None
+        } else if let Some((_, end, _)) = stored.filter(|_| end_str == prefill.1) {
+            end
         } else {
             match cal.parse(&end_str) {
                 Ok((p, _)) => Some(p.ticks()),

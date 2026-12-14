@@ -214,19 +214,25 @@ fn emit_styled_line(
     // prose is `*`, `_`, `#` at line start. Inside a `[…]` content
     // argument an unbalanced `]` would end the argument, so square
     // brackets are escaped there too.
+    // 3.22 — `//` starts a Typst line comment (a URL swallowed the rest of
+    // the line) and an unmatched `]` is a syntax error even outside a
+    // content block, so both are escaped everywhere.
+    let mut prev = '\0';
     for c in trimmed.chars() {
         match c {
-            '*' | '_' | '#' | '@' | '<' | '>' | '$' | '\\' => {
+            '*' | '_' | '#' | '@' | '<' | '>' | '$' | '\\' | '[' | ']' => {
                 out.push('\\');
                 out.push(c);
             }
-            '[' | ']' if in_content_block => {
+            '/' if prev == '/' => {
                 out.push('\\');
                 out.push(c);
             }
             _ => out.push(c),
         }
+        prev = c;
     }
+    let _ = in_content_block;
     if italic {
         out.push('_');
     }
@@ -294,6 +300,16 @@ fn strip_to_plain_text(rtf_bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn urls_and_brackets_survive_as_typst_text() {
+        // 3.22 — `//` opened a Typst line comment (the rest of the line
+        // vanished) and a stray `]` was a syntax error.
+        let rtf = b"{\\rtf1\\ansi\\pard See https://example.com/x for the [note].\\par}";
+        let out = rtf_to_typst(rtf).unwrap();
+        assert!(out.contains("https:/\\/example.com/x"), "{out}");
+        assert!(out.contains("\\[note\\]"), "{out}");
+    }
 
     #[test]
     fn empty_rtf() {

@@ -267,6 +267,13 @@ fn escape_prose_span(s: &str) -> String {
 
 /// Escape the characters typst treats as markup so prose
 /// renders literally.
+/// A title inside a content argument (`#upper[…]`): everything `escape_typst`
+/// handles plus the brackets, since an unmatched `]` ends the argument
+/// (3.22 — a chapter titled `Part 1]` failed the build).
+fn escape_title(s: &str) -> String {
+    escape_typst(s).replace('[', "\\[").replace(']', "\\]")
+}
+
 fn escape_typst(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -311,7 +318,7 @@ pub fn build_typst(meta: &ManuscriptMeta, chapters: &[ManuscriptChapter]) -> Str
     // Title, ~1/3 down, centred.
     s.push_str("  #v(3in)\n");
     s.push_str("  #align(center)[\n");
-    s.push_str(&format!("    #upper[{}]\n\n", escape_typst(&meta.title)));
+    s.push_str(&format!("    #upper[{}]\n\n", escape_title(&meta.title)));
     s.push_str("    by\n\n");
     s.push_str(&format!("    {}\n", escape_typst(&meta.byline)));
     s.push_str("  ]\n");
@@ -334,7 +341,7 @@ pub fn build_typst(meta: &ManuscriptMeta, chapters: &[ManuscriptChapter]) -> Str
         s.push_str("#v(12%)\n");
         s.push_str(&format!(
             "#align(center)[#upper[{}]]\n",
-            escape_typst(&ch.title),
+            escape_title(&ch.title),
         ));
         s.push_str("#v(3em)\n\n");
         for para in &ch.paragraphs {

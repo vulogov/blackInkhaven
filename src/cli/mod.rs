@@ -6776,16 +6776,72 @@ fn command_mutates(command: &Command) -> bool {
             | Command::ImportTypstHelp
             | Command::RebuildHelp { .. }
             | Command::Recover { .. }
-            | Command::Event(EventCommand::Add { .. } | EventCommand::Set { .. })
+            | Command::Doctor { autofix: true, .. }
+            | Command::Event(
+                EventCommand::Add { .. }
+                    | EventCommand::Set { .. }
+                    | EventCommand::LinkCharacter { .. }
+                    | EventCommand::LinkPlace { .. }
+            )
             | Command::Snapshots(SnapshotsCommand::Prune { .. })
             | Command::Sources(SourcesCommand::Import { .. })
             | Command::Thread(ThreadCommand::Add { .. })
+            | Command::Canon(
+                CanonCommand::Ground { .. }
+                    | CanonCommand::Unground { .. }
+                    | CanonCommand::Reground { .. }
+                    | CanonCommand::Compact { .. }
+                    | CanonCommand::Commit { .. }
+                    | CanonCommand::Merge { .. }
+                    | CanonCommand::Harvest { .. }
+                    | CanonCommand::Accept { .. }
+                    | CanonCommand::Discard { .. }
+            )
+            | Command::Graph {
+                cmd: GraphCommand::Rebuild { .. }
+                    | GraphCommand::Promote { .. }
+                    | GraphCommand::Dismiss { .. }
+                    | GraphCommand::Link { .. },
+            }
+            | Command::Facts(
+                FactsCommand::Init { .. } | FactsCommand::Import { .. } | FactsCommand::Extract { .. }
+            )
+            | Command::Plan(
+                PlanCommand::Init { .. }
+                    | PlanCommand::Map { .. }
+                    | PlanCommand::Unmap { .. }
+                    | PlanCommand::Scaffold { .. }
+                    | PlanCommand::Scene {
+                        cmd: PlanSceneCommand::Add { .. }
+                            | PlanSceneCommand::Set { .. }
+                            | PlanSceneCommand::Remove { .. }
+                            | PlanSceneCommand::Scaffold { .. },
+                    }
+                    | PlanCommand::Sequel {
+                        cmd: PlanSequelCommand::Add { .. }
+                            | PlanSequelCommand::Set { .. }
+                            | PlanSequelCommand::Remove { .. },
+                    }
+            )
+            | Command::Submission(_)
+            | Command::Terms(TermsCommand::Suggest { .. })
             | Command::Language(
                 LanguageCommand::Init { .. }
                     | LanguageCommand::AddWord { .. }
                     | LanguageCommand::RemoveWord { .. }
                     | LanguageCommand::SortDictionary { .. }
                     | LanguageCommand::Import { .. }
+                    | LanguageCommand::DefineRule { .. }
+                    | LanguageCommand::Scaffold { .. }
+                    | LanguageCommand::Igt { .. }
+                    | LanguageCommand::Hypothesize { .. }
+                    | LanguageCommand::HypothesisStatus { .. }
+                    | LanguageCommand::Translate { .. }
+                    | LanguageCommand::Remember { .. }
+                    | LanguageCommand::IdiomAdd { .. }
+                    | LanguageCommand::MetaphorAdd { .. }
+                    | LanguageCommand::LinkPlace { .. }
+                    | LanguageCommand::LinkCharacter { .. }
             )
     )
 }

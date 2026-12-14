@@ -49,6 +49,9 @@ fn run(project: &Path, src_path: &str, dest_path: &str, is_move: bool) -> Result
     } else {
         Some(dest.id)
     };
+    if let Some(p) = dest_parent.and_then(|id| h.get(id)) {
+        super::delete::refuse_inside_help(&h, p)?;
+    }
 
     if is_move {
         store.move_node_to_parent(&cfg, &h, src_id, dest_parent)?;

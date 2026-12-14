@@ -451,11 +451,15 @@ fn emit_glossary(
 
     let esc = |s: &str| -> String {
         let mut o = String::with_capacity(s.len());
+        let mut prev = '\0';
         for c in s.chars() {
-            if matches!(c, '#' | '*' | '_' | '`' | '$' | '@' | '<' | '>' | '\\' | '[' | ']') {
+            if matches!(c, '#' | '*' | '_' | '`' | '$' | '@' | '<' | '>' | '\\' | '[' | ']')
+                || (c == '/' && prev == '/')
+            {
                 o.push('\\');
             }
             o.push(c);
+            prev = c;
         }
         o
     };

@@ -268,17 +268,18 @@ fn do_ink_story_render(vm: &mut VM) -> Result<&mut VM> {
     if book_name.trim().is_empty() {
         return Err(anyhow!("{tag}: empty book-name"));
     }
+    // Expand `~/` like the other fs writers in inkhaven, then confine to the
+    // project like every other fs writer (3.22 — this word skipped the
+    // sandbox and could overwrite any host file with `fs_write` enabled).
+    let expanded: String = match path_str.strip_prefix("~/") {
+        Some(rest) => match std::env::var_os("HOME") {
+            Some(home) => std::path::PathBuf::from(home).join(rest).to_string_lossy().into_owned(),
+            None => path_str.clone(),
+        },
+        None => path_str.clone(),
+    };
+    let dest = super::helpers::resolve_fs_path(tag, &expanded)?;
     with_app(tag, |app| {
-        // Expand `~/` like the other fs writers in inkhaven.
-        let dest: std::path::PathBuf =
-            if let Some(rest) = path_str.strip_prefix("~/") {
-                match std::env::var_os("HOME") {
-                    Some(home) => std::path::PathBuf::from(home).join(rest),
-                    None => std::path::PathBuf::from(&path_str),
-                }
-            } else {
-                std::path::PathBuf::from(&path_str)
-            };
         app.ink_story_render_to_path(&book_name, &dest)
             .map_err(|e| anyhow!("{tag}: {e}"))?;
         Ok(())

@@ -671,6 +671,11 @@ pub(super) enum Modal {
     TimelineEditEventPrompt {
         input: TextInput,
         event_id: Uuid,
+        /// 3.22 — the `start | end` text the prompt opened with. A field the
+        /// writer did not touch keeps its stored ticks and precision instead
+        /// of being re-derived from the display form, which is lossy (a
+        /// Season/Week/Hour precision formats as a month or day).
+        prefill: (String, String),
     },
     /// 1.2.6+ — side-by-side diff review before a buffer-
     /// replacing AI apply lands. Built by `apply_inference`

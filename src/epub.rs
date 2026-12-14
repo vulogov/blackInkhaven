@@ -382,12 +382,22 @@ fn convert_delim(s: &str, delim: char, tag: &str) -> String {
     let chars: Vec<char> = s.chars().collect();
     let mut out = String::new();
     let mut i = 0;
+    // 3.22 — Typst only reads `*`/`_` as emphasis outside a word, so match
+    // that: the opener must not follow a letter or digit, the closer must
+    // not precede one, and the inner text can't start or end with a space.
+    // `my_var_name` and `2 * 3 * 4` used to come out as emphasis here.
+    let is_word = |j: usize| chars.get(j).is_some_and(|c| c.is_alphanumeric());
     while i < chars.len() {
-        if chars[i] == delim {
+        if chars[i] == delim && !(i > 0 && is_word(i - 1)) {
             // Find the closing delimiter.
-            if let Some(close) = (i + 1..chars.len()).find(|&j| chars[j] == delim) {
+            if let Some(close) = (i + 1..chars.len())
+                .find(|&j| chars[j] == delim && !is_word(j + 1))
+            {
                 let inner: String = chars[i + 1..close].iter().collect();
-                if !inner.is_empty() {
+                let tidy = !inner.is_empty()
+                    && !inner.starts_with(char::is_whitespace)
+                    && !inner.ends_with(char::is_whitespace);
+                if tidy {
                     out.push_str(&format!("<{tag}>{inner}</{tag}>"));
                     i = close + 1;
                     continue;
@@ -410,6 +420,10 @@ pub fn escape_xml(s: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
+            // 3.22 — XML 1.0 forbids C0 controls other than tab/LF/CR even
+            // when escaped; a form feed pasted from Word made the chapter
+            // XHTML not well-formed and strict readers refused the book.
+            '\u{0}'..='\u{8}' | '\u{B}' | '\u{C}' | '\u{E}'..='\u{1F}' => {}
             _ => out.push(c),
         }
     }
@@ -647,6 +661,22 @@ mod tests {
     #[test]
     fn inline_converts_strong() {
         assert_eq!(inline("a *word* b"), "a <strong>word</strong> b");
+    }
+
+    #[test]
+    fn word_internal_delimiters_are_not_emphasis() {
+        // 3.22 — Typst only reads `*`/`_` as markup outside a word.
+        assert_eq!(convert_delim("my_var_name", '_', "em"), "my_var_name");
+        assert_eq!(convert_delim("2 * 3 * 4", '*', "strong"), "2 * 3 * 4");
+        assert_eq!(convert_delim("a *bold* word", '*', "strong"), "a <strong>bold</strong> word");
+        assert_eq!(convert_delim("_lead_ and tail_", '_', "em"), "<em>lead</em> and tail_");
+    }
+
+    #[test]
+    fn control_characters_are_dropped_from_xml() {
+        // 3.22 — a form feed made the chapter XHTML not well-formed.
+        assert_eq!(escape_xml("a\u{c}b\u{0}c\td"), "abc\td");
+        assert_eq!(escape_xml("line\r\nnext"), "line\r\nnext");
     }
 
     #[test]
