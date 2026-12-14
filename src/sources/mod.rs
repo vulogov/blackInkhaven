@@ -157,7 +157,22 @@ impl BibEntry {
 
     /// Whether this entry is usable (has a non-empty key).
     pub fn is_valid(&self) -> bool {
-        !self.key.trim().is_empty()
+        is_valid_key(self.key.trim())
+    }
+
+    /// 3.22 — why this entry would be skipped at compile time, for reports.
+    /// `None` when the key is fine.
+    pub fn key_problem(&self) -> Option<String> {
+        let key = self.key.trim();
+        if key.is_empty() {
+            return Some("no citation key".to_string());
+        }
+        if !is_valid_key(key) {
+            return Some(format!(
+                "key `{key}` is not a valid citation key (a letter, then letters, digits, `_`, `:` or `-`)"
+            ));
+        }
+        None
     }
 
     /// Serialise to an HJSON paragraph body (the on-disk citation format).
@@ -239,12 +254,46 @@ impl BibEntry {
     }
 }
 
-/// Compile a list of entries into one `sources.bib` string, skipping invalid
-/// (keyless) entries. Returns the count of entries emitted alongside the text.
+/// 3.22 — a citation key as Typst's `@key` grammar (and BibTeX) accept it: a
+/// letter, then letters, digits, `_`, `:` or `-`. A key with a space, comma or
+/// brace used to be written verbatim into `sources.bib`, where it broke the
+/// whole bibliography and so the whole build.
+pub fn is_valid_key(key: &str) -> bool {
+    let mut chars = key.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '-'))
+}
+
+/// Compile a list of entries into one `sources.bib` string, skipping entries
+/// without a valid key and keeping the first of any entries that share a key
+/// (BibTeX refuses a duplicate). Returns the count of entries emitted
+/// alongside the text; [`bibtex_problems`] explains what was left out.
 pub fn compile_bibtex(entries: &[BibEntry]) -> (String, usize) {
-    let valid: Vec<&BibEntry> = entries.iter().filter(|e| e.is_valid()).collect();
+    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let valid: Vec<&BibEntry> = entries
+        .iter()
+        .filter(|e| e.is_valid() && seen.insert(e.key.trim()))
+        .collect();
     let body = valid.iter().map(|e| e.to_bibtex()).collect::<Vec<_>>().join("\n");
     (body, valid.len())
+}
+
+/// 3.22 — one line per entry [`compile_bibtex`] leaves out, naming the entry
+/// by title so the author can find it: an invalid key, or a key already used
+/// by an earlier entry.
+pub fn bibtex_problems(entries: &[BibEntry]) -> Vec<String> {
+    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for e in entries {
+        let title = e.title.trim();
+        let who = if title.is_empty() { String::new() } else { format!(" (`{title}`)") };
+        if let Some(p) = e.key_problem() {
+            out.push(format!("{p}{who} — skipped"));
+        } else if !seen.insert(e.key.trim()) {
+            out.push(format!("key `{}` is used twice{who} — second entry skipped", e.key.trim()));
+        }
+    }
+    out
 }
 
 /// SOURCES-2 — serialize entries to a CSL-JSON array (the inverse of the Research
@@ -721,6 +770,44 @@ fn parse_bibtex_entry(etype: &str, inner: &str) -> Option<BibEntry> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn keys_follow_the_typst_label_grammar() {
+        use super::is_valid_key;
+        for ok in ["smith2024", "doe:2023b", "nguyen-1999", "A_b"] {
+            assert!(is_valid_key(ok), "{ok}");
+        }
+        for bad in ["", "Smith 2020", "2024smith", "a,b", "x}y", "ünïcode", "@smith"] {
+            assert!(!is_valid_key(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn bad_and_duplicate_keys_are_left_out_and_explained() {
+        use super::{bibtex_problems, compile_bibtex, BibEntry};
+        let mk = |key: &str, title: &str| BibEntry {
+            key: key.into(),
+            title: title.into(),
+            ..BibEntry::default()
+        };
+        let entries = vec![
+            mk("smith2020", "First"),
+            mk("Smith 2020", "Spaced"),
+            mk("smith2020", "Again"),
+            mk("", "Keyless"),
+            mk("doe2021", "Second"),
+        ];
+        let (bib, n) = compile_bibtex(&entries);
+        assert_eq!(n, 2, "{bib}");
+        assert_eq!(bib.matches("@misc{").count(), 2, "{bib}");
+        assert!(bib.contains("@misc{smith2020,") && bib.contains("@misc{doe2021,"), "{bib}");
+        assert!(!bib.contains("Smith 2020"), "{bib}");
+        let problems = bibtex_problems(&entries);
+        assert_eq!(problems.len(), 3, "{problems:?}");
+        assert!(problems[0].contains("Smith 2020") && problems[0].contains("Spaced"), "{problems:?}");
+        assert!(problems[1].contains("used twice") && problems[1].contains("Again"), "{problems:?}");
+        assert!(problems[2].contains("no citation key") && problems[2].contains("Keyless"), "{problems:?}");
+    }
+
     use super::*;
 
     // HJSON entries are multi-line (one field per line) — unquoted strings run

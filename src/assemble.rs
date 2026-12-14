@@ -245,12 +245,16 @@ fn collect_and_emit_sources(
         // heading; strip it before parsing HJSON.
         let body = strip_leading_heading(&raw);
         if let Some(e) = crate::sources::BibEntry::from_hjson(&body) {
-            if e.is_valid() {
-                entries.push(e);
-            }
+            entries.push(e);
         }
     }
 
+    // 3.22 — an entry with a bad or duplicate key is left out of `sources.bib`
+    // (where it used to break the whole bibliography); `sources check` reports
+    // the same list to the author.
+    for problem in crate::sources::bibtex_problems(&entries) {
+        tracing::warn!(target: "inkhaven::assemble", "sources.bib: {problem}");
+    }
     let (text, count) = crate::sources::compile_bibtex(&entries);
     if count == 0 {
         return Ok(0);
@@ -528,6 +532,24 @@ fn emit_snippets_directory(
         .collect();
     if nodes.is_empty() {
         return Ok(0);
+    }
+    // 3.22 — slugs are only unique among siblings, but the sidecar is flat:
+    // two snippets slugged `warning` under different Snippets chapters used to
+    // silently overwrite each other, and `#include "…/snippets/warning.typ"`
+    // picked up whichever was written last. Refuse to build until one is
+    // renamed (`inkhaven snippets check` lists them too).
+    let mut first_by_slug: std::collections::HashMap<&str, &Node> = Default::default();
+    for n in &nodes {
+        if let Some(prev) = first_by_slug.insert(n.slug.as_str(), n) {
+            return Err(Error::Store(format!(
+                "assemble: two snippets share the slug `{}` ({} and {}) — the snippets \
+                 sidecar is flat (`snippets/{}.typ`), so rename one of them",
+                n.slug,
+                hierarchy.slug_path(prev),
+                hierarchy.slug_path(n),
+                n.slug,
+            )));
+        }
     }
     let dir = out_book.join("snippets");
     std::fs::create_dir_all(&dir).map_err(Error::Io)?;
@@ -1552,6 +1574,46 @@ mod tests {
         let out = root.join("out");
         assert!(!emit_book_images(&layout, "sc", &out).unwrap());
         assert!(!out.join("images").exists(), "symlinked images/ must not be copied");
+    }
+
+    #[test]
+    fn emit_snippets_refuses_two_snippets_with_one_slug() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let book_id = uuid::Uuid::new_v4();
+        let book = Node {
+            id: book_id,
+            system_tag: Some("snippets".into()),
+            ..mk_node(NodeKind::Book, "Snippets", "snippets", 0)
+        };
+        std::fs::create_dir_all(root.join("books/snippets/a")).unwrap();
+        std::fs::create_dir_all(root.join("books/snippets/b")).unwrap();
+        let mut nodes = vec![book];
+        for (i, ch) in ["a", "b"].iter().enumerate() {
+            let ch_id = uuid::Uuid::new_v4();
+            nodes.push(Node {
+                id: ch_id,
+                parent_id: Some(book_id),
+                ..mk_node(NodeKind::Chapter, ch, ch, i as u32)
+            });
+            let rel = format!("books/snippets/{ch}/01-warning.typ");
+            std::fs::write(root.join(&rel), format!("= warning\n\nFrom {ch}.\n")).unwrap();
+            nodes.push(Node {
+                id: uuid::Uuid::new_v4(),
+                parent_id: Some(ch_id),
+                file: Some(rel),
+                ..mk_node(NodeKind::Paragraph, "warning", "warning", 0)
+            });
+        }
+        let h = Hierarchy::from_nodes_for_test(nodes);
+        let out = root.join("out");
+        let env = minijinja::Environment::new();
+        let err = emit_snippets_directory(&ProjectLayout::new(root), &h, &out, &Config::default(), &env)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("share the slug `warning`"), "{err}");
+        assert!(err.contains("snippets/a/warning") && err.contains("snippets/b/warning"), "{err}");
+        assert!(!out.join("snippets/warning.typ").exists(), "nothing may be written");
     }
 
     #[test]

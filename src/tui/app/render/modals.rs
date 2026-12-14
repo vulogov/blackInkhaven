@@ -5655,8 +5655,8 @@ impl super::super::App {
         f.render_widget(block, rect);
 
         let list_h = inner.height.saturating_sub(2).max(1) as usize; // hint + footer
-        let hint_rect = Rect { x: inner.x, y: inner.y + inner.height - 2, width: inner.width, height: 1 };
-        let footer_rect = Rect { x: inner.x, y: inner.y + inner.height - 1, width: inner.width, height: 1 };
+        let hint_rect = Rect { x: inner.x, y: inner.y + inner.height.saturating_sub(2), width: inner.width, height: 1 };
+        let footer_rect = Rect { x: inner.x, y: inner.y + inner.height.saturating_sub(1), width: inner.width, height: 1 };
         let body_rect = Rect { x: inner.x, y: inner.y, width: inner.width, height: list_h as u16 };
 
         let cur = (*cursor).min(shown.len().saturating_sub(1));
@@ -5766,7 +5766,7 @@ impl super::super::App {
 
         let list_h = inner.height.saturating_sub(1).max(1) as usize;
         let body_rect = Rect { x: inner.x, y: inner.y, width: inner.width, height: list_h as u16 };
-        let footer_rect = Rect { x: inner.x, y: inner.y + inner.height - 1, width: inner.width, height: 1 };
+        let footer_rect = Rect { x: inner.x, y: inner.y + inner.height.saturating_sub(1), width: inner.width, height: 1 };
 
         let cur = (*cursor).min(rows.len().saturating_sub(1));
         let start = if cur >= list_h { cur + 1 - list_h } else { 0 };
@@ -5838,7 +5838,7 @@ impl super::super::App {
         let list_h = inner.height.saturating_sub(1).max(1) as usize;
         let body_rect = Rect { x: inner.x, y: inner.y, width: inner.width, height: list_h as u16 };
         let footer_rect =
-            Rect { x: inner.x, y: inner.y + inner.height - 1, width: inner.width, height: 1 };
+            Rect { x: inner.x, y: inner.y + inner.height.saturating_sub(1), width: inner.width, height: 1 };
 
         let cur = (*cursor).min(rows.len().saturating_sub(1));
         let start = if cur >= list_h { cur + 1 - list_h } else { 0 };
@@ -5896,7 +5896,7 @@ impl super::super::App {
         let list_h = inner.height.saturating_sub(1).max(1) as usize;
         let body_rect = Rect { x: inner.x, y: inner.y, width: inner.width, height: list_h as u16 };
         let footer_rect =
-            Rect { x: inner.x, y: inner.y + inner.height - 1, width: inner.width, height: 1 };
+            Rect { x: inner.x, y: inner.y + inner.height.saturating_sub(1), width: inner.width, height: 1 };
 
         let cur = (*cursor).min(rows.len().saturating_sub(1));
         let start = if cur >= list_h { cur + 1 - list_h } else { 0 };
@@ -5956,7 +5956,7 @@ impl super::super::App {
         let list_h = inner.height.saturating_sub(1).max(1) as usize;
         let body_rect = Rect { x: inner.x, y: inner.y, width: inner.width, height: list_h as u16 };
         let footer_rect =
-            Rect { x: inner.x, y: inner.y + inner.height - 1, width: inner.width, height: 1 };
+            Rect { x: inner.x, y: inner.y + inner.height.saturating_sub(1), width: inner.width, height: 1 };
 
         let cur = (*cursor).min(rows.len().saturating_sub(1));
         let start = if cur >= list_h { cur + 1 - list_h } else { 0 };
@@ -6017,7 +6017,7 @@ impl super::super::App {
         let list_h = inner.height.saturating_sub(1).max(1) as usize;
         let body_rect = Rect { x: inner.x, y: inner.y, width: inner.width, height: list_h as u16 };
         let footer_rect =
-            Rect { x: inner.x, y: inner.y + inner.height - 1, width: inner.width, height: 1 };
+            Rect { x: inner.x, y: inner.y + inner.height.saturating_sub(1), width: inner.width, height: 1 };
 
         let cur = (*cursor).min(rows.len().saturating_sub(1));
         let start = if cur >= list_h { cur + 1 - list_h } else { 0 };
@@ -6097,7 +6097,7 @@ impl super::super::App {
         let list_h = inner.height.saturating_sub(1).max(1) as usize;
         let body_rect = Rect { x: inner.x, y: inner.y, width: inner.width, height: list_h as u16 };
         let footer_rect =
-            Rect { x: inner.x, y: inner.y + inner.height - 1, width: inner.width, height: 1 };
+            Rect { x: inner.x, y: inner.y + inner.height.saturating_sub(1), width: inner.width, height: 1 };
 
         let cur = (*cursor).min(rows.len().saturating_sub(1));
         let start = if cur >= list_h { cur + 1 - list_h } else { 0 };
@@ -6152,7 +6152,7 @@ impl super::super::App {
         let list_h = inner.height.saturating_sub(1).max(1) as usize;
         let body_rect = Rect { x: inner.x, y: inner.y, width: inner.width, height: list_h as u16 };
         let footer_rect =
-            Rect { x: inner.x, y: inner.y + inner.height - 1, width: inner.width, height: 1 };
+            Rect { x: inner.x, y: inner.y + inner.height.saturating_sub(1), width: inner.width, height: 1 };
 
         let cur = (*cursor).min(rows.len().saturating_sub(1));
         let start = if cur >= list_h { cur + 1 - list_h } else { 0 };
@@ -6237,7 +6237,7 @@ impl super::super::App {
         };
         let footer_rect = Rect {
             x: inner.x,
-            y: inner.y + inner.height - 1,
+            y: inner.y + inner.height.saturating_sub(1),
             width: inner.width,
             height: 1,
         };
@@ -6649,7 +6649,7 @@ impl super::super::App {
         let body_rect = Rect { x: inner.x, y: inner.y, width: inner.width, height: list_h as u16 };
         f.render_widget(Paragraph::new(lines), body_rect);
 
-        let footer = Rect { x: inner.x, y: inner.y + inner.height - 1, width: inner.width, height: 1 };
+        let footer = Rect { x: inner.x, y: inner.y + inner.height.saturating_sub(1), width: inner.width, height: 1 };
         let footer_text = dashboard_footer("", start, list_h, rows.len());
         f.render_widget(
             Paragraph::new(Line::from(Span::styled(footer_text, dim))),
@@ -6700,7 +6700,7 @@ impl super::super::App {
         let body_rect = Rect { x: inner.x, y: inner.y, width: inner.width, height: list_h as u16 };
         f.render_widget(Paragraph::new(lines), body_rect);
 
-        let footer = Rect { x: inner.x, y: inner.y + inner.height - 1, width: inner.width, height: 1 };
+        let footer = Rect { x: inner.x, y: inner.y + inner.height.saturating_sub(1), width: inner.width, height: 1 };
         let footer_text = dashboard_footer("Enter jump · k coherence pass (LLM)", start, list_h, rows.len());
         f.render_widget(
             Paragraph::new(Line::from(Span::styled(footer_text, dim))),
@@ -6751,7 +6751,7 @@ impl super::super::App {
         let body_rect = Rect { x: inner.x, y: inner.y, width: inner.width, height: list_h as u16 };
         f.render_widget(Paragraph::new(lines), body_rect);
 
-        let footer = Rect { x: inner.x, y: inner.y + inner.height - 1, width: inner.width, height: 1 };
+        let footer = Rect { x: inner.x, y: inner.y + inner.height.saturating_sub(1), width: inner.width, height: 1 };
         let footer_text = dashboard_footer(
             "Enter jump to an introduced finding · m mark this draft",
             start,
@@ -6867,7 +6867,7 @@ impl super::super::App {
         let body_rect = Rect { x: inner.x, y: inner.y, width: inner.width, height: list_h as u16 };
         f.render_widget(Paragraph::new(lines), body_rect);
 
-        let footer = Rect { x: inner.x, y: inner.y + inner.height - 1, width: inner.width, height: 1 };
+        let footer = Rect { x: inner.x, y: inner.y + inner.height.saturating_sub(1), width: inner.width, height: 1 };
         let footer_hint = if grounding.is_some() {
             "pick the decision it rests on · Enter ground · Esc cancel"
         } else if *graph {
@@ -6924,7 +6924,7 @@ impl super::super::App {
         let body_rect = Rect { x: inner.x, y: inner.y, width: inner.width, height: list_h as u16 };
         f.render_widget(Paragraph::new(lines), body_rect);
 
-        let footer = Rect { x: inner.x, y: inner.y + inner.height - 1, width: inner.width, height: 1 };
+        let footer = Rect { x: inner.x, y: inner.y + inner.height.saturating_sub(1), width: inner.width, height: 1 };
         let footer_text = dashboard_footer(
             if *ledger { "Enter jump · l findings" } else { "Enter jump · l ledger" },
             start,
@@ -6979,7 +6979,7 @@ impl super::super::App {
         let body_rect = Rect { x: inner.x, y: inner.y, width: inner.width, height: list_h as u16 };
         f.render_widget(Paragraph::new(lines), body_rect);
 
-        let footer = Rect { x: inner.x, y: inner.y + inner.height - 1, width: inner.width, height: 1 };
+        let footer = Rect { x: inner.x, y: inner.y + inner.height.saturating_sub(1), width: inner.width, height: 1 };
         let footer_text = dashboard_footer("Enter jump to the paragraph", start, list_h, rows.len());
         f.render_widget(
             Paragraph::new(Line::from(Span::styled(footer_text, dim))),
@@ -7029,7 +7029,7 @@ impl super::super::App {
         let body_rect = Rect { x: inner.x, y: inner.y, width: inner.width, height: list_h as u16 };
         f.render_widget(Paragraph::new(lines), body_rect);
 
-        let footer = Rect { x: inner.x, y: inner.y + inner.height - 1, width: inner.width, height: 1 };
+        let footer = Rect { x: inner.x, y: inner.y + inner.height.saturating_sub(1), width: inner.width, height: 1 };
         let footer_text = dashboard_footer("Enter jump to the character", start, list_h, rows.len());
         f.render_widget(
             Paragraph::new(Line::from(Span::styled(footer_text, dim))),
@@ -7075,7 +7075,7 @@ impl super::super::App {
         let body_rect = Rect { x: inner.x, y: inner.y, width: inner.width, height: list_h as u16 };
         f.render_widget(Paragraph::new(lines), body_rect);
 
-        let footer = Rect { x: inner.x, y: inner.y + inner.height - 1, width: inner.width, height: 1 };
+        let footer = Rect { x: inner.x, y: inner.y + inner.height.saturating_sub(1), width: inner.width, height: 1 };
         let footer_text = dashboard_footer("Enter open the reader", start, list_h, rows.len());
         f.render_widget(
             Paragraph::new(Line::from(Span::styled(footer_text, dim))),
@@ -7120,7 +7120,7 @@ impl super::super::App {
         let body = Rect { x: inner.x, y: inner.y, width: inner.width, height: inner.height.saturating_sub(1) };
         f.render_widget(Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }), body);
 
-        let footer = Rect { x: inner.x, y: inner.y + inner.height - 1, width: inner.width, height: 1 };
+        let footer = Rect { x: inner.x, y: inner.y + inner.height.saturating_sub(1), width: inner.width, height: 1 };
         f.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 " the AI applies YOUR decision · Enter reconcile · Esc cancel",
@@ -7171,7 +7171,7 @@ impl super::super::App {
         let body_rect = Rect { x: inner.x, y: inner.y, width: inner.width, height: list_h as u16 };
         f.render_widget(Paragraph::new(lines), body_rect);
 
-        let footer = Rect { x: inner.x, y: inner.y + inner.height - 1, width: inner.width, height: 1 };
+        let footer = Rect { x: inner.x, y: inner.y + inner.height.saturating_sub(1), width: inner.width, height: 1 };
         let footer_text = dashboard_footer("Enter jump · k deep read (LLM)", start, list_h, rows.len());
         f.render_widget(
             Paragraph::new(Line::from(Span::styled(footer_text, dim))),
@@ -7211,7 +7211,7 @@ impl super::super::App {
         let body_rect = Rect { x: inner.x, y: inner.y, width: inner.width, height: list_h as u16 };
         let footer_rect = Rect {
             x: inner.x,
-            y: inner.y + inner.height - footer_h,
+            y: inner.y + inner.height.saturating_sub(footer_h),
             width: inner.width,
             height: footer_h,
         };
@@ -7276,7 +7276,7 @@ impl super::super::App {
         let list_h = inner.height.saturating_sub(1).max(1) as usize;
         let body_rect = Rect { x: inner.x, y: inner.y, width: inner.width, height: list_h as u16 };
         let footer_rect =
-            Rect { x: inner.x, y: inner.y + inner.height - 1, width: inner.width, height: 1 };
+            Rect { x: inner.x, y: inner.y + inner.height.saturating_sub(1), width: inner.width, height: 1 };
 
         let cur = (*cursor).min(rows.len().saturating_sub(1));
         let start = if cur >= list_h { cur + 1 - list_h } else { 0 };
@@ -7335,7 +7335,7 @@ impl super::super::App {
         let list_h = inner.height.saturating_sub(1).max(1) as usize;
         let body_rect = Rect { x: inner.x, y: inner.y, width: inner.width, height: list_h as u16 };
         let footer_rect =
-            Rect { x: inner.x, y: inner.y + inner.height - 1, width: inner.width, height: 1 };
+            Rect { x: inner.x, y: inner.y + inner.height.saturating_sub(1), width: inner.width, height: 1 };
 
         let cur = (*cursor).min(proposals.len().saturating_sub(1));
         // Two display lines per proposal; scroll so the selected one stays in view.
@@ -7420,7 +7420,7 @@ impl super::super::App {
         let list_h = inner.height.saturating_sub(2).max(1) as usize;
         let body_rect = Rect { x: inner.x, y: inner.y + 1, width: inner.width, height: list_h as u16 };
         let footer_rect =
-            Rect { x: inner.x, y: inner.y + inner.height - 1, width: inner.width, height: 1 };
+            Rect { x: inner.x, y: inner.y + inner.height.saturating_sub(1), width: inner.width, height: 1 };
 
         let cur = (*cursor).min(filtered.len().saturating_sub(1));
         let start = if cur >= list_h { cur + 1 - list_h } else { 0 };

@@ -341,12 +341,12 @@ impl super::super::App {
         // 3.7. Only when there's room for at least one row above it.
         let (inner, footer_area) = if full_inner.height >= 2 {
             let footer = Rect {
-                y: full_inner.y + full_inner.height - 1,
+                y: full_inner.y + full_inner.height.saturating_sub(1),
                 height: 1,
                 ..full_inner
             };
             let body = Rect {
-                height: full_inner.height - 1,
+                height: full_inner.height.saturating_sub(1),
                 ..full_inner
             };
             (body, Some(footer))
@@ -1827,7 +1827,7 @@ impl super::super::App {
 
         // Reserve the bottom row for the footer hint.
         let footer_h: u16 = if inner.height > 1 { 1 } else { 0 };
-        let body_rect = Rect { height: inner.height - footer_h, ..inner };
+        let body_rect = Rect { height: inner.height.saturating_sub(footer_h), ..inner };
 
         // Clamp the scroll to the WRAPPED line count for the current width — the
         // offset counts wrapped lines, which shrink when the pane widens (e.g.
@@ -1854,7 +1854,7 @@ impl super::super::App {
         f.render_widget(para, body_rect);
 
         if footer_h == 1 {
-            let footer = Rect { x: inner.x, y: inner.y + inner.height - 1, width: inner.width, height: 1 };
+            let footer = Rect { x: inner.x, y: inner.y + inner.height.saturating_sub(1), width: inner.width, height: 1 };
             f.render_widget(
                 Paragraph::new(Line::from(Span::styled(
                     " ↑↓ scroll · g/G top/bottom · y copy · c clear · Ctrl+Z f fullscreen · Ctrl+B Tab panes ",
@@ -2016,7 +2016,7 @@ impl super::super::App {
         let body_h = inner.height.saturating_sub(footer_h) as usize;
         let need = cursor_line + 4;
         let scroll = if need <= body_h { 0 } else { need - body_h }.min(lines.len().saturating_sub(body_h));
-        let body_rect = Rect { height: inner.height - footer_h, ..inner };
+        let body_rect = Rect { height: inner.height.saturating_sub(footer_h), ..inner };
         let para = Paragraph::new(lines)
             .wrap(Wrap { trim: false })
             .scroll((scroll.min(u16::MAX as usize) as u16, 0));
@@ -2030,7 +2030,7 @@ impl super::super::App {
             } else {
                 " ⏎ ground · c commit · H harvest "
             };
-            let footer = Rect { x: inner.x, y: inner.y + inner.height - 1, width: inner.width, height: 1 };
+            let footer = Rect { x: inner.x, y: inner.y + inner.height.saturating_sub(1), width: inner.width, height: 1 };
             f.render_widget(
                 Paragraph::new(Line::from(Span::styled(hint, Style::default().add_modifier(Modifier::DIM)))),
                 footer,
@@ -2267,7 +2267,7 @@ impl super::super::App {
         } else {
             0
         };
-        let list_area = Rect { height: inner.height - footer_h, ..inner };
+        let list_area = Rect { height: inner.height.saturating_sub(footer_h), ..inner };
 
         // Scroll so the selected entry stays visible (entries vary in height when
         // expanded, so use the selected entry's actual first line).
@@ -2279,7 +2279,7 @@ impl super::super::App {
         if footer_h >= 1 {
             let footer = Rect {
                 x: inner.x,
-                y: inner.y + inner.height - footer_h,
+                y: inner.y + inner.height.saturating_sub(footer_h),
                 width: inner.width,
                 height: footer_h,
             };
@@ -2695,7 +2695,7 @@ impl super::super::App {
                 if show_hints && inner.height >= 2 {
                     let hints_rect = Rect {
                         x: inner.x,
-                        y: inner.y + inner.height - 1,
+                        y: inner.y + inner.height.saturating_sub(1),
                         width: inner.width,
                         height: 1,
                     };
