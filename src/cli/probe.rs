@@ -1014,6 +1014,67 @@ fn mutations_probe() {
         }
         out.push(format!("  [DELETE] subtree and files gone, snapshots kept for the browser; scan {after_scan:?}"));
 
+        // 3.22 — an Image node is a file (it used to be created as a directory
+        // and the bytes went to the project root); an empty on-disk path is
+        // refused by delete_subtree (it used to remove the project root);
+        // the Help book accepts no CLI additions.
+        {
+            let (cfg, store) = open(&root);
+            let h = Hierarchy::load(&store).unwrap();
+            let chapter = h.get(s.quay).and_then(|q| q.parent_id).and_then(|id| h.get(id)).cloned().unwrap();
+            let png: &[u8] = b"\x89PNG\r\n\x1a\n fake";
+            match store.create_image_node(&cfg, &h, "Map", "png", png, Some(&chapter), crate::store::InsertPosition::End) {
+                Ok(node) => {
+                    match node.file.as_deref() {
+                        Some(rel) => {
+                            let abs = root.join(rel);
+                            if !abs.is_file() {
+                                note!(format!("[IMAGE] `{rel}` must be a file, found {}", if abs.is_dir() { "a directory" } else { "nothing" }));
+                            } else if std::fs::read(&abs).unwrap_or_default() != png {
+                                note!(format!("[IMAGE] `{rel}` must hold the image bytes"));
+                            }
+                            if !rel.ends_with(".png") {
+                                note!(format!("[IMAGE] the on-disk name must carry the extension: `{rel}`"));
+                            }
+                        }
+                        None => note!("[IMAGE] create_image_node must record the on-disk path".into()),
+                    }
+                    let stray = root.parent().map(|p| {
+                        std::fs::read_dir(p).map(|d| d.flatten().any(|e| e.file_name().to_string_lossy().ends_with(".tmp"))).unwrap_or(false)
+                    }).unwrap_or(false);
+                    if stray {
+                        note!("[IMAGE] no `.tmp` may be left beside the project root".into());
+                    }
+                }
+                Err(e) => note!(format!("[IMAGE] create_image_node failed: {e}")),
+            }
+            for bad in [Path::new(""), Path::new("books"), Path::new("../elsewhere"), Path::new("/tmp")] {
+                if store.delete_subtree(bad, &[]).is_ok() {
+                    note!(format!("[GUARD] delete_subtree must refuse `{}`", bad.display()));
+                }
+            }
+            if !root.join("inkhaven.hjson").is_file() {
+                note!("[GUARD] the project root must survive the refused deletes".into());
+            }
+            let help = h.iter().find(|n| n.kind == NodeKind::Book && n.system_tag.as_deref() == Some(crate::store::SYSTEM_TAG_HELP)).map(slug_path);
+            match help {
+                Some(hp) => {
+                    if crate::cli::add::run(&root, NodeKind::Chapter, "Smuggled", Some(&hp), None, None).is_ok() {
+                        note!("[HELP] `add --parent help` must be refused".into());
+                    }
+                    let quay_path = slug_path(h.get(s.quay).unwrap());
+                    if crate::cli::paragraph::move_(&root, &quay_path, &hp).is_ok() {
+                        note!("[HELP] `paragraph move … help` must be refused".into());
+                    }
+                    if crate::cli::paragraph::copy(&root, &quay_path, &hp).is_ok() {
+                        note!("[HELP] `paragraph copy … help` must be refused".into());
+                    }
+                }
+                None => note!("[HELP] no Help book in the seeded project".into()),
+            }
+            out.push("  [IMAGE/GUARD/HELP] image node is a file with the bytes; bad delete paths refused; Help book closed to add/move/copy".into());
+        }
+
         out.push(String::new());
         out.push(format!("PROBLEMS ({})", problems.len()));
         for p in &problems {
