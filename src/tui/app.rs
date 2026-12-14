@@ -28656,7 +28656,7 @@ impl App {
             // nav, images, footnote popups, cover), replacing the single-chapter
             // markdown→epub toy.
             "epub" => Some(
-                crate::cli::epub::build_bytes(&self.store, &self.hierarchy, &self.cfg, book, None, None)
+                crate::cli::epub::build_bytes(&self.store, &self.hierarchy, &self.cfg, book, None, None, false)
                     .map(crate::export::Artefact::Epub)
                     .map_err(|e| anyhow::anyhow!("{e:#}")),
             ),

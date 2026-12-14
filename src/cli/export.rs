@@ -105,7 +105,7 @@ pub fn run(
                     "note: EPUB uses the full-book exporter — --status / --tag / --profile / --blind don't apply here."
                 );
             }
-            crate::cli::epub::run(project, book_name, output, None, None)
+            crate::cli::epub::run(project, book_name, output, None, None, false)
         }
         ExportFormat::Html => {
             // `--eject-templates <dir>` scaffolds the bundled defaults and exits.

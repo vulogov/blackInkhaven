@@ -30,6 +30,17 @@ pub(crate) fn strip_leading_heading(body: &str) -> String {
     body.to_string()
 }
 
+/// The title of a leading level-1 `= …` heading, trimmed, or
+/// `None` when the body does not open with one. The companion
+/// of `strip_leading_heading` for exporters that surface the
+/// paragraph title instead of dropping it (3.22 EPUB
+/// `--paragraph-headings`).
+pub(crate) fn leading_heading(body: &str) -> Option<&str> {
+    let first = body.lines().next()?;
+    let title = first.trim_start().strip_prefix("= ")?.trim();
+    (!title.is_empty()).then_some(title)
+}
+
 /// Split prose into blank-line-separated blocks, each a
 /// paragraph.  Leading/trailing blanks and runs of blank
 /// lines collapse to block boundaries; whitespace-only

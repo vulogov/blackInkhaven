@@ -14,6 +14,11 @@
 //! `editor.comment_author`); `--author` / `--title`
 //! override.  Language is mapped from the project's
 //! `language` field to an ISO code.
+//!
+//! 3.22 — `--paragraph-headings` keeps each paragraph's
+//! leading `= title` as an `<h3>` scene heading under the
+//! chapter (`<h1>`) and subchapter (`<h2>`) titles.  Off by
+//! default: the reader sees flowing chapter prose.
 
 use std::path::{Path, PathBuf};
 
@@ -33,6 +38,7 @@ pub fn run(
     output: Option<&Path>,
     title: Option<&str>,
     author: Option<&str>,
+    paragraph_headings: bool,
 ) -> Result<()> {
     let layout = ProjectLayout::new(project);
     layout.require_initialized()?;
@@ -43,7 +49,7 @@ pub fn run(
         .map_err(Error::Store)?
         .clone();
 
-    let chapters = collect_chapters(&store, &h, &book)?;
+    let chapters = collect_chapters(&store, &h, &book, paragraph_headings)?;
     if chapters.is_empty() {
         return Err(Error::Store(format!(
             "epub: `{}` has no chapters to export",
@@ -103,8 +109,9 @@ pub fn build_bytes(
     book: &Node,
     title: Option<&str>,
     author: Option<&str>,
+    paragraph_headings: bool,
 ) -> Result<Vec<u8>> {
-    let chapters = collect_chapters(store, h, book)?;
+    let chapters = collect_chapters(store, h, book, paragraph_headings)?;
     if chapters.is_empty() {
         return Err(Error::Store(format!("epub: `{}` has no chapters to export", book.title)));
     }
@@ -124,11 +131,13 @@ pub fn build_bytes(
 /// Gather one `EpubChapter` per top-level Chapter under
 /// `book`, in display order.  Each chapter's body is the
 /// concatenated XHTML of its descendant paragraphs (in
-/// pre-order), with subchapter titles surfaced as `<h2>`.
+/// pre-order), with subchapter titles surfaced as `<h2>` and,
+/// when `paragraph_headings` is set, paragraph titles as `<h3>`.
 fn collect_chapters(
     store: &Store,
     h: &Hierarchy,
     book: &Node,
+    paragraph_headings: bool,
 ) -> Result<Vec<EpubChapter>> {
     let mut chapters = Vec::new();
     for chapter in h.children_of(Some(book.id)) {
@@ -137,7 +146,7 @@ fn collect_chapters(
         }
         let mut body = String::new();
         let mut images = Vec::new();
-        append_branch_prose(store, h, chapter, &mut body, &mut images, false)?;
+        append_branch_prose(store, h, chapter, &mut body, &mut images, false, paragraph_headings)?;
         // A3 — promote all footnote placeholders in one pass so ids are unique
         // across the whole chapter and the notes collect into a single section.
         let body = epub::finalize_footnotes(&body);
@@ -165,6 +174,7 @@ fn append_branch_prose(
     body: &mut String,
     images: &mut Vec<epub::EpubImage>,
     is_sub: bool,
+    paragraph_headings: bool,
 ) -> Result<()> {
     if is_sub {
         body.push_str(&format!(
@@ -179,13 +189,16 @@ fn append_branch_prose(
             NodeKind::Paragraph if child.event.is_some() => {}
             NodeKind::Paragraph => {
                 let raw = read_paragraph(store, child)?;
+                if paragraph_headings {
+                    body.push_str(&paragraph_heading_xhtml(&raw, &child.title));
+                }
                 // A3 — footnotes are finalized once per chapter (see
                 // collect_chapters), so ids stay unique across paragraphs.
                 let xhtml = epub::typst_to_xhtml_pending(&raw);
                 body.push_str(&xhtml);
             }
             NodeKind::Subchapter => {
-                append_branch_prose(store, h, child, body, images, true)?;
+                append_branch_prose(store, h, child, body, images, true, paragraph_headings)?;
             }
             // Inline figure (R-images) — embed the bytes as
             // a `<figure>`. Mirrors the R.1.b cover path,
@@ -308,6 +321,21 @@ fn read_paragraph(store: &Store, node: &Node) -> Result<String> {
 /// `The Box`; `001. Approach` → `Approach`.  Best-effort
 /// + conservative — only strips recognised patterns.
 /// Shared with `cli::audiobook` (R.2).
+/// 3.22 `--paragraph-headings` — the `<h3>` a paragraph
+/// contributes above its prose: the body's own leading `= …`
+/// title when it has one, else the node title (both through
+/// `clean_title`, so `001. Approach` reads `Approach`). The
+/// body conversion still strips the heading line, so the title
+/// is never emitted twice.
+pub(crate) fn paragraph_heading_xhtml(raw_body: &str, node_title: &str) -> String {
+    let title = crate::typst_prose::leading_heading(raw_body).unwrap_or(node_title);
+    let title = clean_title(title);
+    if title.is_empty() {
+        return String::new();
+    }
+    format!("<h3>{}</h3>\n", epub::escape_xml(&title))
+}
+
 pub(crate) fn clean_title(title: &str) -> String {
     let t = title.trim();
     // `Chapter N: Rest` → `Rest`.
@@ -335,6 +363,21 @@ pub(crate) fn clean_title(title: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── paragraph_heading_xhtml (3.22 --paragraph-headings) ──
+
+    #[test]
+    fn paragraph_heading_prefers_the_body_title() {
+        let got = paragraph_heading_xhtml("= 001. Approach\n\nProse.\n", "Stale Node Title");
+        assert_eq!(got, "<h3>Approach</h3>\n");
+    }
+
+    #[test]
+    fn paragraph_heading_falls_back_to_the_node_title_and_escapes() {
+        let got = paragraph_heading_xhtml("Prose without a heading.\n", "Fish & Chips");
+        assert_eq!(got, "<h3>Fish &amp; Chips</h3>\n");
+        assert_eq!(paragraph_heading_xhtml("Prose.\n", "   "), "");
+    }
 
     #[test]
     fn clean_title_strips_chapter_prefix() {

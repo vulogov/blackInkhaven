@@ -974,6 +974,13 @@ pub enum Command {
         /// Author").
         #[arg(long)]
         author: Option<String>,
+        /// 3.22 — keep each paragraph's leading `= title` as an
+        /// `<h3>` scene heading under the chapter and subchapter
+        /// titles. Off by default: paragraph titles are treated as
+        /// organisational scaffolding and the reader sees flowing
+        /// chapter prose.
+        #[arg(long)]
+        paragraph_headings: bool,
     },
 
     /// 1.2.18+ R.2 — synthesise a user book to a
@@ -7143,12 +7150,14 @@ impl Cli {
                 output,
                 title,
                 author,
+                paragraph_headings,
             } => epub::run(
                 &project,
                 book_name.as_deref(),
                 output.as_deref(),
                 title.as_deref(),
                 author.as_deref(),
+                paragraph_headings,
             )
             .map_err(Into::into),
             Command::Audiobook {

@@ -160,7 +160,7 @@ fn do_epub(vm: &mut VM) -> Result<&mut VM> {
     // I-3 — the rich multi-chapter builder (a nav entry per chapter, images,
     // footnote popups, cover), replacing the single-chapter markdown→epub toy.
     let store = active_store(tag)?;
-    let bytes = crate::cli::epub::build_bytes(store, &ctx.h, ctx.cfg, &ctx.book, None, None)
+    let bytes = crate::cli::epub::build_bytes(store, &ctx.h, ctx.cfg, &ctx.book, None, None, false)
         .map_err(|e| anyhow!("{tag}: {e}"))?;
     crate::export::Artefact::Epub(bytes)
         .write_to(&ctx.path)

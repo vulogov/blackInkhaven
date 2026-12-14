@@ -78,6 +78,20 @@ stripped — the reader sees flowing chapter prose, not
 scene labels.  Chapter headings are cleaned too:
 `Chapter 3: The Box` → `The Box`.
 
+Prefer to keep the scene titles?  `--paragraph-headings`
+(3.22) emits each paragraph's title as an `<h3>` under the
+chapter (`<h1>`) and subchapter (`<h2>`) headings.  It takes
+the body's own leading `= …` line when there is one and the
+node title otherwise, cleaned the same way (`001. Approach`
+→ `Approach`):
+
+```bash
+$ inkhaven epub --book-name "My Novel" --paragraph-headings
+```
+
+`inkhaven export epub` and the Bund word `ink.export.epub`
+always build without scene titles.
+
 ### Validating
 
 The output passes well-formedness on every member

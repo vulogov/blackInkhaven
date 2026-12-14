@@ -27,6 +27,21 @@ pub fn run(project: &Path, book_name: Option<&str>) -> Result<()> {
     let cfg = Config::load_layered(&layout.config_path())?;
     let store = Store::open(layout.clone(), &cfg)?;
     let h = Hierarchy::load(&store)?;
+    print!("{}", render(&h, book_name, chrono::Utc::now())?);
+    Ok(())
+}
+
+/// The table and summary `inkhaven stats` prints, as one string.
+/// `now` anchors the AGE column so a caller (or test) can pin it.
+/// 3.22 — split from `run` so the output is testable without a
+/// store.
+pub fn render(
+    h: &Hierarchy,
+    book_name: Option<&str>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<String> {
+    use std::fmt::Write as _;
+    let mut out = String::new();
 
     // Pick a scope, mirroring `inkhaven export`'s rules. Single
     // user book is implicit; multiple books require `--book-name`.
@@ -50,8 +65,8 @@ pub fn run(project: &Path, book_name: Option<&str>) -> Result<()> {
     };
 
     if candidates.is_empty() {
-        println!("(no paragraphs)");
-        return Ok(());
+        out.push_str("(no paragraphs)\n");
+        return Ok(out);
     }
 
     // Column widths
@@ -72,7 +87,8 @@ pub fn run(project: &Path, book_name: Option<&str>) -> Result<()> {
     let target_w = 8;
     let age_w = 10;
 
-    println!(
+    let _ = writeln!(
+        out,
         "{:<title_w$}  {:<slug_w$}  {:<status_w$}  {:>words_w$}  {:>target_w$}  {:>age_w$}",
         "TITLE",
         "SLUG",
@@ -87,7 +103,8 @@ pub fn run(project: &Path, book_name: Option<&str>) -> Result<()> {
         target_w = target_w,
         age_w = age_w,
     );
-    println!(
+    let _ = writeln!(
+        out,
         "{}",
         "─".repeat(title_w + slug_w + status_w + words_w + target_w + age_w + 10)
     );
@@ -118,10 +135,11 @@ pub fn run(project: &Path, book_name: Option<&str>) -> Result<()> {
         *by_status.entry(status.clone()).or_insert(0) += 1;
 
         let age = humantime_short(
-            chrono::Utc::now().signed_duration_since(n.modified_at).num_seconds().max(0) as u64,
+            now.signed_duration_since(n.modified_at).num_seconds().max(0) as u64,
         );
 
-        println!(
+            let _ = writeln!(
+            out,
             "{:<title_w$}  {:<slug_w$}  {:<status_w$}  {:>words_w$}  {:>target_w$}  {:>age_w$}",
             truncate(&n.title, title_w),
             truncate(&n.slug, slug_w),
@@ -138,22 +156,23 @@ pub fn run(project: &Path, book_name: Option<&str>) -> Result<()> {
         );
     }
 
-    println!();
-    println!("Summary");
-    println!("  paragraphs:    {}", candidates.len());
-    println!("  total words:   {}", total_words);
+    out.push('\n');
+    let _ = writeln!(out, "Summary");
+    let _ = writeln!(out, "  paragraphs:    {}", candidates.len());
+    let _ = writeln!(out, "  total words:   {}", total_words);
     if with_target > 0 {
-        println!(
+        let _ = writeln!(
+            out,
             "  target words:  {} ({}/{} paragraphs at-or-above target)",
             total_target, at_or_above_target, with_target,
         );
     }
-    println!("  by status:");
+    let _ = writeln!(out, "  by status:");
     for (k, v) in &by_status {
-        println!("    {:<8} {}", k, v);
+        let _ = writeln!(out, "    {:<8} {}", k, v);
     }
 
-    Ok(())
+    Ok(out)
 }
 
 fn resolve_scope(
@@ -231,5 +250,146 @@ fn humantime_short(secs: u64) -> String {
         format!("{}h", secs / 3600)
     } else {
         format!("{}d", secs / 86_400)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    /// Hand-built node: `extra` adds `word_count`, `status`,
+    /// `target_words`, `system_tag`, … (all `#[serde(default)]`).
+    fn node(kind: &str, title: &str, path: &[&str], parent: Option<Uuid>, order: u32, extra: serde_json::Value) -> Node {
+        let mut raw = serde_json::json!({
+            "id": Uuid::now_v7(),
+            "kind": kind,
+            "title": title,
+            "slug": path.last().unwrap(),
+            "path": path,
+            "parent_id": parent,
+            "order": order,
+            "file": null,
+            "modified_at": "2026-01-01T00:00:00Z",
+        });
+        if let (Some(dst), Some(src)) = (raw.as_object_mut(), extra.as_object()) {
+            for (k, v) in src {
+                dst.insert(k.clone(), v.clone());
+            }
+        }
+        serde_json::from_value(raw).expect("test node deserialises")
+    }
+
+    fn now() -> chrono::DateTime<chrono::Utc> {
+        "2026-01-03T00:00:00Z".parse().unwrap()
+    }
+
+    /// Harbor Lights / Arrival / {Quay 120w target 100 First, Ledger 30w target 60}
+    /// plus a system Notes book whose paragraph must never count.
+    fn harbor() -> Vec<Node> {
+        let book = node("book", "Harbor Lights", &["harbor-lights"], None, 0, serde_json::json!({}));
+        let arrival = node("chapter", "Arrival", &["harbor-lights", "arrival"], Some(book.id), 0, serde_json::json!({}));
+        let quay = node(
+            "paragraph",
+            "Quay",
+            &["harbor-lights", "arrival", "quay"],
+            Some(arrival.id),
+            0,
+            serde_json::json!({"word_count": 120, "target_words": 100, "status": "First"}),
+        );
+        let ledger = node(
+            "paragraph",
+            "Ledger",
+            &["harbor-lights", "arrival", "ledger"],
+            Some(arrival.id),
+            1,
+            serde_json::json!({"word_count": 30, "target_words": 60}),
+        );
+        let notes = node("book", "Notes", &["notes"], None, 9, serde_json::json!({"system_tag": "notes"}));
+        let scratch = node("chapter", "Scratch", &["notes", "scratch"], Some(notes.id), 0, serde_json::json!({}));
+        let memo = node(
+            "paragraph",
+            "Memo",
+            &["notes", "scratch", "memo"],
+            Some(scratch.id),
+            0,
+            serde_json::json!({"word_count": 999}),
+        );
+        vec![book, arrival, quay, ledger, notes, scratch, memo]
+    }
+
+    #[test]
+    fn single_user_book_is_the_implicit_scope_and_system_books_stay_out() {
+        let h = Hierarchy::from_nodes_for_test(harbor());
+        let got = render(&h, None, now()).unwrap();
+        let quay = got.lines().find(|l| l.starts_with("Quay")).expect("Quay row");
+        assert!(quay.contains("First") && quay.contains("120") && quay.contains("120%") && quay.ends_with("2d"), "{quay}");
+        let ledger = got.lines().find(|l| l.starts_with("Ledger")).expect("Ledger row");
+        assert!(ledger.contains("50%") && ledger.contains('—'), "{ledger}");
+        assert!(!got.contains("Memo") && !got.contains("999"), "system-book paragraph leaked:\n{got}");
+        assert!(got.contains("paragraphs:    2"), "{got}");
+        assert!(got.contains("total words:   150"), "{got}");
+        assert!(got.contains("target words:  160 (1/2 paragraphs at-or-above target)"), "{got}");
+        assert!(got.contains("    First    1") && got.contains("    —        1"), "{got}");
+    }
+
+    #[test]
+    fn two_user_books_need_book_name_which_matches_title_or_slug() {
+        let mut nodes = harbor();
+        let field = node("book", "Field Notes", &["field-notes"], None, 1, serde_json::json!({}));
+        let walk = node("chapter", "Walk", &["field-notes", "walk"], Some(field.id), 0, serde_json::json!({}));
+        let boots = node(
+            "paragraph",
+            "Boots",
+            &["field-notes", "walk", "boots"],
+            Some(walk.id),
+            0,
+            serde_json::json!({"word_count": 7}),
+        );
+        nodes.extend([field, walk, boots]);
+        let h = Hierarchy::from_nodes_for_test(nodes);
+
+        let err = render(&h, None, now()).unwrap_err().to_string();
+        assert!(err.contains("pass --book-name") && err.contains("`Harbor Lights`") && err.contains("`Field Notes`"), "{err}");
+
+        let by_slug = render(&h, Some("field-notes"), now()).unwrap();
+        assert!(by_slug.contains("Boots") && !by_slug.contains("Quay"), "{by_slug}");
+        assert!(by_slug.contains("total words:   7"), "{by_slug}");
+        let by_title = render(&h, Some("harbor lights"), now()).unwrap();
+        assert!(by_title.contains("Quay") && !by_title.contains("Boots"), "{by_title}");
+        // A scope with no target column never prints the target summary line.
+        assert!(!by_slug.contains("target words:"), "{by_slug}");
+
+        let err = render(&h, Some("No Such Book"), now()).unwrap_err().to_string();
+        assert!(err.contains("no book matches") && err.contains("`Field Notes`"), "{err}");
+    }
+
+    #[test]
+    fn a_book_without_paragraphs_says_so() {
+        let book = node("book", "Empty", &["empty"], None, 0, serde_json::json!({}));
+        let h = Hierarchy::from_nodes_for_test(vec![book]);
+        assert_eq!(render(&h, None, now()).unwrap(), "(no paragraphs)\n");
+    }
+
+    #[test]
+    fn target_percent_clamps_and_titles_truncate() {
+        let book = node("book", "B", &["b"], None, 0, serde_json::json!({}));
+        let ch = node("chapter", "C", &["b", "c"], Some(book.id), 0, serde_json::json!({}));
+        let long = "x".repeat(60);
+        let p = node(
+            "paragraph",
+            &long,
+            &["b", "c", "p"],
+            Some(ch.id),
+            0,
+            serde_json::json!({"word_count": 5000, "target_words": 1}),
+        );
+        let h = Hierarchy::from_nodes_for_test(vec![book, ch, p]);
+        let got = render(&h, None, now()).unwrap();
+        let row = got.lines().find(|l| l.starts_with("xxxx")).unwrap();
+        assert!(row.contains("999%"), "{row}");
+        assert!(row.contains('…') && !row.contains(&long), "{row}");
+        assert_eq!(humantime_short(59), "59s");
+        assert_eq!(humantime_short(3600 * 5), "5h");
     }
 }

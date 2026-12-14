@@ -45,8 +45,9 @@
 //! Each paragraph node's leading `= title` heading is
 //! treated as organisational scaffolding and stripped —
 //! the reader sees flowing chapter prose, not "001.
-//! Approach" scene labels.  (A `--paragraph-headings`
-//! opt-in can surface them later.)
+//! Approach" scene labels.  `inkhaven epub --paragraph-headings`
+//! (3.22) keeps them as `<h3>` scene titles instead; see
+//! `cli::epub::paragraph_heading_xhtml`.
 
 use std::io::Write;
 use std::path::Path;
