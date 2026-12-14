@@ -33,6 +33,8 @@ const BOOTSTRAP: &str = r#"
 "hook.on_streak_milestone" { "seen.milestone" swap var } register
 "hook.on_streak_break" { "seen.streak_break" swap var } register
 "hook.on_assemble" { "seen.assemble_files" swap var "seen.assemble_root" swap var "seen.assemble_slug" swap var "seen.assemble_uuid" swap var } register
+"hook.probe_insert" { ink.editor.insert } register
+"hook.probe_leaves_args" { "seen.leaves" "ran" var } register
 "seen.boot" "yes" var
 "#;
 
@@ -60,6 +62,8 @@ fn tui_hooks_probe() {
         let (_tmp, mut app, pid) = probe_app_with(|cfg| {
             cfg.scripting.bootstrap = BOOTSTRAP.to_string();
             cfg.scripting.trust_decision = "trust".to_string();
+            // `hook.probe_insert` calls `ink.editor.insert` (editor_write).
+            cfg.scripting.enabled_categories.push("editor_write".to_string());
             cfg.goals.daily_words = 3;
         });
         let book_id = app
@@ -311,6 +315,30 @@ fn tui_hooks_probe() {
             var("seen.assemble_files")
         );
 
+        // ---- hooks run with the editor in scope (3.22) ---------------------------
+        // `ink.input` fires its hook on Enter; the lambda calls `ink.editor.insert`,
+        // which needs the active App. The TUI used to fire hooks without it.
+        open_para(&mut app, pid);
+        if let Some(doc) = app.opened.as_mut() {
+            doc.textarea.move_cursor(tui_textarea::CursorMove::Bottom);
+            doc.textarea.move_cursor(tui_textarea::CursorMove::End);
+        }
+        let opened = app.scripting_eval("\"Insert what?\" \"hook.probe_insert\" ink.input").map_err(|e| e.to_string());
+        check!(opened.is_ok(), "`ink.input` opened its prompt ({opened:?})");
+        check!(matches!(app.modal, Modal::BundInput { .. }), "the BundInput modal is up");
+        for c in "ZEBRA".chars() {
+            let _ = app.handle_key(super::modal_probe::k(KeyCode::Char(c)));
+        }
+        let _ = app.handle_key(super::modal_probe::k(KeyCode::Enter));
+        check!(matches!(app.modal, Modal::None), "Enter closed the prompt");
+        let buffer = app.opened.as_ref().map(|d| d.textarea.lines().join("\n")).unwrap_or_default();
+        check!(buffer.contains("ZEBRA"), "the hook's `ink.editor.insert` landed the typed text in the buffer");
+
+        // A hook that ignores its arguments leaves nothing behind for the next eval.
+        app.fire_hook("hook.probe_leaves_args", vec![
+            rust_dynamic::value::Value::from_string("stale"),
+            rust_dynamic::value::Value::from_string("path"),
+        ]);
         let depth = crate::scripting::with_adam(|b| b.vm.stack.current_stack_len()).unwrap_or(usize::MAX);
         check!(depth == 0, "the workbench is empty after the hooks ran (depth {depth})");
 
