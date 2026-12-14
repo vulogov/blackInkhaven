@@ -218,6 +218,56 @@ fn doctor_probe() {
         }
         out.push("  [TRUSTED] trust_decision = trust clears the hooks warning".into());
 
+        // ---- stale submissions (1.3.3+ scan class) ---------------------------
+        // One submission `sent` 45 days ago with no response is stale; one sent
+        // 5 days ago is not; one answered 45 days ago is not either.
+        {
+            use crate::submissions::{SubmissionLog, SubmissionRecord, SubmissionStatus};
+            let day = |ago: i64| (chrono::Local::now().date_naive() - chrono::Duration::days(ago)).format("%Y-%m-%d").to_string();
+            let rec = |id: &str, market: &str, sent: i64, response: Option<i64>| SubmissionRecord {
+                id: id.into(),
+                market: market.into(),
+                agent: None,
+                draft_ref: None,
+                date_sent: Some(day(sent)),
+                status: SubmissionStatus::Sent,
+                response_date: response.map(day),
+                next_action_date: None,
+                notes: None,
+                log: Vec::new(),
+            };
+            let log = SubmissionLog {
+                records: vec![rec("S1", "Quay Review", 45, None), rec("S2", "Thaw Quarterly", 5, None), rec("S3", "Ledger Press", 45, Some(40))],
+            };
+            log.save(&s.root).expect("save submissions log");
+        }
+        let report = crate::cli::doctor::report(&s.root).expect("doctor report (submissions)");
+        match kv_value(&report, "stale-submission") {
+            Some("1") => {}
+            other => note!(format!("[SUBMISSIONS] expected exactly 1 stale-submission finding, got {other:?}")),
+        }
+        {
+            let (cfg, store) = open(&s.root);
+            let h = Hierarchy::load(&store).unwrap();
+            let scan = crate::cli::doctor_scan::scan_with_store(&store, &ProjectLayout::new(&s.root), &cfg, &h, None);
+            let stale: Vec<&str> = scan
+                .findings
+                .iter()
+                .filter(|f| f.class == crate::cli::doctor_scan::ScanClass::StaleSubmission)
+                .map(|f| f.detail.as_str())
+                .collect();
+            if !(stale.len() == 1 && stale[0].contains("S1") && stale[0].contains("Quay Review") && stale[0].contains("45 days")) {
+                note!(format!("[SUBMISSIONS] the stale finding must name S1 / Quay Review / 45 days, got {stale:?}"));
+            }
+            if stale.iter().any(|d| d.contains("S2") || d.contains("S3")) {
+                note!("[SUBMISSIONS] a fresh or answered submission must not be flagged".into());
+            }
+            if scan.findings.iter().any(|f| f.class == crate::cli::doctor_scan::ScanClass::StaleSubmission && f.severity != crate::cli::doctor_scan::ScanSeverity::Info) {
+                note!("[SUBMISSIONS] stale-submission is informational, not a warning".into());
+            }
+        }
+        out.push("  [SUBMISSIONS] one 45-day unanswered submission flagged (info); fresh and answered ones are not".into());
+
         // ---- outside a project ----------------------------------------------
         let empty = tempfile::tempdir().unwrap();
         let report = crate::cli::doctor::report(empty.path()).expect("doctor outside a project");

@@ -100,6 +100,39 @@ fn tui_hooks_probe() {
             var("seen.status_from")
         );
 
+        // ---- multi-select status cycle (3.22) -----------------------------------
+        // Tree `o` with marked rows cycles every marked paragraph; each one
+        // reaches the progress ledger and fires on_status_promoted (the old
+        // path stopped at the store update for marked paragraphs).
+        {
+            let marked: Vec<Uuid> = app
+                .hierarchy
+                .iter()
+                .filter(|n| n.kind == NodeKind::Paragraph && n.id != pid && n.title.starts_with("Para "))
+                .map(|n| n.id)
+                .collect();
+            check!(marked.len() == 2, "two other paragraphs to mark (found {})", marked.len());
+            let before: Vec<Option<String>> = marked.iter().map(|id| app.hierarchy.get(*id).and_then(|n| n.status.clone())).collect();
+            let ledger_before: i64 = crate::progress::with_active(|s| s.status_promotions_recent(1))
+                .and_then(|r| r.ok())
+                .map(|rows| rows.iter().map(|(_, n)| *n).sum())
+                .unwrap_or(0);
+            let _ = crate::scripting::eval("\"seen.status_uuid\" var-");
+            app.tree_marked = marked.iter().copied().collect();
+            app.cycle_paragraph_status();
+            let after: Vec<Option<String>> = marked.iter().map(|id| app.hierarchy.get(*id).and_then(|n| n.status.clone())).collect();
+            check!(before.iter().zip(&after).all(|(b, a)| b != a), "both marked paragraphs changed status ({before:?} → {after:?})");
+            check!(app.status.contains("status cycled on 2 paragraph(s)"), "the status line reports the multi-cycle ({})", app.status);
+            let ledger_after: i64 = crate::progress::with_active(|s| s.status_promotions_recent(1))
+                .and_then(|r| r.ok())
+                .map(|rows| rows.iter().map(|(_, n)| *n).sum())
+                .unwrap_or(0);
+            check!(ledger_after == ledger_before + 2, "the ledger gained one status row per marked paragraph ({ledger_before} → {ledger_after})");
+            let seen = var("seen.status_uuid").unwrap_or_default();
+            check!(marked.iter().any(|id| id.to_string() == seen), "on_status_promoted fired for a marked paragraph (last uuid {seen:?})");
+            app.tree_marked.clear();
+        }
+
         // ---- on_streak_milestone needs history: seed six earlier writing days ----
         // Today's save (below) becomes the seventh consecutive day; the editor's
         // first progress snapshot (at open) saw no history, so 0 → 7 crosses the

@@ -41,6 +41,16 @@ const MAIN: [Para; 4] = [
     Para { title: "March", sentinel: "MARCHTHAW", status: Some("ready"), tags: &[] },
 ];
 const OTHER_SENTINEL: &str = "BOOTSMUD";
+/// 3.22 — the `jinja` paragraph's source. `JINJARENDERED` only exists once the
+/// template has run; `{{ book.title }}` resolves to the book's title; the
+/// `#image(…)` line is a directive no reader format may print; `_quiet_` and
+/// `*loud*` must round-trip through EPUB and back.
+const JINJA_BODY: &str = "= Sidebar\n\n{% set mark = \"JINJA\" ~ \"RENDERED\" %}{{ mark }} for {{ book.title }} stays _quiet_ and *loud*.\n\n#image(\"figs/map.png\", width: 80%)\n";
+/// Template source that must appear in no export.
+const JINJA_SOURCE: &str = "{{ book.title }}";
+/// A valid 1×1 RGB PNG (the `#image("figs/map.png")` target), so `typst
+/// compile` and the bundle's figure lookup both find a real file.
+const MAP_PNG: [u8; 69] = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0xc9, 0xfe, 0x92, 0xef, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82];
 /// Body sentinel of the one timeline event (3.22): must appear in no export.
 const TIMELINE_SENTINEL: &str = "TIMELINEEVENT";
 
@@ -102,6 +112,20 @@ fn project() -> Project {
     seed(&store, &cfg, tmp.path(), &night, &MAIN[2]);
     let thaw = mk(NodeKind::Chapter, "Thaw", Some(&book));
     seed(&store, &cfg, tmp.path(), &thaw, &MAIN[3]);
+    // 3.22 — a STRUCT-1 `jinja` paragraph: every export must carry its
+    // rendering, never its template source. It also carries Typst
+    // directives and inline markup so the EPUB fidelity step has material.
+    {
+        let h = Hierarchy::load(&store).unwrap();
+        let mut j = store
+            .create_paragraph_with_body(&cfg, &h, "Sidebar", Some(&thaw), InsertPosition::End, JINJA_BODY.as_bytes(), None)
+            .expect("jinja paragraph");
+        if let Some(rel) = &j.file {
+            std::fs::write(tmp.path().join(rel), JINJA_BODY).unwrap();
+        }
+        j.content_type = Some("jinja".into());
+        store.raw().update_metadata(j.id, j.to_json()).expect("content_type");
+    }
     // 3.22 — a Timeline chapter with one event. Events are metadata about the
     // manuscript, never prose: no export may carry the sentinel.
     let tl_id = store.ensure_timeline_chapter(&cfg, book.id).expect("timeline chapter");
@@ -252,7 +276,23 @@ fn check_full_book(label: &str, text: &str, problems: &mut Vec<String>, out: &mu
             }
         }
     }
-    out.push(format!("  [{label}] {} chars, every paragraph present and in order", text.len()));
+    // 3.22 — the jinja paragraph ships rendered (STRUCT-1), in every format.
+    let haystack = if label == "DOCX" { text.to_uppercase() } else { text.to_string() };
+    if !haystack.contains("JINJARENDERED") {
+        problems.push(format!("[{label}] the jinja paragraph's rendering is missing"));
+    }
+    let title_needle = if label == "DOCX" { "FOR HARBOR LIGHTS" } else { "for Harbor Lights" };
+    if !haystack.contains(title_needle) && label != "PDF" {
+        problems.push(format!("[{label}] `{{{{ book.title }}}}` did not resolve"));
+    }
+    if text.contains(JINJA_SOURCE) || text.contains("{% set") {
+        problems.push(format!("[{label}] jinja template source leaked into the export"));
+    }
+    // 3.22 — a `#image(…)` directive is layout, never reader text.
+    if matches!(label, "EPUB" | "EPUB+H" | "DOCX" | "HTML") && text.contains("#image(") {
+        problems.push(format!("[{label}] a `#image(` directive is printed as text"));
+    }
+    out.push(format!("  [{label}] {} chars, every paragraph present and in order, jinja rendered", text.len()));
 }
 
 #[test]
@@ -264,6 +304,12 @@ fn export_probe() {
         let root = proj.root.clone();
         let outdir = root.join("exports-probe");
         std::fs::create_dir_all(&outdir).unwrap();
+        // The jinja paragraph's `#image("figs/map.png")`: Typst resolves it
+        // beside the compiled `.typ` (the out dir), the bundle beside the project.
+        for dir in [&root, &outdir] {
+            std::fs::create_dir_all(dir.join("figs")).unwrap();
+            std::fs::write(dir.join("figs/map.png"), MAP_PNG).unwrap();
+        }
         let book = Some("Harbor Lights");
 
         // ---- Refusals the CLI promises -----------------------------------
@@ -462,6 +508,15 @@ fn export_probe() {
                                         }
                                     }
                                 }
+                            }
+                            // 3.22 — inline markup survives EPUB → import as Typst.
+                            for want in ["_quiet_", "*loud*", "JINJARENDERED for Harbor Lights"] {
+                                if !text.contains(want) {
+                                    problems.push(format!("[REIMPORT] `{want}` did not survive the EPUB round trip"));
+                                }
+                            }
+                            if text.contains("#image(") {
+                                problems.push("[REIMPORT] the dropped `#image(` directive came back".into());
                             }
                             let pos = positions(&text);
                             for (p, at) in MAIN.iter().zip(&pos) {
