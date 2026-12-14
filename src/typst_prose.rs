@@ -107,3 +107,32 @@ mod tests {
         assert!(split_blocks("   \n\n  ").is_empty());
     }
 }
+
+/// 3.22 — is this block a Typst *directive* rather than prose? `#image(…)`,
+/// `#figure(…)`, `#include "…"`, `#set`/`#show`/`#let`/`#import`,
+/// `#pagebreak()`, `#v(…)`/`#h(…)`, `#line(…)`, `#bibliography(…)`,
+/// `#outline(…)` and any other bare `#call(…)` without content brackets.
+/// Typst turns these into layout (or nothing); a reader must never see their
+/// source — until 3.22 the EPUB printed a literal `<p>#image("map.png")</p>`
+/// and the DOCX manuscript and audiobook narration carried the line too.
+/// Images reach the reader formats through `NodeKind::Image` nodes, so a
+/// prose `#image(…)` has no counterpart there and is dropped. Content-bearing
+/// calls (`#quote[…]`, `#footnote[…]`, `#align(center)[…]`) are not directives
+/// and still flow through each converter.
+pub(crate) fn is_directive_block(block: &str) -> bool {
+    let Some(rest) = block.strip_prefix('#') else {
+        return false;
+    };
+    let ident_len = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        .unwrap_or(rest.len());
+    if ident_len == 0 {
+        return false;
+    }
+    let (ident, after) = rest.split_at(ident_len);
+    match ident {
+        "image" | "figure" | "include" | "import" | "set" | "show" | "let" | "pagebreak"
+        | "colbreak" | "v" | "h" | "line" | "bibliography" | "outline" | "counter" => true,
+        _ => after.trim_start().starts_with('(') && !block.contains('['),
+    }
+}

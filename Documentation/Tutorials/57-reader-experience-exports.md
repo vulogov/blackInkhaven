@@ -30,6 +30,14 @@ EPUB: my-novel.epub (12 chapters · 240 KB)
 The language tag comes from the project's `language`
 field (mapped to an ISO code).
 
+Prose converts to XHTML; Typst *directives* do not. A
+line such as `#image("figs/map.png")`, `#figure(…)`,
+`#include "…/snippets/x.typ"`, `#pagebreak()` or
+`#set text(…)` is layout for the PDF and is dropped from
+the EPUB rather than printed as text (images reach the
+EPUB through Image nodes in the tree). Content-bearing
+calls — `#quote[…]`, `#footnote[…]` — still convert.
+
 ### Cover image (1.2.20+)
 
 Drop a `cover.png` (or `cover.jpg` / `cover.jpeg`) next

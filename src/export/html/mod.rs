@@ -14,7 +14,7 @@ mod templates;
 mod toc;
 mod world_html;
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use anyhow::{bail, Result};
@@ -84,6 +84,8 @@ pub fn export_html(
         is_index: bool,
     }
     let mut pages: Vec<Page> = Vec::new();
+    // 3.22 — STRUCT-1 `jinja` paragraphs render as the assembler renders them.
+    let renderer = crate::assemble::ExportRenderer::new(layout, h);
 
     // Index — book-level front matter.
     let mut index_html = String::new();
@@ -92,7 +94,7 @@ pub fn export_html(
         if !super::profile_matches(&node.tags, profiles) || below_floor(node, status_floor) {
             continue;
         }
-        if let Some(body) = read_body(layout, node) {
+        if let Some(body) = read_body(layout, h, cfg, &renderer, node)? {
             index_html.push_str(&render::render_body(&node.tags, &body, variables));
         }
     }
@@ -127,7 +129,7 @@ pub fn export_html(
                     if below_floor(n, status_floor) {
                         continue;
                     }
-                    if let Some(body) = read_body(layout, n) {
+                    if let Some(body) = read_body(layout, h, cfg, &renderer, n)? {
                         content.push_str(&render::render_body(&n.tags, &body, variables));
                     }
                 }
@@ -179,7 +181,7 @@ pub fn export_html(
     }
 
     // Render each page through the template.
-    let mut collected = BTreeSet::new();
+    let mut collected: BTreeMap<String, String> = BTreeMap::new();
     let mut search_docs: Vec<search::SearchDoc> = Vec::new();
     for i in 0..pages.len() {
         let content = assets::rewrite_images(&pages[i].content, &mut collected);
@@ -253,9 +255,21 @@ fn resolve_book(h: &Hierarchy, root_id: Option<Uuid>) -> Result<&Node> {
     }
 }
 
-fn read_body(layout: &ProjectLayout, node: &Node) -> Option<String> {
-    let rel = node.file.as_ref()?;
-    std::fs::read_to_string(layout.root.join(rel)).ok()
+/// A paragraph's body for the site: `None` when the node has no file or it
+/// cannot be read (the page simply omits it, as before). A `jinja` paragraph
+/// that fails to render is an export error, exactly as it is in the assembler.
+fn read_body(
+    layout: &ProjectLayout,
+    h: &Hierarchy,
+    cfg: &Config,
+    renderer: &crate::assemble::ExportRenderer,
+    node: &Node,
+) -> crate::error::Result<Option<String>> {
+    match renderer.render_file(layout, h, cfg, node) {
+        Ok(body) => Ok(body),
+        Err(crate::error::Error::Io(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// Whether a paragraph sits below the `--status` floor (so the export skips it).
@@ -292,13 +306,16 @@ fn build_index_page(
     }
 
     let mut units: Vec<crate::book_index::IndexUnit> = Vec::new();
+    // The index reads the same rendered text the pages show (a jinja template
+    // that fails to render has already failed the export above).
+    let renderer = crate::assemble::ExportRenderer::new(layout, h);
     for ch in &model.chapters {
         for cnode in &ch.content {
             if cnode.kind != NodeKind::Paragraph {
                 continue;
             }
             let Some(n) = h.get(cnode.id) else { continue };
-            if let Some(body) = read_body(layout, n) {
+            if let Some(body) = read_body(layout, h, cfg, &renderer, n).ok().flatten() {
                 units.push(crate::book_index::IndexUnit {
                     chapter: ch.title.clone(),
                     anchor: ch.file.clone(),

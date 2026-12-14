@@ -225,6 +225,13 @@ impl Drop for SyncBatch<'_> {
 }
 
 impl Store {
+    /// The project layout this store was opened on (the exporters that read
+    /// paragraph content from the store still need the filesystem projection
+    /// for jinja rendering and linked HJSON data).
+    pub fn layout(&self) -> &ProjectLayout {
+        &self.layout
+    }
+
     pub fn open(layout: ProjectLayout, cfg: &Config) -> Result<Self> {
         let root = layout
             .store_root()

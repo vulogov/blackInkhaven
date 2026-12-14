@@ -714,13 +714,27 @@ fn render_jinja_paragraph(
         )));
     };
     let raw = std::fs::read_to_string(layout.root.join(rel)).map_err(Error::Io)?;
-    let body = strip_leading_heading(&raw);
+    let rendered = render_jinja_source(layout, hierarchy, cfg, env, node, &raw)?;
+    std::fs::write(dst, rendered.as_bytes()).map_err(Error::Io)?;
+    Ok(())
+}
+
+/// The Typst a `jinja` paragraph renders to, from its raw on-disk source
+/// (editor heading included — it is stripped here). Shared by the assembler
+/// ([`render_jinja_paragraph`]) and the exporters ([`ExportRenderer`]) so every
+/// artefact applies the same context and the same `continue_on_error` rule.
+fn render_jinja_source(
+    layout: &ProjectLayout,
+    hierarchy: &Hierarchy,
+    cfg: &Config,
+    env: &minijinja::Environment<'static>,
+    node: &Node,
+    raw: &str,
+) -> Result<String> {
+    let body = strip_leading_heading(raw);
     let ctx = jinja_context_for_node(layout, hierarchy, cfg, node);
     match env.render_str(&body, ctx) {
-        Ok(rendered) => {
-            std::fs::write(dst, rendered.as_bytes()).map_err(Error::Io)?;
-            Ok(())
-        }
+        Ok(rendered) => Ok(rendered),
         Err(e) if cfg.jinja.continue_on_error => {
             // Visible in the PDF so the failure can't be silently swallowed.
             let block = format!(
@@ -731,18 +745,89 @@ fn render_jinja_paragraph(
                 title_lit = escape_typst_string(&node.title),
                 err_lit = escape_typst_string(&e.to_string()),
             );
-            std::fs::write(dst, block.as_bytes()).map_err(Error::Io)?;
             tracing::warn!(
                 target: "inkhaven::assemble",
                 "jinja render error in `{}` (continuing): {e}",
                 node.title
             );
-            Ok(())
+            Ok(block)
         }
         Err(e) => Err(Error::Store(format!(
             "jinja render failed in `{}`: {e}",
             node.title
         ))),
+    }
+}
+
+/// 3.22 — paragraph bodies as the *exporters* should see them.
+///
+/// `export typst/pdf/markdown/tex`, the HTML site, EPUB, DOCX and the
+/// audiobook read paragraph sources directly instead of running the
+/// assembler, so a STRUCT-1 `jinja` paragraph used to ship as its template
+/// source (`{% include … %}`, `{{ linked["aria"].name }}`) while the TUI build
+/// rendered it. This renders `jinja` paragraphs exactly as
+/// [`render_jinja_paragraph`] does — same snippet-template environment, same
+/// context, same `continue_on_error` rule — and hands every other paragraph
+/// back verbatim. The `= Title` editor heading is kept in front of a rendered
+/// template, as it is on a plain paragraph, so heading-aware exporters treat
+/// both alike.
+pub(crate) struct ExportRenderer {
+    env: minijinja::Environment<'static>,
+}
+
+impl ExportRenderer {
+    /// Build once per export. A snippet template that fails to register only
+    /// disables `{% include %}` of that template (the render then reports it);
+    /// it never aborts the export here.
+    pub(crate) fn new(layout: &ProjectLayout, hierarchy: &Hierarchy) -> Self {
+        let env = build_jinja_environment(layout, hierarchy).unwrap_or_else(|e| {
+            tracing::warn!(
+                target: "inkhaven::assemble",
+                "export: snippet templates unavailable to jinja paragraphs: {e}"
+            );
+            minijinja::Environment::new()
+        });
+        Self { env }
+    }
+
+    /// Whether `node` is a paragraph this renderer transforms (anything else
+    /// passes through `render` untouched).
+    pub(crate) fn is_template(node: &Node) -> bool {
+        node.content_type.as_deref() == Some("jinja")
+    }
+
+    /// `raw` is the paragraph source as stored (heading included). Returns it
+    /// unchanged unless the paragraph is a `jinja` template.
+    pub(crate) fn render(
+        &self,
+        layout: &ProjectLayout,
+        hierarchy: &Hierarchy,
+        cfg: &Config,
+        node: &Node,
+        raw: &str,
+    ) -> Result<String> {
+        if !Self::is_template(node) {
+            return Ok(raw.to_string());
+        }
+        let rendered = render_jinja_source(layout, hierarchy, cfg, &self.env, node, raw)?;
+        Ok(match crate::typst_prose::leading_heading(raw) {
+            Some(title) => format!("= {title}\n\n{rendered}"),
+            None => rendered,
+        })
+    }
+
+    /// Read `node`'s file from the filesystem projection and [`render`] it.
+    /// `Ok(None)` when the node has no file.
+    pub(crate) fn render_file(
+        &self,
+        layout: &ProjectLayout,
+        hierarchy: &Hierarchy,
+        cfg: &Config,
+        node: &Node,
+    ) -> Result<Option<String>> {
+        let Some(rel) = &node.file else { return Ok(None) };
+        let raw = std::fs::read_to_string(layout.root.join(rel)).map_err(Error::Io)?;
+        self.render(layout, hierarchy, cfg, node, &raw).map(Some)
     }
 }
 
@@ -1585,6 +1670,25 @@ mod tests {
         assert!(r.contains("Book: My Book"), "book metadata missing: {r}");
         assert!(r.contains("Lang: english"), "language missing: {r}");
         assert!(!r.contains("= Sidebar"), "heading must be stripped: {r}");
+
+        // 3.22 — the exporters see the same rendering, heading kept in front.
+        let renderer = ExportRenderer::new(&l, &h);
+        let exported = renderer.render_file(&l, &h, &cfg, side_node).unwrap().unwrap();
+        assert!(exported.starts_with("= Sidebar\n\n"), "{exported}");
+        assert!(exported.contains("Name: Aria (fox)"), "{exported}");
+        assert!(!exported.contains("{{"), "template source leaked: {exported}");
+        // A plain paragraph passes through untouched.
+        let aria_node = h.get(aria_id).unwrap();
+        assert_eq!(
+            renderer.render(&l, &h, &cfg, aria_node, "= Aria\n{ name: \"Aria\" }").unwrap(),
+            "= Aria\n{ name: \"Aria\" }"
+        );
+        // …and the flat export (`export typst/pdf/markdown/tex`) ships prose,
+        // not template source.
+        let flat = crate::export::assemble_typst_source(&l, &h, Some(ub_id)).unwrap();
+        assert!(flat.contains("Name: Aria (fox)"), "{flat}");
+        assert!(flat.contains("#block[Heads up.]"), "{flat}");
+        assert!(!flat.contains("{% include"), "{flat}");
     }
 
     #[test]

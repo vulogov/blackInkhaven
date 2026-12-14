@@ -247,7 +247,7 @@ pub fn typst_to_xhtml_pending(body: &str) -> String {
     let mut out = String::new();
     for block in blocks {
         let trimmed = block.trim();
-        if trimmed.is_empty() {
+        if trimmed.is_empty() || crate::typst_prose::is_directive_block(trimmed) {
             continue;
         }
         // Heading levels (== / ===) inside a body.
@@ -775,6 +775,30 @@ mod tests {
     #[test]
     fn xhtml_empty_body_is_empty() {
         assert_eq!(typst_to_xhtml("= Title\n\n"), "");
+    }
+
+    #[test]
+    fn directive_blocks_never_reach_the_reader() {
+        let body = "= Map\n\n#image(\"figs/map.png\", width: 80%)\n\nThe road north.\n\n                    #figure(\n  image(\"a.png\"),\n  caption: [The map],\n)\n\n                    #include \"../snippets/warning.typ\"\n\n#pagebreak()\n\n#set text(size: 11pt)\n\n                    #v(1em)\n\nStill prose.\n";
+        let got = typst_to_xhtml(body);
+        assert_eq!(got, "<p>The road north.</p>\n<p>Still prose.</p>\n", "{got}");
+        assert!(!got.contains('#'), "{got}");
+    }
+
+    #[test]
+    fn content_bearing_calls_are_not_directives() {
+        use crate::typst_prose::is_directive_block;
+        assert!(!is_directive_block("#quote[Said she.]"));
+        assert!(!is_directive_block("#footnote[aside] continues"));
+        assert!(!is_directive_block("#align(center)[Centred title]"));
+        assert!(!is_directive_block("#1 on the list"));
+        assert!(!is_directive_block("# not typst"));
+        assert!(is_directive_block("#image(\"a.png\")"));
+        assert!(is_directive_block("#figure(image(\"a.png\"), caption: [Map])"));
+        assert!(is_directive_block("#include \"../snippets/x.typ\""));
+        assert!(is_directive_block("#mycall(1, 2)"));
+        // A `#quote[…]` still becomes a blockquote.
+        assert!(typst_to_xhtml("#quote[Said she.]\n").contains("<blockquote>"));
     }
 
     // ── chapter_filename ──────────────────────────────
