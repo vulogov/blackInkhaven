@@ -16,7 +16,9 @@ inkhaven worldbuilder
 ```
 
 You get a dedicated TUI with the world's derived facts on one side and the tools
-to shape them on the other. What lives here:
+to shape them on the other. Press **`?`** in any pane for the quick reference
+(any key closes it, 3.22); the one-line hints bar beneath the panes tracks the
+focused pane. What lives here:
 
 - **The interview** — a guided set of questions (climate, geography, seasons,
   scale) that seeds `world.hjson` without you memorising the schema.

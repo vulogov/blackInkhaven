@@ -572,6 +572,89 @@ pub fn report(project: &Path) -> Result<String> {
         pl!(out);
     }
 
+    // ── Progress (3.22) ───────────────────────────────────────
+    // Streak and goals health from progress.db. The writing streak read 0 for
+    // months before 3.22 and nothing surfaced it; this section is where the
+    // next silent progress bug becomes visible. Read-only, same day boundary
+    // as the editor.
+    let mut progress_notes: Vec<String> = Vec::new();
+    if layout.is_initialized() {
+        if let Some(cfg) = cfg_opt.as_ref() {
+            section(out, "Progress");
+            let db = layout.root.join("progress.db");
+            if !db.is_file() {
+                pl!(out, "  progress.db: none yet (the editor creates it on its first save)");
+            } else {
+                crate::dayclock::set_boundary(cfg.goals.day_boundary);
+                let opened = crate::progress::store::ProgressStore::open(&db)
+                    .map_err(|e| e.to_string())
+                    .and_then(|p| Store::open(layout.clone(), cfg).map(|s| (p, s)).map_err(|e| e.to_string()))
+                    .and_then(|(p, s)| Hierarchy::load(&s).map(|h| (p, h)).map_err(|e| e.to_string()));
+                match opened {
+                    Err(e) => pl!(out, "  progress: ERROR {e}"),
+                    Ok((progress, hierarchy)) => {
+                        let live = crate::cli::goals::live_totals(&layout, &hierarchy);
+                        match crate::progress::aggregates::build_snapshot(&progress, &cfg.goals, &live) {
+                            Err(e) => pl!(out, "  snapshot: ERROR {e}"),
+                            Ok(snap) => {
+                                kv(out, "today", &crate::dayclock::today_key());
+                                let goal = match snap.project.daily_goal {
+                                    Some(g) => format!("{} / {g} words", snap.project.today_words),
+                                    None => format!("{} words (no goals.daily_words)", snap.project.today_words),
+                                };
+                                kv(out, "today's words", &goal);
+                                let today = crate::dayclock::today_days();
+                                let baseline = progress
+                                    .baseline_for(today, crate::progress::store::PROJECT_SCOPE_BOOK_ID)
+                                    .ok()
+                                    .flatten();
+                                kv(
+                                    out,
+                                    "today's baseline",
+                                    &match baseline {
+                                        Some(b) => format!("captured ({b} words at day start)"),
+                                        None => "missing — today's words read 0 until the editor opens today".to_string(),
+                                    },
+                                );
+                                kv(
+                                    out,
+                                    "streak",
+                                    &format!(
+                                        "{} day(s) · best {} · grace {}/{} per week",
+                                        snap.streak.days, snap.streak.best, snap.streak.grace_used, snap.streak.grace_per_week
+                                    ),
+                                );
+                                let writing_days = progress.writing_days_recent(30).map(|d| d.len()).unwrap_or(0);
+                                kv(out, "writing days (30d)", &writing_days.to_string());
+                                let (events, newest) = progress.event_summary().unwrap_or((0, None));
+                                let age = newest
+                                    .map(|ts| {
+                                        let secs = (crate::dayclock::now_secs() - ts).max(0);
+                                        if secs < 3600 {
+                                            format!("{}m ago", secs / 60)
+                                        } else if secs < 86_400 {
+                                            format!("{}h ago", secs / 3600)
+                                        } else {
+                                            format!("{}d ago", secs / 86_400)
+                                        }
+                                    })
+                                    .unwrap_or_else(|| "never".to_string());
+                                kv(out, "events", &format!("{events} · last {age}"));
+                                let saves_today = progress.saves_since(crate::dayclock::today_start_secs()).unwrap_or(0);
+                                if saves_today > 0 && baseline.is_none() {
+                                    progress_notes.push(format!(
+                                        "{saves_today} save(s) were recorded today but no baseline exists for today, so today's                                          words and the heatmap read 0 for the day. Reopening the editor captures it;                                          before 3.22 an editor left open past midnight never did."
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            pl!(out);
+        }
+    }
+
     // ── Notes ─────────────────────────────────────────────────
     section(out, "Notes");
     let mut notes: Vec<String> = Vec::new();
@@ -596,6 +679,7 @@ pub fn report(project: &Path) -> Result<String> {
     }
     notes.extend(scan_notes);
     notes.extend(scripting_notes);
+    notes.extend(progress_notes);
     if notes.is_empty() {
         pl!(out, "  no warnings");
     } else {

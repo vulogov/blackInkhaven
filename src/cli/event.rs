@@ -9,7 +9,11 @@
 //!   * `event show` — print event details + linked
 //!     paragraphs for one slug-path.
 //!
-//! All three early-out with a clear error when
+//! 3.22 adds `event set` — change an event's start, end,
+//! precision or track in place (the editor's status bar has
+//! pointed here for timing edits since 1.2.6).
+//!
+//! All of them early-out with a clear error when
 //! `timeline.enabled = false` in HJSON so users don't
 //! accidentally seed events into a project that hasn't opted
 //! in.
@@ -51,6 +55,25 @@ pub fn run(project: &Path, cmd: EventCommand) -> Result<()> {
             list(&store, &calendar, book_name.as_deref(), track.as_deref())
         }
         EventCommand::Show { path } => show(&store, &calendar, &path),
+        EventCommand::Set {
+            path,
+            start,
+            end,
+            clear_end,
+            precision,
+            track,
+            clear_track,
+        } => {
+            let changes = SetChanges {
+                start: start.as_deref(),
+                end: end.as_deref(),
+                clear_end,
+                precision: precision.as_deref(),
+                track: track.as_deref(),
+                clear_track,
+            };
+            set(&store, &calendar, &path, &changes)
+        }
         EventCommand::Critique {
             track,
             book_name,
@@ -353,6 +376,97 @@ fn list(
     Ok(())
 }
 
+/// The options `event set` accepts; `None` / `false` means "keep".
+pub struct SetChanges<'a> {
+    pub start: Option<&'a str>,
+    pub end: Option<&'a str>,
+    pub clear_end: bool,
+    pub precision: Option<&'a str>,
+    pub track: Option<&'a str>,
+    pub clear_track: bool,
+}
+
+impl SetChanges<'_> {
+    fn is_empty(&self) -> bool {
+        self.start.is_none()
+            && self.end.is_none()
+            && !self.clear_end
+            && self.precision.is_none()
+            && self.track.is_none()
+            && !self.clear_track
+    }
+}
+
+/// Apply `changes` to an existing event's metadata. Pure over the
+/// `EventData` so the rules are testable: a new start without an
+/// explicit precision re-infers it from the start's shape (as `add`
+/// does); the end may never precede the start; `clear_*` wins over
+/// the matching value because clap already refuses both together.
+pub(crate) fn apply_set(
+    calendar: &Calendar,
+    event: &mut EventData,
+    changes: &SetChanges<'_>,
+) -> Result<()> {
+    if changes.is_empty() {
+        return Err(anyhow!(
+            "event set: nothing to change — pass --start, --end, --clear-end, --precision, --track or --clear-track"
+        ));
+    }
+    if let Some(s) = changes.start {
+        let (point, inferred) = calendar.parse(s).map_err(|e| anyhow!("--start: {e}"))?;
+        event.start_ticks = point.ticks();
+        if changes.precision.is_none() {
+            event.precision = inferred;
+        }
+    }
+    if changes.clear_end {
+        event.end_ticks = None;
+    } else if let Some(s) = changes.end {
+        let (point, _) = calendar.parse(s).map_err(|e| anyhow!("--end: {e}"))?;
+        event.end_ticks = Some(point.ticks());
+    }
+    if let Some(p) = changes.precision {
+        event.precision =
+            Precision::from_str(p).ok_or_else(|| anyhow!("--precision: unknown precision `{p}`"))?;
+    }
+    if changes.clear_track {
+        event.track = None;
+    } else if let Some(t) = changes.track {
+        let t = t.trim();
+        if t.is_empty() {
+            return Err(anyhow!("--track: empty label — use --clear-track to drop it"));
+        }
+        event.track = Some(t.to_owned());
+    }
+    if let Some(end_t) = event.end_ticks {
+        if end_t < event.start_ticks {
+            return Err(anyhow!(
+                "end ({end_t}) is before start ({}) — events can't run backwards",
+                event.start_ticks,
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `inkhaven event set <path> …` — see [`apply_set`] for the rules.
+fn set(store: &Store, calendar: &Calendar, path: &str, changes: &SetChanges<'_>) -> Result<()> {
+    let hierarchy = Hierarchy::load(store)?;
+    let mut node = resolve_event_node(&hierarchy, path)?;
+    let mut event = node.event.clone().expect("resolve_event_node guarantees event metadata");
+    apply_set(calendar, &mut event, changes)?;
+    node.event = Some(event);
+    reconcile_event_orphan_tag(&mut node);
+    node.modified_at = chrono::Utc::now();
+    store
+        .raw()
+        .update_metadata(node.id, node.to_json())
+        .map_err(|e| anyhow!("stamp event metadata: {e}"))?;
+    store.sync()?;
+    println!("event `{}` updated", node.title);
+    show(store, calendar, path)
+}
+
 fn show(store: &Store, calendar: &Calendar, path: &str) -> Result<()> {
     let hierarchy = Hierarchy::load(store)?;
     let needle = path.trim().trim_matches('/');
@@ -394,3 +508,79 @@ fn show(store: &Store, calendar: &Calendar, path: &str) -> Result<()> {
     Ok(())
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cal() -> Calendar {
+        Calendar::from_config(crate::timeline::calendar::CalendarConfig {
+            preset: "gregorian".into(),
+            ..Default::default()
+        })
+    }
+
+    fn storm() -> EventData {
+        let (start, prec) = cal().parse("2026.3.10").unwrap();
+        EventData {
+            start_ticks: start.ticks(),
+            end_ticks: None,
+            precision: prec,
+            characters: vec![],
+            places: vec![],
+            track: Some("main".into()),
+        }
+    }
+
+    fn none() -> SetChanges<'static> {
+        SetChanges { start: None, end: None, clear_end: false, precision: None, track: None, clear_track: false }
+    }
+
+    #[test]
+    fn nothing_to_change_is_refused() {
+        let mut ev = storm();
+        let err = apply_set(&cal(), &mut ev, &none()).unwrap_err().to_string();
+        assert!(err.contains("nothing to change"), "{err}");
+    }
+
+    #[test]
+    fn end_and_track_change_and_clear() {
+        let c = cal();
+        let mut ev = storm();
+        apply_set(&c, &mut ev, &SetChanges { end: Some("2026.3.12"), track: Some("  side "), ..none() }).unwrap();
+        assert_eq!(ev.end_ticks, Some(c.parse("2026.3.12").unwrap().0.ticks()));
+        assert_eq!(ev.track.as_deref(), Some("side"));
+        apply_set(&c, &mut ev, &SetChanges { clear_end: true, clear_track: true, ..none() }).unwrap();
+        assert_eq!(ev.end_ticks, None);
+        assert_eq!(ev.track, None);
+        let err = apply_set(&c, &mut ev, &SetChanges { track: Some("   "), ..none() }).unwrap_err().to_string();
+        assert!(err.contains("--clear-track"), "{err}");
+    }
+
+    #[test]
+    fn a_new_start_reinfers_precision_unless_given() {
+        let c = cal();
+        let mut ev = storm();
+        assert_eq!(ev.precision, Precision::Day);
+        apply_set(&c, &mut ev, &SetChanges { start: Some("2026.4"), ..none() }).unwrap();
+        assert_eq!(ev.precision, Precision::Month);
+        apply_set(&c, &mut ev, &SetChanges { start: Some("2026.4.2"), precision: Some("week"), ..none() }).unwrap();
+        assert_eq!(ev.precision, Precision::Week);
+        let err = apply_set(&c, &mut ev, &SetChanges { precision: Some("fortnight"), ..none() }).unwrap_err().to_string();
+        assert!(err.contains("unknown precision"), "{err}");
+    }
+
+    #[test]
+    fn the_end_may_not_precede_the_start() {
+        let c = cal();
+        let mut ev = storm();
+        let err = apply_set(&c, &mut ev, &SetChanges { end: Some("2026.3.1"), ..none() }).unwrap_err().to_string();
+        assert!(err.contains("before start"), "{err}");
+        // Moving the start past an existing end is refused too.
+        apply_set(&c, &mut ev, &SetChanges { end: Some("2026.3.12"), ..none() }).unwrap();
+        let err = apply_set(&c, &mut ev, &SetChanges { start: Some("2026.3.20"), ..none() }).unwrap_err().to_string();
+        assert!(err.contains("before start"), "{err}");
+        let err = apply_set(&c, &mut ev, &SetChanges { start: Some("not a date"), ..none() }).unwrap_err().to_string();
+        assert!(err.starts_with("--start:"), "{err}");
+    }
+}

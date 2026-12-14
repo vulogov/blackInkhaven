@@ -81,6 +81,55 @@ pub(super) fn render(frame: &mut Frame, app: &WorldbuilderApp) {
     if app.map_input.is_some() {
         render_map_input(frame, app, area);
     }
+    // 3.22 — the `?` quick reference sits above everything.
+    if app.show_help {
+        render_help(frame, app, area);
+    }
+}
+
+/// The `?` quick-reference overlay (3.22) — the same shape as the research
+/// and linguistic companions': bold section heads, one line per key group,
+/// any key closes it.
+fn render_help(frame: &mut Frame, app: &WorldbuilderApp, area: Rect) {
+    let head = |s: &'static str| Line::from(Span::styled(s, Style::new().fg(app.theme.ai_scope_fg).bold()));
+    let lines: Vec<Line> = vec![
+        Line::from(Span::styled("  Worldbuilder — quick reference", Style::new().bold())),
+        Line::from(""),
+        head("  Global"),
+        Line::from("    Tab               cycle panes (Facts · World · query · right pane)"),
+        Line::from("    Ctrl+R            cycle the right pane      z  zoom a left pane"),
+        Line::from("    { } rows · [ ] cols  resize the splits"),
+        Line::from("    ?                 this reference (any key closes)"),
+        Line::from("    q · Ctrl+Q · Ctrl+C  quit (q outside the prompt)"),
+        Line::from(""),
+        head("  Facts / World trees"),
+        Line::from("    j/k ↑/↓  move     h/l  fold / unfold     Ctrl+P  pin"),
+        Line::from("    Ctrl+T   toggle the ◎ world tag (Facts)   Shift+F  filter (Facts)"),
+        Line::from("    ⊙ chapters in the World tree are compiler-owned"),
+        Line::from(""),
+        head("  Query prompt"),
+        Line::from("    /interview · /roll · /wfact · /compile · /validate · /set … · /write · /map"),
+        Line::from("    plain text asks the AI    Tab complete    Enter send    Esc leave"),
+        Line::from(""),
+        head("  Map (right pane)"),
+        Line::from("    e  edit features (hjkl move)     /map raster · /compile ASCII     Tutorial 108"),
+        Line::from(""),
+        Line::from(Span::styled("  Press any key to close.", Style::new().add_modifier(Modifier::DIM))),
+    ];
+    let h = (lines.len() as u16 + 2).min(area.height);
+    let w = 84u16.min(area.width);
+    let modal = Rect {
+        x: area.x + (area.width.saturating_sub(w)) / 2,
+        y: area.y + (area.height.saturating_sub(h)) / 2,
+        width: w,
+        height: h,
+    };
+    frame.render_widget(Clear, modal);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(" ? help ")
+        .border_style(Style::new().fg(app.theme.border_focused).bold());
+    frame.render_widget(Paragraph::new(lines).block(block), modal);
 }
 
 /// The landmark name-entry overlay (MAPED-P2): a small centered input box.
@@ -470,7 +519,7 @@ fn render_hints(frame: &mut Frame, app: &WorldbuilderApp, area: Rect) {
         Focus::RightPane => {
             "  Ctrl+R·cycle pane  ·  Map: e·edit (hjkl move)  ·  /map raster · /compile ASCII  ·  Ctrl+Q"
         }
-        _ => "  Tab·cycle  Ctrl+R·right pane  { }·rows  [ ]·cols  ?·hints  Ctrl+Q·quit",
+        _ => "  Tab·cycle  Ctrl+R·right pane  { }·rows  [ ]·cols  ?·help  Ctrl+Q·quit",
     };
     frame.render_widget(Paragraph::new(Span::styled(hint, Style::new().dim())), area);
 }

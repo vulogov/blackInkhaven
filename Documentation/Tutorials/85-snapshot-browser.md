@@ -121,6 +121,26 @@ The browser self-lists in the command palette (**Ctrl+V Space**,
 it's there alongside the per-paragraph commands, so you don't
 have to remember **Ctrl+F6** to reach it.
 
+## Orphans — `inkhaven snapshots` (3.22)
+
+Deleting a paragraph (or a chapter above it) keeps its snapshots:
+the browser still lists them under the stored title, and that is
+the last place the deleted text can be read back. Once you no
+longer want them, the CLI prunes them:
+
+```bash
+# Every snapshot, newest first; orphans are marked.
+inkhaven snapshots list
+inkhaven snapshots list --orphans
+
+# Lists what would go and refuses without --yes.
+inkhaven snapshots prune
+inkhaven snapshots prune --yes
+```
+
+`inkhaven doctor` counts them as `orphan-snapshot` (info); the
+scan never deletes them.
+
 ## See also
 
 - [`20-snapshot-diff.md`](20-snapshot-diff.md) — per-paragraph

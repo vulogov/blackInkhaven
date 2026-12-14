@@ -481,6 +481,13 @@ pub fn run(project: &Path) -> Result<()> {
         app.status = notice;
     }
 
+    // 3.22 — the default AI provider's key state, before the first request
+    // fails silently. Nothing is said when the provider is ready.
+    if let Some(notice) = crate::ai::AiClient::startup_key_notice(&app.cfg.llm) {
+        tracing::warn!(target: "inkhaven::tui::run", "{notice}");
+        app.status = notice;
+    }
+
     // 1.2.20+ Phase G — low-disk pre-flight.  Best-effort,
     // one-time: warn in the status line if the project's
     // volume is critically low on free space before a

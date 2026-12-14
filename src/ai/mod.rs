@@ -71,6 +71,44 @@ impl AiClient {
         }
     }
 
+    /// 3.22 — the one-line status the editor shows at open when the default
+    /// provider cannot be used as configured: its key is unset (and a fallback
+    /// will take over, or nothing can), or `llm.default` names a provider that
+    /// is not configured. `None` when the default provider is ready. Pure, so
+    /// the first failed request is no longer the only signal.
+    pub fn startup_key_notice(cfg: &LlmConfig) -> Option<String> {
+        let Some(prov) = cfg.providers.get(&cfg.default) else {
+            return Some(format!(
+                "⚠ AI: llm.default `{}` is not a configured provider — fix inkhaven.hjson or Ctrl+B L to switch",
+                cfg.default
+            ));
+        };
+        if provider_available(prov) {
+            return None;
+        }
+        let env = prov.api_key_env.as_deref().unwrap_or("a provider key");
+        if !cfg.auto_fallback {
+            return Some(format!(
+                "⚠ AI: `{}` key {env} unset and llm.auto_fallback is off — AI requests fail until `export {env}=…` (Ctrl+B L switches)",
+                cfg.default
+            ));
+        }
+        let fallback = cfg
+            .providers
+            .iter()
+            .find(|(n, p)| n.as_str() != cfg.default && provider_available(p));
+        Some(match fallback {
+            Some((name, p)) => format!(
+                "⚠ AI: `{}` key {env} unset — requests fall back to `{name}` ({}) · `export {env}=…` or Ctrl+B L to switch",
+                cfg.default, p.model
+            ),
+            None => format!(
+                "⚠ AI: `{}` key {env} unset and no other provider is usable — `export {env}=…` before using AI (Ctrl+B L switches)",
+                cfg.default
+            ),
+        })
+    }
+
     /// 3.22 — the provider name [`resolve_provider`](Self::resolve_provider)
     /// would land on for `provider` (the requested one, or the fallback it
     /// picks), with the model it sends.
@@ -234,6 +272,25 @@ mod fallback_tests {
             LlmProvider { model: "local-model".into(), api_key_env: None, base_url: None },
         );
         LlmConfig { default: "cloud".into(), providers, auto_fallback }
+    }
+
+    #[test]
+    fn startup_notice_names_the_fallback_the_missing_key_or_nothing() {
+        let c = cfg(true);
+        let n = AiClient::startup_key_notice(&c).unwrap();
+        assert!(n.contains("INKHAVEN_TEST_UNSET_KEY_ZZZ unset") && n.contains("fall back to `local`"), "{n}");
+        let mut strict = cfg(false);
+        let n = AiClient::startup_key_notice(&strict).unwrap();
+        assert!(n.contains("auto_fallback is off"), "{n}");
+        strict.default = "local".into();
+        assert_eq!(AiClient::startup_key_notice(&strict), None);
+        strict.default = "nope".into();
+        let n = AiClient::startup_key_notice(&strict).unwrap();
+        assert!(n.contains("not a configured provider"), "{n}");
+        let mut lonely = cfg(true);
+        lonely.providers.remove("local");
+        let n = AiClient::startup_key_notice(&lonely).unwrap();
+        assert!(n.contains("no other provider is usable"), "{n}");
     }
 
     #[test]

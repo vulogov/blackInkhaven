@@ -57,6 +57,7 @@ pub mod index_verborum;
 pub mod docs;
 pub mod sources;
 pub mod terms;
+pub mod snapshots;
 pub mod snippets;
 pub mod prose;
 pub mod dialogue;
@@ -1372,6 +1373,13 @@ pub enum Command {
     #[command(subcommand)]
     Snippets(SnippetsCommand),
 
+    /// 3.22 — the project-wide snapshot ledger: list every snapshot, or
+    /// prune the orphans (snapshots whose paragraph was deleted).
+    /// `inkhaven delete` keeps them so the Ctrl+F6 browser can still read
+    /// the text back; `inkhaven doctor` names them as `orphan-snapshot`.
+    #[command(subcommand)]
+    Snapshots(SnapshotsCommand),
+
     /// 1.4.12+ NARR-1 — `inkhaven prose <subcommand>`. Narrative-voice
     /// profiling: deterministic, zero-AI voice metrics per chapter (rhythm,
     /// lexical diversity, epistemic hedging, interiority, sensory balance,
@@ -1985,6 +1993,25 @@ pub enum TemplateCommand {
     List,
 }
 
+/// Sub-subcommands under `inkhaven snapshots …` (3.22).
+#[derive(Debug, Subcommand)]
+pub enum SnapshotsCommand {
+    /// List every snapshot in the project, newest first, with the
+    /// paragraph title it was taken under; orphans are marked.
+    List {
+        /// Only the orphans (snapshots whose paragraph is gone).
+        #[arg(long)]
+        orphans: bool,
+    },
+    /// Delete the orphan snapshots. Without `--yes` it lists what would
+    /// go and refuses.
+    Prune {
+        /// Confirm the deletion.
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
 /// Sub-subcommands under `inkhaven event …`.
 #[derive(Debug, Subcommand)]
 pub enum EventCommand {
@@ -2031,6 +2058,36 @@ pub enum EventCommand {
     Show {
         /// Slug-path of the event paragraph.
         path: String,
+    },
+    /// 3.22 — change an existing event's timing or track in
+    /// place. Pass at least one of the options; everything
+    /// else is kept. The event's paragraph, links and tags
+    /// are untouched.
+    Set {
+        /// Slug-path of the event paragraph (as `event show` /
+        /// `inkhaven list`).
+        path: String,
+        /// New calendar-formatted start. Without `--precision`,
+        /// the precision is re-inferred from its shape, as
+        /// `event add` does.
+        #[arg(long)]
+        start: Option<String>,
+        /// New calendar-formatted end. Must not precede the
+        /// start.
+        #[arg(long, conflicts_with = "clear_end")]
+        end: Option<String>,
+        /// Drop the end: the event becomes instant.
+        #[arg(long)]
+        clear_end: bool,
+        /// Precision: tick | hour | day | week | month | season | year.
+        #[arg(long)]
+        precision: Option<String>,
+        /// Track / POV / parallel-storyline label.
+        #[arg(long, conflicts_with = "clear_track")]
+        track: Option<String>,
+        /// Drop the track label (back to `timeline.default_track`).
+        #[arg(long)]
+        clear_track: bool,
     },
     /// TIMELINE-2-INTEGRATION — run the timeline-internal critique (orphan +
     /// fuzzy-precision overlap). Travel-time / date / pacing concerns now live in
@@ -6719,7 +6776,8 @@ fn command_mutates(command: &Command) -> bool {
             | Command::ImportTypstHelp
             | Command::RebuildHelp { .. }
             | Command::Recover { .. }
-            | Command::Event(EventCommand::Add { .. })
+            | Command::Event(EventCommand::Add { .. } | EventCommand::Set { .. })
+            | Command::Snapshots(SnapshotsCommand::Prune { .. })
             | Command::Sources(SourcesCommand::Import { .. })
             | Command::Thread(ThreadCommand::Add { .. })
             | Command::Language(
@@ -7336,6 +7394,7 @@ impl Cli {
             Command::Snippets(cmd) => {
                 snippets::run(&project, cmd).map_err(Into::into)
             }
+            Command::Snapshots(cmd) => snapshots::run(&project, cmd).map_err(Into::into),
             Command::Dialogue(cmd) => {
                 dialogue::run(&project, cmd).map_err(Into::into)
             }

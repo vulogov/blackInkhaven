@@ -224,6 +224,8 @@ pub(crate) struct WorldbuilderApp {
     pub(super) should_quit: bool,
     pub(super) status: String,
     pub(super) show_hints: bool,
+    /// 3.22 — the `?` quick-reference overlay; any key closes it.
+    pub(super) show_help: bool,
     pub(super) theme: Theme,
 }
 
@@ -314,6 +316,7 @@ impl WorldbuilderApp {
             should_quit: false,
             status: initial_status,
             show_hints: true,
+            show_help: false,
             theme,
         };
         app.refresh_plausibility();
@@ -391,6 +394,11 @@ impl WorldbuilderApp {
         // Universal quit.
         if ctrl && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('q')) {
             self.should_quit = true;
+            return;
+        }
+        // 3.22 — the quick-reference overlay swallows the key that closes it.
+        if self.show_help {
+            self.show_help = false;
             return;
         }
         // MAPED-P2 — a landmark name-entry prompt swallows all input.
@@ -1943,8 +1951,9 @@ impl WorldbuilderApp {
     /// was consumed.
     fn common_pane_key(&mut self, key: KeyEvent) -> bool {
         match key.code {
+            // 3.22 — `?` opens the quick reference in every companion.
             KeyCode::Char('?') => {
-                self.show_hints = !self.show_hints;
+                self.show_help = true;
                 true
             }
             KeyCode::Char('q') => {

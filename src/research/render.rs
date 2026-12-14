@@ -334,7 +334,7 @@ fn render_help(frame: &mut Frame, app: &ResearchApp, area: Rect) {
         Line::from(Span::styled("  Global", Style::new().fg(app.theme.ai_scope_fg).bold())),
         Line::from("    Tab / Shift+Tab   cycle panes (Facts tree · query · chat)"),
         Line::from("    F10               cycle RAG mode (Facts+Full · Facts · Full)"),
-        Line::from("    Ctrl+B h          this reference     ?  toggle hints bar"),
+        Line::from("    ? / Ctrl+B h      this reference (any key closes)   hints bar: research.show_keybind_hints"),
         Line::from("    < / > resize split (in tree/chat)     Ctrl+Z zoom pane"),
         Line::from("    Ctrl+Q / Ctrl+C   quit               q  quit (outside text)"),
         Line::from(""),
@@ -397,7 +397,7 @@ fn render_help(frame: &mut Frame, app: &ResearchApp, area: Rect) {
     frame.render_widget(Clear, modal);
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(" Help (Ctrl+B h) ")
+        .title(" ? help ")
         .border_style(Style::new().fg(app.theme.border_focused).bold());
     frame.render_widget(Paragraph::new(Text::from(lines)).block(block), modal);
 }
@@ -883,7 +883,7 @@ fn render_hints(frame: &mut Frame, app: &ResearchApp, area: Rect) {
             " Enter:peek n:fact c/s:chap R:rename -/D:del K/J:move y/x/p:node u:undisputed(※) Y:copy Ctrl+P:pin"
         }
         Focus::QueryPrompt => {
-            " ⏎ send · Alt+⏎ newline · Tab: complete /command·path · F10 RAG · Ctrl+B h help · type / for commands"
+            " ⏎ send · Alt+⏎ newline · Tab: complete /command·path · F10 RAG · ? help (outside text) · type / for commands"
         }
         Focus::AiChat => " Tab:query  Ctrl+F:search  j/k:scroll  y:copy  Ctrl+Z:zoom  < >:resize",
         Focus::ConfirmationOverlay => " Tab:field  Ctrl+S / Ctrl+Enter:confirm  Esc:discard",

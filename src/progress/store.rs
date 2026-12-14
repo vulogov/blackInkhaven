@@ -254,6 +254,29 @@ impl ProgressStore {
         Ok(out)
     }
 
+    /// 3.22 — `(events, newest ts)` over the whole ledger, for the doctor's
+    /// progress-health section. `(0, None)` on an empty store.
+    pub fn event_summary(&self) -> Result<(i64, Option<i64>)> {
+        let rows = self
+            .engine
+            .select_all_with("SELECT COUNT(*), MAX(ts) FROM writing_events", &[])?;
+        let Some(row) = rows.into_iter().next() else { return Ok((0, None)) };
+        let mut it = row.into_iter();
+        let n = duck_i64(it.next()).unwrap_or(0);
+        let newest = duck_i64(it.next());
+        Ok((n, newest))
+    }
+
+    /// 3.22 — save events recorded at or after `ts` (today's, when `ts` is
+    /// `dayclock::today_start_secs()`).
+    pub fn saves_since(&self, ts: i64) -> Result<i64> {
+        let rows = self.engine.select_all_with(
+            "SELECT COUNT(*) FROM writing_events WHERE kind = 'save' AND ts >= ?",
+            &[&ts],
+        )?;
+        Ok(rows.into_iter().next().and_then(|r| duck_i64(r.into_iter().next())).unwrap_or(0))
+    }
+
     /// Count status-promotion events in the trailing `days_back`
     /// days, grouped by the `to` status (e.g.
     /// `[("ready", 2), ("final", 5)]`).
@@ -450,5 +473,17 @@ mod tests {
         assert_eq!(store.today_words(book, 145).unwrap(), 15);
         // No baseline for a day → that day reads as 0, not as the whole total.
         assert_eq!(store.today_words(Uuid::new_v4(), 145).unwrap(), 0);
+    }
+}
+
+/// Any integer-shaped DuckDB value as i64 (`COUNT(*)` is BIGINT, `SUM` is
+/// HUGEINT, `/` yields DOUBLE); `None` for NULL and non-numbers.
+fn duck_i64(v: Option<DuckValue>) -> Option<i64> {
+    match v {
+        Some(DuckValue::Int(i)) => Some(i as i64),
+        Some(DuckValue::BigInt(i)) => Some(i),
+        Some(DuckValue::HugeInt(i)) => Some(i as i64),
+        Some(DuckValue::Double(f)) => Some(f as i64),
+        _ => None,
     }
 }

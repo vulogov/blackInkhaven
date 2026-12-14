@@ -485,8 +485,8 @@ impl super::super::App {
                 // an [ORPHAN] tag when unlinked, so the timing
                 // metadata is visible while editing the body.
                 // Use Ctrl+V Shift+T to open the swim-lane view;
-                // edit start / end / precision / track via the
-                // `inkhaven event ...` CLI for now.
+                // edit start / end / precision / track with
+                // `inkhaven event set <path> …` (3.22).
                 let event_summary: Option<String> = status_node.and_then(|n| {
                     n.event.as_ref().map(|ev| {
                         let cal = crate::timeline::Calendar::from_config(

@@ -117,6 +117,17 @@ sections:
 * **AI providers** — the same table as `inkhaven ai --resolve`:
   provider, model, target, key state, and which one a request would
   use.
+* **Progress** — today's words against the daily goal, whether
+  today's baseline was captured, the streak with its best and grace,
+  writing days in the last 30, and the ledger's event count and age.
+  When saves were recorded today but no baseline exists, the Notes
+  say so: today's words would read 0 until the editor reopens.
+
+The scan also names **orphan snapshots** (`orphan-snapshot`, info):
+snapshots whose paragraph was deleted. `inkhaven delete` keeps them
+on purpose for the snapshot browser; `inkhaven snapshots prune --yes`
+removes them, and `inkhaven snapshots list --orphans` shows them
+first.
 
 ## `inkhaven doctor --scan`
 
