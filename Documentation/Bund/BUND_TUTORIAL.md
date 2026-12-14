@@ -51,7 +51,9 @@ Bund's VM keeps **two stacks**:
 
 - **The data stack** — where values sit. Most words operate here.
 - **The workbench** — a scratch area for intermediate values. Less
-  commonly used; most beginner code never touches it.
+  commonly used; most beginner code never touches it. In Inkhaven it
+  starts empty for every `Ctrl+Z E` run and every hook (3.22): a value
+  left behind by one script is never consumed by the next.
 
 In this tutorial "the stack" always means the data stack.
 

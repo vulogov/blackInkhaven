@@ -394,6 +394,23 @@ fn read_trust_file(project_root: &std::path::Path) -> bool {
 }
 
 #[cfg(test)]
+mod eval_tests {
+    /// 3.22 — a value left on the workbench by one eval must not feed the
+    /// next: `+` on a drained stack underflows instead of adding to a
+    /// stale operand (which is how `"title" ink.tree.rename` once renamed
+    /// whatever path an earlier eval had left behind).
+    #[test]
+    fn each_eval_starts_with_an_empty_workbench() {
+        let first = super::eval("1 2").expect("eval");
+        assert_eq!(super::format_value(&first.top.expect("top")), "2");
+        assert!(super::eval("+").is_err(), "a leftover `1` must not be consumed");
+        // A failed script leaves nothing behind either.
+        let _ = super::eval("40 2 no_such_word_at_all");
+        assert!(super::eval("+").is_err());
+    }
+}
+
+#[cfg(test)]
 mod trust_tests {
     use super::*;
 
@@ -488,6 +505,14 @@ mod trust_tests {
         let policy = Policy::default();
         assert_eq!(trust_decision(&policy, &dir), TrustOutcome::Trusted);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Empty the current data stack and nothing else (3.22). See `eval`.
+pub(crate) fn drain_current_stack(vm: &mut rust_multistackvm::multistackvm::VM) {
+    let mut budget = 100_000usize;
+    while vm.stack.pull().is_some() && budget > 0 {
+        budget -= 1;
     }
 }
 
@@ -655,12 +680,23 @@ pub fn eval(code: &str) -> Result<EvalOutput> {
     // instead of re-entering the write lock we're about to take.
     let _eval_guard = EvalGuard::enter();
     let mut guard = adam.write();
-    guard
+    // `map(|_| ())` drops the VM borrow the Ok value carries.
+    let evaluated = guard
         .eval(code)
-        .map_err(|e| anyhow!("bund eval failed: {e}"))?;
+        .map(|_| ())
+        .map_err(|e| anyhow!("bund eval failed: {e}"));
     let top = guard.vm.stack.pull();
+    // 3.22 — nothing survives an eval. A value left over from an earlier
+    // Ctrl+Z E (or from a failed script) used to be consumed by the next
+    // under-supplied word: `"New title" ink.tree.rename` renamed whatever
+    // path was still on the workbench instead of failing with underflow.
+    // Pull from the current stack only: `TS::clear()` rebuilds the whole
+    // multistack and, since variables are namespaced by stack name, that
+    // forgets every `var` the bootstrap registered.
+    drain_current_stack(&mut guard.vm);
     drop(guard);
     let stdout = stdlib::io::drain_print_buffer();
+    evaluated?;
     Ok(EvalOutput { stdout, top })
 }
 

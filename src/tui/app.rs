@@ -4164,7 +4164,7 @@ impl App {
     ///   break so a hook can log/notify "you just broke a 12-day
     ///   streak".
     fn fire_progress_hooks(
-        &self,
+        &mut self,
         prev: Option<&crate::progress::ProgressSnapshot>,
         new: &crate::progress::ProgressSnapshot,
         rolled_over: bool,
@@ -4179,7 +4179,7 @@ impl App {
             };
             let new_today = new.project.today_words;
             if prev_today < goal && new_today >= goal {
-                crate::scripting::hooks::fire(
+                self.fire_hook(
                     "hook.on_goal_hit",
                     vec![
                         rust_dynamic::value::Value::from_int(new_today),
@@ -4193,7 +4193,7 @@ impl App {
         // (prev is None) doesn't count as a break.
         let prev_streak = prev.map(|p| p.streak.days).unwrap_or(0);
         if prev_streak > 0 && new.streak.days == 0 {
-            crate::scripting::hooks::fire(
+            self.fire_hook(
                 "hook.on_streak_break",
                 vec![rust_dynamic::value::Value::from_int(prev_streak)],
             );
@@ -4209,7 +4209,7 @@ impl App {
                 prev_streak,
                 new.streak.days,
             ) {
-                crate::scripting::hooks::fire(
+                self.fire_hook(
                     "hook.on_streak_milestone",
                     vec![rust_dynamic::value::Value::from_int(m)],
                 );
@@ -4222,7 +4222,7 @@ impl App {
             let prev_active = prev.map(|p| p.active_seconds_today).unwrap_or(0);
             let new_active = new.active_seconds_today;
             if prev_active < active_goal_secs && new_active >= active_goal_secs {
-                crate::scripting::hooks::fire(
+                self.fire_hook(
                     "hook.on_active_goal_hit",
                     vec![
                         rust_dynamic::value::Value::from_int(new_active),
@@ -4285,6 +4285,17 @@ impl App {
     ) -> anyhow::Result<crate::scripting::EvalOutput> {
         let _guard = crate::scripting::AppGuard::enter(self);
         crate::scripting::eval(code)
+    }
+
+    /// Fire a Bund hook with the editor in scope. 3.22 — the TUI used to call
+    /// `hooks::fire` directly, so a lambda reached from a key binding, an
+    /// `ink.input` prompt, a progress hook or an assemble/take hook saw "no
+    /// active App" from every `ink.editor.*`, `ink.ai.*`, `ink.pane.*` and
+    /// `ink.typst.*` word, although the `ink.input` docs promise exactly
+    /// that. Every TUI fire site goes through here.
+    pub(crate) fn fire_hook(&mut self, name: &str, args: Vec<rust_dynamic::value::Value>) {
+        let _guard = crate::scripting::AppGuard::enter(self);
+        crate::scripting::hooks::fire(name, args);
     }
 
     fn shutdown_flush(&self) {
@@ -14113,7 +14124,7 @@ impl App {
             // semantics already in place apply uniformly. No args
             // pushed; the lambda body sees an empty workbench.
             A::BundLambda(name) => {
-                crate::scripting::hooks::fire(name.as_ref(), Vec::new());
+                self.fire_hook(name.as_ref(), Vec::new());
             }
 
             // Explicit "do nothing" — should never reach here
@@ -27311,7 +27322,7 @@ impl App {
         // auto-promote path. Scripts that want to act only on
         // promotions (not demotions / wraps to "none") can
         // inspect the labels.
-        crate::scripting::hooks::fire(
+        self.fire_hook(
             "hook.on_status_promoted",
             vec![
                 rust_dynamic::value::Value::from_string(id.to_string()),
@@ -28102,7 +28113,7 @@ impl App {
                 // post-process the assembled tree (e.g. patch the
                 // root .typ, copy artefacts, kick off a custom
                 // build pipeline).
-                crate::scripting::hooks::fire(
+                self.fire_hook(
                     "hook.on_assemble",
                     vec![
                         rust_dynamic::value::Value::from_string(book.id.to_string()),
@@ -28279,7 +28290,7 @@ impl App {
                         // formats are written alongside). Lets
                         // scripts upload the artefact, post a
                         // chat notification, etc.
-                        crate::scripting::hooks::fire(
+                        self.fire_hook(
                             "hook.on_take",
                             vec![
                                 rust_dynamic::value::Value::from_string(
@@ -30325,7 +30336,7 @@ impl App {
                 };
                 self.modal = Modal::None;
                 if !hook.is_empty() {
-                    crate::scripting::hooks::fire(
+                    self.fire_hook(
                         &hook,
                         vec![rust_dynamic::value::Value::from_string(typed)],
                     );
@@ -31302,7 +31313,7 @@ impl App {
             doc.typst_diag_last_fired = Some(snapshot.clone());
             let paragraph_id = doc.id;
             // hook.on_diagnostic ( uuid count first-message -- )
-            crate::scripting::hooks::fire(
+            self.fire_hook(
                 "hook.on_diagnostic",
                 vec![
                     rust_dynamic::value::Value::from_string(
@@ -31363,7 +31374,7 @@ impl App {
             .map_err(|e| format!("update_metadata: {e}"))?;
         self.store.sync().map_err(|e| format!("sync: {e}"))?;
         // 1.2.6+ — same hook the CLI / Bund paths fire.
-        crate::scripting::hooks::fire(
+        self.fire_hook(
             "hook.on_event_added",
             vec![rust_dynamic::value::Value::from_string(
                 node.id.to_string(),
@@ -32345,7 +32356,7 @@ impl App {
         // hook.on_status_promoted fires from both auto-promote
         // and manual-cycle paths; see `cycle_paragraph_status`
         // for the signature and rationale.
-        crate::scripting::hooks::fire(
+        self.fire_hook(
             "hook.on_status_promoted",
             vec![
                 rust_dynamic::value::Value::from_string(id.to_string()),

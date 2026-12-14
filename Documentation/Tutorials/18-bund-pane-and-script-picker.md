@@ -131,7 +131,12 @@ The flow:
 2. A modal opens showing the prompt + a text input.
 3. The user types and presses Enter (or Esc to cancel).
 4. The typed string is pushed onto Adam's workbench and the
-   lambda named `greet_user` runs.
+   lambda named `greet_user` runs — with the editor in scope, so
+   `ink.editor.*`, `ink.ai.*`, `ink.pane.*` and `ink.typst.*` words
+   work inside it exactly as they do from `Ctrl+Z E` (3.22; the same
+   holds for key-bound lambdas and the progress / assemble hooks).
+   Whatever the lambda leaves on the workbench is cleared when it
+   returns.
 
 Why hook-driven instead of synchronous? A blocking modal inside
 `scripting_eval` would freeze every other timer (autosave, AI

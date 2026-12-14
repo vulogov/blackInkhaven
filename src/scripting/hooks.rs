@@ -130,8 +130,13 @@ pub fn fire(name: &str, args: Vec<Value>) {
         let bund_ref = &mut *bund;
         let hook_name = name.to_string();
         let evaluated = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-            crate::crash::suppress_panic_report(move || bund_ref.eval(hook_name))
+            crate::crash::suppress_panic_report(move || {
+                bund_ref.eval(hook_name).map(|_| ()).map_err(|e| e.to_string())
+            })
         }));
+        // 3.22 — arguments the lambda did not consume (and anything it left
+        // behind) must not leak into the next eval or hook.
+        super::drain_current_stack(&mut bund.vm);
         match evaluated {
             Ok(Ok(_)) => Ok(()),
             Ok(Err(e)) => Err(anyhow::anyhow!("eval: {e}")),
