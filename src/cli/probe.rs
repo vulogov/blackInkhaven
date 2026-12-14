@@ -150,6 +150,12 @@ fn doctor_probe() {
         if !report.contains("user books") {
             note!("[CLEAN] the project section is missing".into());
         }
+        if !report.contains("─── Progress ───") || !report.contains("progress.db") {
+            note!("[CLEAN] the Progress section (3.22) is missing".into());
+        }
+        if kv_value(&report, "orphan-snapshot").is_some() {
+            note!("[CLEAN] a fresh project has no orphan snapshots".into());
+        }
         out.push(format!(
             "  [CLEAN] {} lines, scan 0 critical / 0 warning ({clean_bdslib_only} bdslib-only info), trust pending, provider table present",
             report.lines().count()
@@ -941,6 +947,55 @@ fn mutations_probe() {
                 note!("[DELETE] the surviving snapshot has no content".into());
             }
         }
+        // ---- orphan snapshots: the scan names them, `snapshots prune` removes them ----
+        let orphan_findings = |root: &Path| -> usize {
+            let (cfg, store) = open(root);
+            let h = Hierarchy::load(&store).unwrap();
+            let layout = ProjectLayout::new(root);
+            crate::cli::doctor_scan::scan_with_store(&store, &layout, &cfg, &h, None)
+                .findings
+                .iter()
+                .filter(|f| f.class == crate::cli::doctor_scan::ScanClass::OrphanSnapshot)
+                .count()
+        };
+        let before = orphan_findings(&root);
+        if before == 0 {
+            note!("[SNAPSHOTS] the scan must name Ledger's surviving snapshot as orphan-snapshot".into());
+        }
+        {
+            let (_cfg, store) = open(&root);
+            let h = Hierarchy::load(&store).unwrap();
+            let listing = crate::cli::snapshots::render_list(&store, &h, true).unwrap();
+            if !listing.contains("Ledger") || !listing.contains("[orphan]") || !listing.contains("prune --yes") {
+                note!(format!("[SNAPSHOTS] `snapshots list --orphans` should show Ledger as an orphan:\n{listing}"));
+            }
+        }
+        match crate::cli::snapshots::run(&root, crate::cli::SnapshotsCommand::Prune { yes: false }) {
+            Ok(()) => note!("[SNAPSHOTS] prune without --yes must be refused".into()),
+            Err(e) => {
+                if !e.to_string().contains("--yes") {
+                    note!(format!("[SNAPSHOTS] the refusal must mention --yes: {e}"));
+                }
+            }
+        }
+        if orphan_findings(&root) != before {
+            note!("[SNAPSHOTS] a refused prune must delete nothing".into());
+        }
+        step!("SNAPSHOTS prune", crate::cli::snapshots::run(&root, crate::cli::SnapshotsCommand::Prune { yes: true }));
+        {
+            let (_cfg, store) = open(&root);
+            if store.list_all_snapshots().unwrap().iter().any(|(_, snap)| snap.parent_id == s.ledger) {
+                note!("[SNAPSHOTS] Ledger's snapshot must be gone after prune --yes".into());
+            }
+            if store.list_snapshots(s.quay).unwrap().is_empty() {
+                note!("[SNAPSHOTS] prune must keep the snapshots of living paragraphs (Quay)".into());
+            }
+        }
+        if orphan_findings(&root) != 0 {
+            note!("[SNAPSHOTS] no orphan-snapshot finding may remain after prune".into());
+        }
+        out.push(format!("  [SNAPSHOTS] {before} orphan(s) scanned and listed; prune refused without --yes, pruned with it; Quay's snapshot kept"));
+
         let protected = {
             let (_cfg, store) = open(&root);
             let h = Hierarchy::load(&store).unwrap();
@@ -965,5 +1020,150 @@ fn mutations_probe() {
             out.push(format!("  - {p}"));
         }
         assert!(problems.is_empty(), "{} mutation problem(s):\n{}", problems.len(), problems.join("\n"));
+    });
+}
+
+/// `inkhaven event add / set / list / show` over a seeded project with the
+/// timeline enabled: the timing edits land, the refusals hold, and the
+/// paragraph's links and tags are untouched.
+#[test]
+#[ignore = "probe: opens a real Store; run with --ignored --nocapture"]
+fn event_probe() {
+    run_probe("event", |out| {
+        let mut problems: Vec<String> = Vec::new();
+        macro_rules! note {
+            ($msg:expr) => {{ let m: String = $msg; out.push(format!("  !! {m}")); problems.push(m); }};
+        }
+        use crate::cli::EventCommand;
+        let s = seed(|cfg| {
+            cfg.timeline.enabled = true;
+            cfg.timeline.calendar.preset = "gregorian".into();
+        });
+        let root = s.root.clone();
+        let calendar = crate::timeline::Calendar::from_config(s.cfg.timeline.calendar.clone());
+        let ticks = |text: &str| calendar.parse(text).unwrap().0.ticks();
+        let set = |path: &str, start: Option<&str>, end: Option<&str>, clear_end: bool, precision: Option<&str>, track: Option<&str>, clear_track: bool| {
+            crate::cli::event::run(
+                &root,
+                EventCommand::Set {
+                    path: path.to_string(),
+                    start: start.map(String::from),
+                    end: end.map(String::from),
+                    clear_end,
+                    precision: precision.map(String::from),
+                    track: track.map(String::from),
+                    clear_track,
+                },
+            )
+            .map_err(|e| e.to_string())
+        };
+
+        // ---- add ---------------------------------------------------------------
+        let added = crate::cli::event::run(
+            &root,
+            EventCommand::Add {
+                title: "Storm".into(),
+                start: "2026.3.10".into(),
+                end: Some("2026.3.12".into()),
+                precision: None,
+                track: Some("main".into()),
+                book_name: None,
+            },
+        );
+        if let Err(e) = added {
+            note!(format!("[ADD] {e}"));
+        }
+        let (storm_path, quay_path) = {
+            let (_cfg, store) = open(&root);
+            let h = Hierarchy::load(&store).unwrap();
+            let storm = h.iter().find(|n| n.title == "Storm").expect("Storm event");
+            (slug_path(storm), slug_path(h.get(s.quay).unwrap()))
+        };
+        let event = |root: &Path| -> crate::store::node::EventData {
+            let (_cfg, store) = open(root);
+            let h = Hierarchy::load(&store).unwrap();
+            h.iter().find(|n| n.title == "Storm").and_then(|n| n.event.clone()).expect("Storm event metadata")
+        };
+        let ev = event(&root);
+        if ev.start_ticks != ticks("2026.3.10") || ev.end_ticks != Some(ticks("2026.3.12")) || ev.track.as_deref() != Some("main") {
+            note!(format!("[ADD] stored event {ev:?}"));
+        }
+        out.push(format!("  [ADD] `{storm_path}` 2026.3.10 → 2026.3.12 on track main"));
+
+        // ---- set: end + track; start re-infers precision; clears -----------------
+        if let Err(e) = set(&storm_path, None, Some("2026.3.15"), false, None, Some("side"), false) {
+            note!(format!("[SET] end+track: {e}"));
+        }
+        let ev = event(&root);
+        if ev.end_ticks != Some(ticks("2026.3.15")) || ev.track.as_deref() != Some("side") || ev.start_ticks != ticks("2026.3.10") {
+            note!(format!("[SET] after --end --track: {ev:?}"));
+        }
+        if let Err(e) = set(&storm_path, Some("2026.3"), None, false, None, None, false) {
+            note!(format!("[SET] start: {e}"));
+        }
+        let ev = event(&root);
+        if ev.precision != crate::timeline::Precision::Month || ev.start_ticks != ticks("2026.3") {
+            note!(format!("[SET] a month-shaped --start should re-infer month precision: {ev:?}"));
+        }
+        if let Err(e) = set(&storm_path, Some("2026.3.11"), None, false, Some("hour"), None, false) {
+            note!(format!("[SET] start+precision: {e}"));
+        }
+        if event(&root).precision != crate::timeline::Precision::Hour {
+            note!("[SET] an explicit --precision must win over inference".into());
+        }
+        if let Err(e) = set(&storm_path, None, None, true, None, None, true) {
+            note!(format!("[SET] clears: {e}"));
+        }
+        let ev = event(&root);
+        if ev.end_ticks.is_some() || ev.track.is_some() {
+            note!(format!("[SET] --clear-end --clear-track left {ev:?}"));
+        }
+        out.push("  [SET] end, track, start (precision re-inferred, then explicit), clear-end, clear-track".into());
+
+        // ---- refusals ------------------------------------------------------------
+        let refusals: [(&str, Result<(), String>, &str); 5] = [
+            ("nothing to change", set(&storm_path, None, None, false, None, None, false), "nothing to change"),
+            ("end before start", set(&storm_path, None, Some("2026.3.1"), false, None, None, false), "before start"),
+            ("unknown precision", set(&storm_path, None, None, false, Some("fortnight"), None, false), "unknown precision"),
+            ("not an event", set(&quay_path, None, None, false, None, Some("x"), false), "not an event"),
+            ("unknown path", set("harbor-lights/nowhere", None, None, false, None, Some("x"), false), "no node at"),
+        ];
+        for (label, r, needle) in refusals {
+            match r {
+                Ok(()) => note!(format!("[REFUSE] `{label}` must be refused")),
+                Err(e) if !e.contains(needle) => note!(format!("[REFUSE] `{label}` error should mention `{needle}`: {e}")),
+                Err(e) => out.push(format!("  [REFUSE] {label}: {e}")),
+            }
+        }
+        let ev = event(&root);
+        if ev.start_ticks != ticks("2026.3.11") || ev.end_ticks.is_some() {
+            note!(format!("[REFUSE] a refused set must change nothing: {ev:?}"));
+        }
+
+        // ---- list / show still run; the paragraph is untouched -------------------
+        for (label, cmd) in [
+            ("list", EventCommand::List { book_name: None, track: None }),
+            ("show", EventCommand::Show { path: storm_path.clone() }),
+        ] {
+            if let Err(e) = crate::cli::event::run(&root, cmd) {
+                note!(format!("[{label}] {e}"));
+            }
+        }
+        {
+            let (_cfg, store) = open(&root);
+            let h = Hierarchy::load(&store).unwrap();
+            let storm = h.iter().find(|n| n.title == "Storm").unwrap();
+            if storm.kind != NodeKind::Paragraph || !storm.linked_paragraphs.is_empty() {
+                note!(format!("[SET] the event paragraph changed shape: {:?} links {:?}", storm.kind, storm.linked_paragraphs));
+            }
+        }
+        out.push("  [LIST/SHOW] both run; the event paragraph keeps its kind and links".into());
+
+        out.push(String::new());
+        out.push(format!("PROBLEMS ({})", problems.len()));
+        for p in &problems {
+            out.push(format!("  - {p}"));
+        }
+        assert!(problems.is_empty(), "{} event problem(s):\n{}", problems.len(), problems.join("\n"));
     });
 }

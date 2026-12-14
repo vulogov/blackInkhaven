@@ -267,25 +267,29 @@ fn research_probe() {
             problems.push("[HELP] Ctrl+B h did not open the help overlay".into());
         }
         let shown = frame(&app, 120, 40).unwrap();
-        if !shown.contains("Help (Ctrl+B h)") {
+        if !shown.contains("? help") {
             problems.push("[HELP] overlay title missing at 120x40".into());
         }
         press(&mut app, &[k(KeyCode::Char('x'))]);
         if app.show_help || app.query_text() != "abc" {
             problems.push(format!("[HELP] closing key leaked: help={} query={:?}", app.show_help, app.query_text()));
         }
+        // 3.22 — `?` opens the same overlay as Ctrl+B h (parity with the
+        // other companions); inside the prompt it still types.
         reset(&mut app);
-        let hints = app.show_hints;
         app.focus = Focus::FactsTree;
         press(&mut app, &[k(KeyCode::Char('?'))]);
-        if app.show_hints == hints {
-            problems.push("[HINTS] ? in the tree did not toggle the hints bar".into());
+        if !app.show_help {
+            problems.push("[HELP] ? in the tree did not open the help overlay".into());
         }
         press(&mut app, &[k(KeyCode::Char('?'))]);
+        if app.show_help {
+            problems.push("[HELP] any key must close the overlay".into());
+        }
         app.focus = Focus::QueryPrompt;
         press(&mut app, &[k(KeyCode::Char('?'))]);
-        if app.show_hints != hints || app.query_text() != "?" {
-            problems.push("[HINTS] ? in the prompt should type, not toggle".into());
+        if app.show_help || app.query_text() != "?" {
+            problems.push("[HELP] ? in the prompt should type, not open help".into());
         }
         reset(&mut app);
         press(&mut app, &[k(KeyCode::Char('q'))]);
@@ -303,7 +307,7 @@ fn research_probe() {
             problems.push("[QUIT] q in the tree did not quit".into());
         }
         reset(&mut app);
-        out.push("[HELP] Ctrl+B h opens, any key closes and is swallowed · ? toggles hints outside the prompt · q/Ctrl+Q".into());
+        out.push("[HELP] Ctrl+B h opens, any key closes and is swallowed · ? opens the same overlay outside the prompt · q/Ctrl+Q".into());
 
         // ── WIDTH GUARD ───────────────────────────────────────────────────
         let narrow = frame(&app, 79, 24).unwrap();

@@ -286,17 +286,25 @@ fn worldbuilder_probe() {
                 problems.push(format!("[SIZE] {w}x{h}: small-guard shown = {}", !small));
             }
         }
+        // 3.22 — `?` opens the quick reference (parity with research and
+        // linguistic); any key closes it; inside the prompt it still types.
         app.focus = Focus::FactsPane;
-        let hints = app.show_hints;
         press(&mut app, &[k(KeyCode::Char('?'))]);
-        if app.show_hints == hints {
-            problems.push("[HINTS] ? in a pane did not toggle".into());
+        if !app.show_help {
+            problems.push("[HELP] ? in a pane did not open the help overlay".into());
+        }
+        let shown = frame(&app, 120, 40).unwrap();
+        if !shown.contains("Worldbuilder — quick reference") || !shown.contains("? help") {
+            problems.push("[HELP] overlay title missing at 120x40".into());
         }
         press(&mut app, &[k(KeyCode::Char('?'))]);
+        if app.show_help {
+            problems.push("[HELP] any key must close the overlay".into());
+        }
         reset(&mut app);
         press(&mut app, &[k(KeyCode::Char('?'))]);
-        if app.show_hints != hints || app.query.lines().join("") != "?" {
-            problems.push("[HINTS] ? in the prompt should type".into());
+        if app.show_help || app.query.lines().join("") != "?" {
+            problems.push("[HELP] ? in the prompt should type".into());
         }
         reset(&mut app);
         press(&mut app, &[k(KeyCode::Char('q'))]);
