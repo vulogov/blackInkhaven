@@ -31,13 +31,18 @@ pub(crate) enum RagMode {
     FactsPlusFull,
     FactsOnly,
     FullOnly,
+    /// A mode this build doesn't know (a thread file written by a newer
+    /// Inkhaven). Behaves as `FactsPlusFull` everywhere — the point is that the
+    /// thread still *loads*, instead of the whole history being unreadable.
+    #[serde(other)]
+    Unknown,
 }
 
 impl RagMode {
     /// F10 cycle: Facts+Full → Facts only → Full only → Facts+Full.
     pub(crate) fn next(self) -> RagMode {
         match self {
-            RagMode::FactsPlusFull => RagMode::FactsOnly,
+            RagMode::FactsPlusFull | RagMode::Unknown => RagMode::FactsOnly,
             RagMode::FactsOnly => RagMode::FullOnly,
             RagMode::FullOnly => RagMode::FactsPlusFull,
         }
@@ -46,7 +51,7 @@ impl RagMode {
     /// The status-bar label.
     pub(crate) fn label(self) -> &'static str {
         match self {
-            RagMode::FactsPlusFull => "Facts+Full",
+            RagMode::FactsPlusFull | RagMode::Unknown => "Facts+Full",
             RagMode::FactsOnly => "Facts only",
             RagMode::FullOnly => "Full only",
         }
@@ -88,6 +93,10 @@ pub(crate) enum TurnKind {
     Query,
     FactInsertion,
     NoteInsertion,
+    /// A kind written by a newer build: the turn is kept and replayed as
+    /// nothing, so the rest of the history still loads.
+    #[serde(other)]
+    Unknown,
 }
 
 impl ResearchTurn {
@@ -175,11 +184,20 @@ impl ResearchThread {
         self.turns.iter().filter_map(|t| t.cost).sum()
     }
 
-    /// Load a thread by slug, or `None` if the file is absent / unreadable.
+    /// Load a thread by slug, or `None` if the file is absent. A present-but-
+    /// unparsable file is backed up as `<slug>.json.corrupt-<unix ts>` (and
+    /// `None` returned) — `open_or_create` would otherwise save a fresh thread
+    /// over it and destroy the history.
     pub(crate) fn load(layout: &ProjectLayout, slug: &str) -> Option<ResearchThread> {
         let path = ResearchThread::path(layout, slug);
-        let raw = std::fs::read_to_string(path).ok()?;
-        serde_json::from_str(&raw).ok()
+        let raw = std::fs::read_to_string(&path).ok()?;
+        match serde_json::from_str(&raw) {
+            Ok(t) => Some(t),
+            Err(e) => {
+                super::backup_corrupt_sidecar(&path, "research thread", &e);
+                None
+            }
+        }
     }
 
     /// Open the named thread, creating it (and the threads dir) if absent.
@@ -337,6 +355,49 @@ mod tests {
         assert_eq!(turn.extracted_title.as_deref(), Some("Aqua Claudia Capacity"));
         assert_eq!(turn.target_book.as_deref(), Some("Facts"));
         assert_eq!(turn.insertion_path.as_deref(), Some("facts/rome/aqua-claudia"));
+    }
+
+    #[test]
+    fn corrupt_thread_is_backed_up_not_overwritten() {
+        let layout = tmp_layout("corrupt");
+        let dir = threads_dir(&layout);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = ResearchThread::path(&layout, "rome");
+        std::fs::write(&path, b"{ this is not json").unwrap();
+
+        let t = ResearchThread::open_or_create(&layout, "Rome", "2026-07-15T14:32:00Z".into()).unwrap();
+        assert_eq!(t.turns.len(), 0);
+        assert!(path.exists(), "a fresh thread is saved under the slug");
+
+        // The unreadable original survives beside it, byte-for-byte.
+        let backups: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("rome.json.corrupt-"))
+            .collect();
+        assert_eq!(backups.len(), 1, "{backups:?}");
+        assert_eq!(std::fs::read(dir.join(&backups[0])).unwrap(), b"{ this is not json");
+    }
+
+    #[test]
+    fn unknown_rag_mode_still_loads_the_history() {
+        let layout = tmp_layout("unknown-rag");
+        let dir = threads_dir(&layout);
+        std::fs::create_dir_all(&dir).unwrap();
+        let json = r#"{
+            "name": "rome", "display_name": "Rome",
+            "created_at": "2026-07-15T14:32:00Z", "last_active": "2026-07-15T14:32:00Z",
+            "rag_mode": "HolographicOnly",
+            "turns": [{"id": "1", "kind": "query", "timestamp": "2026-07-15T14:32:00Z",
+                       "prompt": "q?", "response": "a.", "cost": 0.01}]
+        }"#;
+        std::fs::write(ResearchThread::path(&layout, "rome"), json).unwrap();
+        let t = ResearchThread::load(&layout, "rome").expect("a newer rag_mode must not make the thread unreadable");
+        assert_eq!(t.turns.len(), 1);
+        assert_eq!(t.rag_mode, RagMode::Unknown);
+        assert_eq!(t.rag_mode.label(), "Facts+Full");
+        assert_eq!(t.rag_mode.next(), RagMode::FactsOnly);
     }
 
     #[test]

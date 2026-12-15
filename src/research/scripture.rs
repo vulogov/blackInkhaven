@@ -440,7 +440,8 @@ async fn fetch_quran(cfg: ScriptureConfig, query: String, lang: String) -> Resul
 }
 
 /// A surah number (1–114) from a bare number, or by matching a name against the
-/// surah list (English name / translation, case-insensitive substring).
+/// surah list (English name / translation): exact match first, then prefix,
+/// then substring — see [`pick_surah`].
 async fn resolve_surah(client: &reqwest::Client, base: &str, query: &str) -> Result<u32> {
     let q = query.trim();
     if q.is_empty() {
@@ -452,7 +453,6 @@ async fn resolve_surah(client: &reqwest::Client, base: &str, query: &str) -> Res
         }
         return Err(anyhow!("surah must be 1–114 (got {n})"));
     }
-    let needle = q.to_lowercase();
     let json: Json = client
         .get(format!("{base}/surah"))
         .send()
@@ -462,20 +462,47 @@ async fn resolve_surah(client: &reqwest::Client, base: &str, query: &str) -> Res
         .await
         .map_err(|e| anyhow!("quran surah list decode: {e}"))?;
     let list = json.get("data").and_then(Json::as_array).cloned().unwrap_or_default();
-    for s in &list {
-        let en = s.get("englishName").and_then(Json::as_str).unwrap_or("").to_lowercase();
-        let tr = s
-            .get("englishNameTranslation")
-            .and_then(Json::as_str)
-            .unwrap_or("")
-            .to_lowercase();
-        if en.contains(&needle) || tr.contains(&needle) {
-            if let Some(n) = s.get("number").and_then(Json::as_u64) {
-                return Ok(n as u32);
-            }
+    pick_surah(&list, q).ok_or_else(|| anyhow!("no surah matching `{q}` — try its number (1–114)"))
+}
+
+/// Match a surah name against the alquran.cloud surah list (`englishName` /
+/// `englishNameTranslation`). Names are compared case-insensitively with
+/// hyphens, apostrophes and spaces ignored; an **exact** match wins over a
+/// **prefix** match over a **substring** match, so `An-Nas` (114) is no longer
+/// shadowed by the earlier `An-Nasr` (110).
+fn pick_surah(list: &[Json], query: &str) -> Option<u32> {
+    let needle = surah_key(query);
+    if needle.is_empty() {
+        return None;
+    }
+    let names = |s: &Json| -> [String; 2] {
+        [
+            surah_key(s.get("englishName").and_then(Json::as_str).unwrap_or("")),
+            surah_key(s.get("englishNameTranslation").and_then(Json::as_str).unwrap_or("")),
+        ]
+    };
+    let number = |s: &Json| s.get("number").and_then(Json::as_u64).map(|n| n as u32);
+    let passes: [&dyn Fn(&str) -> bool; 3] = [
+        &|name: &str| name == needle,
+        &|name: &str| name.starts_with(&needle),
+        &|name: &str| name.contains(&needle),
+    ];
+    for pass in passes {
+        if let Some(n) = list
+            .iter()
+            .find(|s| names(*s).iter().any(|name| !name.is_empty() && pass(name.as_str())))
+            .and_then(number)
+        {
+            return Some(n);
         }
     }
-    Err(anyhow!("no surah matching `{q}` — try its number (1–114)"))
+    None
+}
+
+/// Lowercase alphanumerics only — drops hyphens, apostrophes (`Al-Ma'idah`),
+/// spaces and any other punctuation so spelling variants compare equal.
+fn surah_key(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase()
 }
 
 // ── Book of Mormon (bcbooks scriptures-json) ─────────────────────────────────
@@ -604,6 +631,34 @@ mod tests {
         assert_eq!(parse_bible_ref("Иоанна 3"), Some((43, "John", 3)));
         assert_eq!(parse_bible_ref(""), None);
         assert_eq!(parse_bible_ref("Nowhere 5"), None);
+    }
+
+    #[test]
+    fn picks_surah_exact_before_prefix_before_substring() {
+        let list = vec![
+            serde_json::json!({"number": 1, "englishName": "Al-Faatiha", "englishNameTranslation": "The Opening"}),
+            serde_json::json!({"number": 2, "englishName": "Al-Baqara", "englishNameTranslation": "The Cow"}),
+            serde_json::json!({"number": 5, "englishName": "Al-Maaida", "englishNameTranslation": "The Table"}),
+            serde_json::json!({"number": 110, "englishName": "An-Nasr", "englishNameTranslation": "Divine Support"}),
+            serde_json::json!({"number": 114, "englishName": "An-Naas", "englishNameTranslation": "Mankind"}),
+        ];
+        // Exact (ignoring case / hyphens / spaces) beats the earlier substring hit.
+        assert_eq!(pick_surah(&list, "An-Naas"), Some(114));
+        assert_eq!(pick_surah(&list, "an naas"), Some(114));
+        assert_eq!(pick_surah(&list, "ANNAAS"), Some(114));
+        assert_eq!(pick_surah(&list, "Mankind"), Some(114));
+        assert_eq!(pick_surah(&list, "An-Nasr"), Some(110));
+        // Prefix.
+        assert_eq!(pick_surah(&list, "Al-Baq"), Some(2));
+        assert_eq!(pick_surah(&list, "The Tab"), Some(5));
+        // Substring as the last resort.
+        assert_eq!(pick_surah(&list, "nasr"), Some(110));
+        assert_eq!(pick_surah(&list, "cow"), Some(2));
+        // Apostrophes are ignored.
+        assert_eq!(pick_surah(&list, "Al-Ma'aida"), Some(5));
+        // No match / empty.
+        assert_eq!(pick_surah(&list, "Genesis"), None);
+        assert_eq!(pick_surah(&list, "---"), None);
     }
 
     #[test]

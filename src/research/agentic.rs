@@ -101,7 +101,7 @@ pub(crate) fn run(
     let (lang, _note) = crate::prose::resolve_prose_language(None, &cfg.language);
     let language = extract::language_name(&lang);
 
-    let hierarchy = Hierarchy::load(store)?;
+    let mut hierarchy = Hierarchy::load(store)?;
     let facts_book = hierarchy
         .iter()
         .find(|n| n.kind == NodeKind::Book && n.system_tag.as_deref() == Some(SYSTEM_TAG_FACTS))
@@ -139,8 +139,16 @@ pub(crate) fn run(
                 layout, cfg, store, &hierarchy, facts_book, &ai, &model, language, q,
                 /* auto_confirm */ true, CONFIDENCE_THRESHOLD, "agentic",
             );
-            if o.action.starts_with("inserted") {
+            if o.inserted_id.is_some() {
                 emitted += 1;
+                // Reload after every emission: `create_node` derives sibling slugs
+                // and `order` from the hierarchy it is handed, so a stale one gives
+                // every fact of the run the same `order` and lets two same-titled
+                // facts land on one path (the second overwriting the first's file).
+                match Hierarchy::load(store) {
+                    Ok(h) => hierarchy = h,
+                    Err(e) => eprintln!("! hierarchy reload after emission failed: {e}"),
+                }
             }
             outcomes.push(o);
         }

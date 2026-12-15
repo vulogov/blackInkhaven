@@ -97,11 +97,26 @@ pub(super) async fn fetch(
         .send()
         .await
         .map_err(|e| anyhow!("archive text: {e}"))?;
+    // A 403/404 page must not be ingested as the book: check the status, and
+    // refuse a body that is really HTML (an error page served with a 200).
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(anyhow!(
+            "text download for `{}`: HTTP {status} (try another match)",
+            chosen.identifier
+        ));
+    }
     // Truncating cap (64 MiB) so a pathological response can't OOM the buffer;
     // the char-cap below still applies.
     let raw = crate::research::web::read_body_truncated(resp, 64 * 1024 * 1024)
         .await
         .map_err(|e| anyhow!("archive text decode: {e}"))?;
+    if crate::research::web::looks_like_html(&raw) {
+        return Err(anyhow!(
+            "`{}` returned an HTML page instead of plain text (try another match)",
+            chosen.identifier
+        ));
+    }
     let capped: String = raw.trim().chars().take(cfg.max_chars.max(1000)).collect();
     if capped.trim().is_empty() {
         return Err(anyhow!(
@@ -119,9 +134,11 @@ async fn search_items(
     query: &str,
     language: &str,
 ) -> Result<Vec<ArchiveItem>> {
-    let mut q = format!("({query}) AND mediatype:texts");
+    // The user's text is interpolated into Lucene syntax: escape its specials
+    // (`Faust: Part One` would otherwise be parsed as a field query).
+    let mut q = format!("({}) AND mediatype:texts", lucene_escape(query));
     if !language.is_empty() {
-        q.push_str(&format!(" AND language:{language}"));
+        q.push_str(&format!(" AND language:{}", lucene_escape(language)));
     }
     let params: Vec<(&str, String)> = vec![
         ("q", q),
@@ -150,6 +167,24 @@ async fn search_items(
         .and_then(|d| d.as_array())
         .map(|a| a.iter().filter_map(|d| parse_item(base, d)).collect())
         .unwrap_or_default())
+}
+
+/// Backslash-escape Lucene query-syntax specials (`+ - && || ! ( ) { } [ ] ^ "
+/// ~ * ? : \ /`) so user text is matched literally. `&` and `|` are escaped
+/// singly, which Lucene accepts (escaping a non-special char is a no-op).
+fn lucene_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 8);
+    for c in s.chars() {
+        if matches!(
+            c,
+            '+' | '-' | '&' | '|' | '!' | '(' | ')' | '{' | '}' | '[' | ']' | '^' | '"' | '~' | '*' | '?'
+                | ':' | '\\' | '/'
+        ) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// One `advancedsearch` doc → an `ArchiveItem`. archive.org fields may be a string
@@ -248,5 +283,16 @@ mod tests {
         assert_eq!(e.year, "1901");
         assert_eq!(e.note.as_deref(), Some("Internet Archive: critiqueofpurer00kant"));
         assert!(e.is_valid());
+    }
+
+    #[test]
+    fn escapes_lucene_specials() {
+        assert_eq!(lucene_escape("Faust: Part One"), "Faust\\: Part One");
+        assert_eq!(lucene_escape("war AND peace"), "war AND peace"); // words untouched
+        assert_eq!(lucene_escape("a+b-c!(d)"), "a\\+b\\-c\\!\\(d\\)");
+        assert_eq!(lucene_escape("{x}[y]^2~\"q\"*?"), "\\{x\\}\\[y\\]\\^2\\~\\\"q\\\"\\*\\?");
+        assert_eq!(lucene_escape("a/b\\c && d || e"), "a\\/b\\\\c \\&\\& d \\|\\| e");
+        // Non-ASCII passes through.
+        assert_eq!(lucene_escape("Война и мир"), "Война и мир");
     }
 }

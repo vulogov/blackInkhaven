@@ -146,14 +146,15 @@ fn parse_report(
 ) -> BTreeMap<String, Verdict> {
     let mut out = BTreeMap::new();
     for line in report.lines() {
-        let line = line.trim();
+        // Tolerate markdown dressing: `- 1. **ACCURATE** — …`, `**1.** ACCURATE`.
+        let line = super::contradiction::strip_list_marker(line);
         let Some((num_str, rest)) = line.split_once('.') else { continue };
         let Ok(num) = num_str.trim().parse::<usize>() else { continue };
         if num == 0 || num > fact_ids.len() {
             continue;
         }
         let rest = rest.trim();
-        let word = rest.split([' ', '\t', ':', '—', '-']).find(|s| !s.is_empty()).unwrap_or("");
+        let word = super::contradiction::leading_token(rest);
         let Some(level) = level_of(word) else { continue };
         let reason = rest
             .split_once('—')
@@ -223,6 +224,26 @@ mod tests {
         let m = parse_truth_report(report, &ids, "now");
         assert_eq!(m.len(), 1);
         assert_eq!(m[&ids[0].to_string()].level, Level::Accurate);
+    }
+
+    #[test]
+    fn parses_markdown_dressed_verdicts() {
+        let ids: Vec<Uuid> = (0..4).map(|_| Uuid::new_v4()).collect();
+        let report = "1. **ACCURATE** — checks out\n\
+                      - 2. `DUBIOUS`: date is uncertain\n\
+                      **3.** *INACCURATE* — Rome fell in 476\n\
+                      * 4. _ACCURATE_ - fine";
+        let m = parse_truth_report(report, &ids, "now");
+        assert_eq!(m.len(), 4, "{m:?}");
+        assert_eq!(m[&ids[0].to_string()].level, Level::Accurate);
+        assert_eq!(m[&ids[0].to_string()].reason, "checks out");
+        assert_eq!(m[&ids[1].to_string()].level, Level::Dubious);
+        assert_eq!(m[&ids[2].to_string()].level, Level::Inaccurate);
+        assert!(m[&ids[2].to_string()].reason.contains("476"));
+        assert_eq!(m[&ids[3].to_string()].level, Level::Accurate);
+        // The undisputed mapper gets the same tolerance.
+        let u = parse_undisputed_report("1. **PLAUSIBLE** — fits", &ids, "now");
+        assert_eq!(u[&ids[0].to_string()].level, Level::Accurate);
     }
 
     #[test]

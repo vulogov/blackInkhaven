@@ -133,6 +133,14 @@ pub(crate) async fn read_body_truncated(
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
+/// Whether a body that was supposed to be plain text is really an HTML page
+/// (an error / "item not found" page served with a 200, a captcha wall, …).
+/// Looks at the first 512 chars only.
+pub(crate) fn looks_like_html(body: &str) -> bool {
+    let head: String = body.chars().take(512).collect::<String>().to_ascii_lowercase();
+    head.contains("<html") || head.contains("<!doctype html")
+}
+
 async fn read_capped_text(resp: reqwest::Response) -> Option<String> {
     use futures_util::StreamExt;
     const MAX_PAGE_BYTES: usize = 5 * 1024 * 1024; // 5 MiB
@@ -242,5 +250,15 @@ mod tests {
         assert_eq!(r[1].text, "only snippet");
         // Without prefer_raw, the snippet wins.
         assert_eq!(parse_results(&j, false)[0].text, "snippet");
+    }
+
+    #[test]
+    fn detects_html_masquerading_as_text() {
+        assert!(looks_like_html("<!DOCTYPE html>\n<html><head><title>404</title>"));
+        assert!(looks_like_html("  \n<HTML lang=\"en\"><body>Item not found"));
+        assert!(!looks_like_html("CHAPTER I\n\nIt was a bright cold day in April."));
+        // An `<html` mention deep in the body (past the first 512 chars) is prose.
+        let prose = format!("{}<html>", "w".repeat(600));
+        assert!(!looks_like_html(&prose));
     }
 }

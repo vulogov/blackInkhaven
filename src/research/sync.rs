@@ -25,11 +25,11 @@ impl SyncManifest {
         layout.root.join(".inkhaven").join("research-sync.json")
     }
 
+    /// Load the manifest. A present-but-unparsable file is backed up (as
+    /// `research-sync.json.corrupt-<ts>`) rather than silently reset — the next
+    /// `register` would otherwise overwrite every registered folder with one.
     pub(crate) fn load(layout: &ProjectLayout) -> SyncManifest {
-        match std::fs::read_to_string(SyncManifest::path(layout)) {
-            Ok(raw) => serde_json::from_str(&raw).unwrap_or_default(),
-            Err(_) => SyncManifest::default(),
-        }
+        super::load_sidecar(&SyncManifest::path(layout), "research-sync manifest")
     }
 
     fn save(&self, layout: &ProjectLayout) -> Result<()> {
@@ -43,9 +43,7 @@ impl SyncManifest {
 
     /// Register a folder (canonicalized) and record `ts` as its last sync.
     pub(crate) fn register(layout: &ProjectLayout, folder: &str, ts: i64) -> Result<String> {
-        let abs = std::fs::canonicalize(folder)
-            .map(|c| c.to_string_lossy().into_owned())
-            .unwrap_or_else(|_| folder.to_string());
+        let abs = canonical_folder(folder);
         let mut m = SyncManifest::load(layout);
         m.folders.insert(abs.clone(), ts);
         m.save(layout)?;
@@ -60,6 +58,14 @@ impl SyncManifest {
             let _ = m.save(layout);
         }
     }
+}
+
+/// The manifest key for a folder: its canonical absolute path (the folder as
+/// given when it cannot be canonicalized).
+pub(crate) fn canonical_folder(folder: &str) -> String {
+    std::fs::canonicalize(folder)
+        .map(|c| c.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| folder.to_string())
 }
 
 /// The newest modification time (unix seconds) among the importable files under
@@ -105,6 +111,27 @@ mod tests {
         assert_eq!(m.folders.get(&abs), Some(&100));
         SyncManifest::mark_synced(&layout, &abs, 200);
         assert_eq!(SyncManifest::load(&layout).folders.get(&abs), Some(&200));
+    }
+
+    #[test]
+    fn corrupt_manifest_is_backed_up_not_overwritten() {
+        let layout = tmp_layout("corrupt");
+        let dir = layout.root.join(".inkhaven");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(SyncManifest::path(&layout), b"{ not json").unwrap();
+        assert!(SyncManifest::load(&layout).folders.is_empty());
+        let folder = std::env::temp_dir().join(format!("resrch-sync-corrupt-src-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        SyncManifest::register(&layout, folder.to_str().unwrap(), 7).unwrap();
+        let backups: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("research-sync.json.corrupt-"))
+            .collect();
+        assert_eq!(backups.len(), 1, "{backups:?}");
+        assert_eq!(std::fs::read(dir.join(&backups[0])).unwrap(), b"{ not json");
+        assert_eq!(SyncManifest::load(&layout).folders.len(), 1);
     }
 
     #[test]

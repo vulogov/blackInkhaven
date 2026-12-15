@@ -84,13 +84,12 @@ impl Provenance {
         layout.root.join(".inkhaven").join("fact-sources.json")
     }
 
-    /// Load the sidecar, or an empty map when absent / unreadable.
+    /// Load the sidecar, or an empty map when absent. A present-but-unparsable
+    /// file is backed up (as `fact-sources.json.corrupt-<ts>`) rather than
+    /// silently reset — the next `record` would otherwise overwrite every fact's
+    /// provenance with a single entry.
     pub(crate) fn load(layout: &ProjectLayout) -> Provenance {
-        let p = Provenance::path(layout);
-        match std::fs::read_to_string(p) {
-            Ok(raw) => serde_json::from_str(&raw).unwrap_or_default(),
-            Err(_) => Provenance::default(),
-        }
+        super::load_sidecar(&Provenance::path(layout), "provenance sidecar")
     }
 
     fn save(&self, layout: &ProjectLayout) -> Result<()> {
@@ -144,6 +143,25 @@ mod tests {
         assert_eq!(rec.query, "why is the sky green?");
         assert!(rec.summary().contains("from query"));
         assert!(prov.for_node("missing").is_none());
+    }
+
+    #[test]
+    fn corrupt_sidecar_is_backed_up_not_overwritten() {
+        let layout = tmp_layout("corrupt");
+        let dir = layout.root.join(".inkhaven");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(Provenance::path(&layout), b"{ not json").unwrap();
+        assert!(Provenance::load(&layout).facts.is_empty());
+        Provenance::record(&layout, "node-1", SourceRecord::new("manual", "", "", "t", "now".into())).unwrap();
+        let backups: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("fact-sources.json.corrupt-"))
+            .collect();
+        assert_eq!(backups.len(), 1, "{backups:?}");
+        assert_eq!(std::fs::read(dir.join(&backups[0])).unwrap(), b"{ not json");
+        assert_eq!(Provenance::load(&layout).facts.len(), 1);
     }
 
     #[test]

@@ -68,14 +68,18 @@ pub(super) async fn fetch(cfg: WikidataConfig, query: String, language: String) 
         .ok_or_else(|| anyhow!("no Wikidata entity found for `{query}`"))?
         .to_string();
 
-    // 2. Fetch the entity's labels, descriptions and claims.
+    // 2. Fetch the entity's labels, descriptions and claims. Ask for `<lang>|en`
+    // (+ languagefallback) so `lang_value`'s English fallback has data to fall
+    // back to when the entity has no label in the project language.
+    let langs = language_list(&language);
     let entities: Json = client
         .get(&api)
         .query(&[
             ("action", "wbgetentities"),
             ("ids", qid.as_str()),
             ("props", "labels|descriptions|claims"),
-            ("languages", language.as_str()),
+            ("languages", langs.as_str()),
+            ("languagefallback", "1"),
             ("format", "json"),
         ])
         .send()
@@ -100,7 +104,10 @@ pub(super) async fn fetch(cfg: WikidataConfig, query: String, language: String) 
         for (prop, statements) in claims {
             ids_to_resolve.push(prop.clone());
             let Some(arr) = statements.as_array() else { continue };
-            for st in arr.iter().take(3) {
+            // Honour statement rank: a `preferred` value (the current head of
+            // state, the accepted date) wins over `normal`; `deprecated` never
+            // surfaces.
+            for st in ranked_statements(arr).into_iter().take(3) {
                 if let Some(v) = mainsnak_value(st) {
                     if let RawVal::Entity(ref q) = v {
                         ids_to_resolve.push(q.clone());
@@ -129,6 +136,27 @@ pub(super) async fn fetch(cfg: WikidataConfig, query: String, language: String) 
     Ok(WdEntity { qid, label, description, statements })
 }
 
+/// The statements of one property in rank order of use: all `preferred` ones if
+/// any exist, otherwise the `normal` ones (a missing rank counts as normal);
+/// `deprecated` statements are dropped.
+fn ranked_statements(arr: &[Json]) -> Vec<&Json> {
+    fn rank_of(st: &Json) -> &str {
+        st.get("rank").and_then(|r| r.as_str()).unwrap_or("normal")
+    }
+    let preferred: Vec<&Json> = arr.iter().filter(|st| rank_of(st) == "preferred").collect();
+    if !preferred.is_empty() {
+        return preferred;
+    }
+    arr.iter().filter(|st| rank_of(st) != "deprecated").collect()
+}
+
+/// `languages=` value for wbgetentities: the project language plus English as
+/// the fallback (`de|en`); just `en` when that already is the language.
+fn language_list(language: &str) -> String {
+    let lang = language.trim();
+    if lang.is_empty() || lang == "en" { "en".to_string() } else { format!("{lang}|en") }
+}
+
 /// A raw claim value before label resolution.
 #[derive(Debug, Clone)]
 enum RawVal {
@@ -153,7 +181,10 @@ fn mainsnak_value(statement: &Json) -> Option<RawVal> {
         "wikibase-entityid" => Some(RawVal::Entity(v.get("id")?.as_str()?.to_string())),
         "string" => Some(RawVal::Text(v.as_str()?.to_string())),
         "monolingualtext" => Some(RawVal::Text(v.get("text")?.as_str()?.to_string())),
-        "time" => Some(RawVal::Time(format_time(v.get("time")?.as_str()?))),
+        "time" => Some(RawVal::Time(format_time(
+            v.get("time")?.as_str()?,
+            v.get("precision").and_then(|p| p.as_u64()),
+        ))),
         "quantity" => Some(RawVal::Quantity(v.get("amount")?.as_str()?.trim_start_matches('+').to_string())),
         "globecoordinate" => {
             Some(RawVal::Coordinate(v.get("latitude")?.as_f64()?, v.get("longitude")?.as_f64()?))
@@ -172,10 +203,49 @@ fn render_value(val: &RawVal, labels: &BTreeMap<String, String>) -> String {
     }
 }
 
-/// `+1879-03-14T00:00:00Z` → `1879-03-14`; leaves other shapes readable.
-fn format_time(t: &str) -> String {
-    let t = t.trim_start_matches('+');
-    t.split('T').next().unwrap_or(t).to_string()
+/// Render a Wikibase time value at its stated `precision` (11 day → `YYYY-MM-DD`,
+/// 10 month → `YYYY-MM`, 9 year → `YYYY`, 8 decade → `YYYYs`, 7 century →
+/// `Nth century`, 6 millennium → `Nth millennium`; lower → the year). The
+/// leading `+` is dropped; negative years render as `… BCE`. A missing
+/// precision is treated as a day; an unparsable value is returned sans `+`.
+fn format_time(t: &str, precision: Option<u64>) -> String {
+    let t = t.trim();
+    let (bce, body) = match t.strip_prefix('-') {
+        Some(b) => (true, b),
+        None => (false, t.trim_start_matches('+')),
+    };
+    let date = body.split('T').next().unwrap_or(body);
+    let mut parts = date.splitn(3, '-');
+    let year_s = parts.next().unwrap_or("");
+    let month = parts.next().unwrap_or("00");
+    let day = parts.next().unwrap_or("00");
+    let Ok(year) = year_s.parse::<i64>() else {
+        return t.trim_start_matches('+').to_string();
+    };
+    let era = if bce { " BCE" } else { "" };
+    // Positive years keep ISO 4-digit padding; BCE years read better bare.
+    let y = if bce { year.to_string() } else { format!("{year:04}") };
+    match precision.unwrap_or(11) {
+        p if p >= 11 => format!("{y}-{month}-{day}{era}"),
+        10 => format!("{y}-{month}{era}"),
+        9 => format!("{y}{era}"),
+        8 => format!("{}s{era}", year - year.rem_euclid(10)),
+        7 => format!("{} century{era}", ordinal((year - 1).max(0) / 100 + 1)),
+        6 => format!("{} millennium{era}", ordinal((year - 1).max(0) / 1000 + 1)),
+        _ => format!("{y}{era}"),
+    }
+}
+
+/// `1` → `1st`, `2` → `2nd`, `3` → `3rd`, `11`–`13` → `…th`, `21` → `21st`.
+fn ordinal(n: i64) -> String {
+    let suffix = match (n % 10, n % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{n}{suffix}")
 }
 
 /// The label/description string for `language`, from a `{labels:{lang:{value}}}`
@@ -201,6 +271,7 @@ async fn resolve_labels(
     unique.sort();
     unique.dedup();
     let mut out = BTreeMap::new();
+    let langs = language_list(language);
     // Wikibase caps ids at 50 per call.
     for chunk in unique.chunks(50) {
         let joined = chunk.join("|");
@@ -210,7 +281,8 @@ async fn resolve_labels(
                 ("action", "wbgetentities"),
                 ("ids", joined.as_str()),
                 ("props", "labels"),
-                ("languages", language),
+                ("languages", langs.as_str()),
+                ("languagefallback", "1"),
                 ("format", "json"),
             ])
             .send()
@@ -252,7 +324,73 @@ mod tests {
         assert!(available(&c));
         c.enabled = false;
         assert!(!available(&c));
-        assert_eq!(format_time("+1879-03-14T00:00:00Z"), "1879-03-14");
+        assert_eq!(format_time("+1879-03-14T00:00:00Z", Some(11)), "1879-03-14");
+    }
+
+    #[test]
+    fn format_time_honours_precision() {
+        let t = "+1879-03-14T00:00:00Z";
+        assert_eq!(format_time(t, None), "1879-03-14"); // missing precision → day
+        assert_eq!(format_time(t, Some(11)), "1879-03-14");
+        assert_eq!(format_time(t, Some(10)), "1879-03");
+        assert_eq!(format_time(t, Some(9)), "1879");
+        assert_eq!(format_time(t, Some(8)), "1870s");
+        assert_eq!(format_time(t, Some(7)), "19th century");
+        assert_eq!(format_time("+1801-00-00T00:00:00Z", Some(7)), "19th century");
+        assert_eq!(format_time("+1800-00-00T00:00:00Z", Some(7)), "18th century");
+        assert_eq!(format_time("+2001-00-00T00:00:00Z", Some(6)), "3rd millennium");
+        assert_eq!(format_time("+0800-00-00T00:00:00Z", Some(9)), "0800");
+        // BCE.
+        assert_eq!(format_time("-0750-00-00T00:00:00Z", Some(7)), "8th century BCE");
+        assert_eq!(format_time("-0044-03-15T00:00:00Z", Some(11)), "44-03-15 BCE");
+        assert_eq!(format_time("-0044-00-00T00:00:00Z", Some(9)), "44 BCE");
+        assert_eq!(format_time("-0427-00-00T00:00:00Z", Some(8)), "420s BCE");
+        // Ordinals.
+        assert_eq!(ordinal(1), "1st");
+        assert_eq!(ordinal(2), "2nd");
+        assert_eq!(ordinal(3), "3rd");
+        assert_eq!(ordinal(4), "4th");
+        assert_eq!(ordinal(11), "11th");
+        assert_eq!(ordinal(12), "12th");
+        assert_eq!(ordinal(13), "13th");
+        assert_eq!(ordinal(21), "21st");
+        assert_eq!(ordinal(112), "112th");
+        // Unparsable → returned without the `+`.
+        assert_eq!(format_time("+unknown", Some(11)), "unknown");
+    }
+
+    #[test]
+    fn statement_rank_selection() {
+        let st = |rank: &str, q: &str| {
+            serde_json::json!({"rank": rank, "mainsnak": {"datavalue": {"type": "wikibase-entityid", "value": {"id": q}}}})
+        };
+        let first_q = |arr: &[Json]| -> Option<String> {
+            ranked_statements(arr).into_iter().find_map(|s| match mainsnak_value(s) {
+                Some(RawVal::Entity(q)) => Some(q),
+                _ => None,
+            })
+        };
+        // Preferred beats an earlier normal and deprecated.
+        let arr = vec![st("deprecated", "Q1"), st("normal", "Q2"), st("preferred", "Q3")];
+        assert_eq!(first_q(&arr).as_deref(), Some("Q3"));
+        // No preferred → first normal, skipping the deprecated head.
+        let arr = vec![st("deprecated", "Q1"), st("normal", "Q2"), st("normal", "Q4")];
+        assert_eq!(first_q(&arr).as_deref(), Some("Q2"));
+        // Only deprecated → nothing surfaces.
+        let arr = vec![st("deprecated", "Q1")];
+        assert_eq!(first_q(&arr), None);
+        // A statement without a rank counts as normal.
+        let unranked = serde_json::json!({"mainsnak": {"datavalue": {"type": "wikibase-entityid", "value": {"id": "Q9"}}}});
+        let arr = vec![st("deprecated", "Q1"), unranked];
+        assert_eq!(first_q(&arr).as_deref(), Some("Q9"));
+    }
+
+    #[test]
+    fn language_list_adds_english_fallback() {
+        assert_eq!(language_list("de"), "de|en");
+        assert_eq!(language_list("ru"), "ru|en");
+        assert_eq!(language_list("en"), "en");
+        assert_eq!(language_list(""), "en");
     }
 
     #[test]

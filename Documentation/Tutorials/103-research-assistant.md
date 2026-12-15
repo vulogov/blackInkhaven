@@ -127,7 +127,11 @@ silently drops to English) — and opens the **editable confirmation overlay**:
 cancel, so you never get a title-only stub.
 
 The `→ path` is optional: with it, the fact lands at that slug path; without it, at the Facts-tree
-cursor (a branch hosts it as a child; a paragraph as a sibling). Inserted facts are **re-embedded
+cursor (a branch hosts it as a child; a paragraph as a sibling). An arrow *inside* the quotes is prompt
+text (`/fact "convert C->F"` extracts a conversion; only an arrow after the closing quote is the path).
+The path must name a node that exists inside the Facts book — slugs match case-insensitively, a leading
+`facts/` is optional — otherwise the command is refused with `no node at … in the Facts book` and
+nothing is extracted (3.23; it used to fall back silently to the Facts root). Inserted facts are **re-embedded
 immediately**, so they're instantly retrievable by `/diff`, the writing-mode RAG, and every Facts
 consumer — no rebuild.
 
@@ -271,7 +275,15 @@ project language; `research.gutenberg.max_chars` bounds how much of a long book 
 - **Pick a specific edition.** The reply lists the runner-up matches with their PG ids; re-run
   **`/gutenberg <PG#>`** (a bare number) to ingest that exact book instead of the top hit.
 - **Just one chapter.** **`/gutenberg --chapter N <query>`** (or `--ch N`) ingests only chapter *N* — handy
-  when you want a single relevant chapter of a long novel, not the whole thing.
+  when you want a single relevant chapter of a long novel, not the whole thing. Since 3.23 `max_chars`
+  caps the *selected* chapter (or the whole book when none is asked for), so chapter 40 of a long novel
+  is reachable; the chapter detector no longer mistakes short lines such as `I did.` for a heading, and
+  the UTF-8 plain-text edition is preferred when several exist.
+- **Honest failures.** A download that answers with an HTTP error or an HTML page (a lending-library item
+  on archive.org, a missing PG file) is refused with the status — `HTTP 403 (try another match)`,
+  `returned an HTML page instead of plain text` — instead of being ingested as the book (3.23). `/archive`
+  escapes Lucene specials, so `Faust: Part One` searches as a phrase. Imported `.txt`/`.md` files with
+  Windows line endings chunk by paragraph, as LF files always did.
 - **Auto-cited.** Each ingested book is filed as a citation (`@austenpg1342`, note *Project Gutenberg
   #<id>*), so it appears in **`/bibliography`** automatically. Toggle with `research.gutenberg.auto_cite`.
 - **Headless.** **`inkhaven research --gutenberg "<query|PG#>"`** ingests a book from the shell (accepts a
@@ -294,7 +306,9 @@ value), each citable by the entity's **Q-ID**:
 ```
 
 - **Keyless** (no API key, no config needed — on by default; tune `research.wikidata`), and it uses your
-  **project language** for labels and descriptions.
+  **project language** for labels and descriptions, falling back to English when a label is missing in
+  it (3.23). Statements are read by rank — *preferred* first, *deprecated* never — and dates honour
+  their precision: `1879-03-14`, `1870s`, `19th century`, `8th century BCE`.
 - A **`/fact`** taken from a `/wikidata` result records provenance **`wikidata`** with the Q-ID, and
   **skips the fact-check gate** — a Q-ID-backed triple is already a verifiable fact, not a model's guess.
 - **Wikipedia is deliberately excluded.** Its narrative carries well-documented editorial bias
@@ -540,6 +554,12 @@ fact/note insertions, pinned nodes, and RAG mode all persist and **resume** exac
 - **`inkhaven research --list-threads`** prints every thread (name · last-active · turns · cost), and
   **`--export-thread <name>`** writes its full history as Markdown or JSON (`--output FILE`, default
   stdout) — a clean record of how a fact came to be.
+- **`/save <name>`** renames the current thread. A name that another thread already uses is refused
+  (3.23) — the other thread's history is never overwritten.
+- **Corrupt sidecars are kept, not replaced** (3.23). A thread file, `fact-sources.json` or
+  `research-sync.json` that fails to parse is renamed `<name>.corrupt-<unix timestamp>` (with a warning
+  in `.inkhaven.log`) and a fresh one starts beside it; a thread saved by a newer build with an unknown
+  RAG mode still loads (as Facts + full). `--sync` registers a folder only after its import succeeded.
 
 ## 9½. UI niceties (1.5.6)
 
@@ -553,6 +573,17 @@ fact/note insertions, pinned nodes, and RAG mode all persist and **resume** exac
   ◇ web · ▪ imported · · model), so the trust ladder is legible at a glance.
 - **Async liveness.** A braille **spinner + elapsed timer** appears in the status bar whenever a fetch,
   stream, or gate is in flight (`⠙ (3s) Querying Wikidata…`).
+- **One answer at a time (3.23).** While an answer streams — a plain query, `/web` in chat mode or
+  `/triangulate` — a second one is refused with `a query is still streaming…`, and `/fact`, `/note`,
+  `/diff` and `/verify` ask you to wait for the answer to finish rather than working on half of it.
+  `/clear` is refused while any work is running (a stream, a `/factcheck`, an extraction, a fetch), so
+  nothing in flight can land on the wrong turn or go unsaved. `↓` on text you have just typed leaves it
+  alone; it only steps forward through recalled history.
+- **Honest checks (3.23).** `/stale <days>` needs an integer ≥ 1 (bare `/stale` means 90);
+  `/deadsources` checks every URL a web fact recorded and no longer counts a timeout as dead; a
+  pre-commit fact-check or refutation that cannot reach its provider shows `unchecked (provider
+  error: …)` in the overlay before `Ctrl+S` inserts. The thread picker scrolls past a screenful, and the
+  confirmation overlay is drawn even when the chat is still empty (a `/promote` as the first action).
 - **Quick-view a fact.** In the Facts tree, **`Enter`** on a fact opens a **scrollable modal** with its
   full body (`j/k`/arrows scroll · `Y` copy · `Esc` close); `Enter` on a branch folds/expands it.
 - **Layout control.** **`<` / `>`** (in the tree or chat) resize the split; **`Ctrl+Z`** zooms the
@@ -577,6 +608,14 @@ distils one candidate fact, and scores the model's confidence — then writes a 
 insertion — still holds). Add **`--auto-confirm`** (and optionally **`--confidence 0.8`**, default 0.7)
 to **insert** the facts that clear the bar, each with `model` provenance. Good for seeding a corpus from a
 research outline — the relaxation happens *only* behind the explicit flag + threshold.
+
+Since 3.23 the run is honest about failure: `--confidence` must lie in `0.0`–`1.0` (anything else is
+refused before any work), a confidence call that fails is reported as `skipped (confidence check
+failed: …)` instead of scoring `0.0`, a one-line summary (`N question(s) · i inserted · c candidate /
+below threshold · f failed`) goes to stderr after the report, and the exit code is non-zero when **every**
+question failed outright (provider unreachable, no Facts book, extraction or insert error). Candidates
+that merely fell below the threshold still exit 0. Each inserted fact gets its own `order` and file,
+even when two questions distil to the same title.
 
 ---
 

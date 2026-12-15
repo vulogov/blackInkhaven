@@ -77,6 +77,54 @@ pub(super) const UNDISPUTED_TAG: &str = "fact:undisputed";
 /// A `Node.tags` value; the queue = agentic facts without this tag.
 pub(super) const REVIEWED_TAG: &str = "fact:reviewed";
 
+/// Back up an unreadable JSON sidecar as `<file>.corrupt-<unix ts>` (so it can be
+/// recovered by hand) and warn — instead of letting the next save overwrite it
+/// with a fresh, near-empty document. Returns the backup path when the rename
+/// succeeded. Shared by the thread / provenance / sync sidecars (the verdict
+/// sidecar has its own, older copy of the same discipline).
+pub(super) fn backup_corrupt_sidecar(
+    path: &Path,
+    what: &str,
+    err: &dyn std::fmt::Display,
+) -> Option<std::path::PathBuf> {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("sidecar.json");
+    let backup = path.with_file_name(format!("{name}.corrupt-{}", chrono::Utc::now().timestamp()));
+    match std::fs::rename(path, &backup) {
+        Ok(()) => {
+            tracing::warn!(
+                target: "inkhaven::research",
+                "{what} {} unreadable ({err}); backed up to {}",
+                path.display(),
+                backup.display()
+            );
+            Some(backup)
+        }
+        Err(re) => {
+            tracing::warn!(
+                target: "inkhaven::research",
+                "{what} {} unreadable ({err}); backup failed too ({re})",
+                path.display()
+            );
+            None
+        }
+    }
+}
+
+/// Read a JSON sidecar: absent → `T::default()`; present but unparsable → backed
+/// up via [`backup_corrupt_sidecar`], then `T::default()`.
+pub(super) fn load_sidecar<T: serde::de::DeserializeOwned + Default>(path: &Path, what: &str) -> T {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return T::default();
+    };
+    match serde_json::from_str(&raw) {
+        Ok(v) => v,
+        Err(e) => {
+            backup_corrupt_sidecar(path, what, &e);
+            T::default()
+        }
+    }
+}
+
 use std::path::Path;
 
 use anyhow::Result;
@@ -217,16 +265,14 @@ pub(crate) fn run(project: &Path, inv: ResearchInvocation) -> Result<()> {
         return Ok(());
     }
     if let Some(bpath) = inv.batch.as_deref() {
+        let threshold = inv.confidence.unwrap_or(0.7);
+        if !threshold.is_finite() || !(0.0..=1.0).contains(&threshold) {
+            return Err(anyhow::anyhow!(
+                "--confidence must be a number between 0.0 and 1.0 (got {threshold})"
+            ));
+        }
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
-        return batch::run(
-            &layout,
-            &cfg,
-            &store,
-            bpath,
-            inv.auto_confirm,
-            inv.confidence.unwrap_or(0.7),
-            inv.out.as_deref(),
-        );
+        return batch::run(&layout, &cfg, &store, bpath, inv.auto_confirm, threshold, inv.out.as_deref());
     }
     // RESRCH-6 — `--agentic <topic>`: autonomous deep research → Facts book.
     if let Some(topic) = inv.agentic.as_deref() {
@@ -254,11 +300,15 @@ pub(crate) fn run(project: &Path, inv: ResearchInvocation) -> Result<()> {
     launch_tui(layout, cfg, store, hierarchy, inv.thread)
 }
 
-/// R3-D — `--sync <folder>`: register the folder and import it now.
+/// R3-D — `--sync <folder>`: import the folder now and, only once that succeeded,
+/// register it as synced-now. (Registering first would stamp a folder whose
+/// import failed as up to date, so the launch-time re-import would skip it.)
 fn sync_cli(layout: &ProjectLayout, cfg: &Config, store: &Store, folder: &str) -> Result<()> {
+    let abs = sync::canonical_folder(folder);
+    // Stamp before the import so a file touched mid-import still counts as changed.
     let now = chrono::Utc::now().timestamp();
-    let abs = sync::SyncManifest::register(layout, folder, now)?;
     app::import_cli(layout, cfg, store, &abs)?;
+    sync::SyncManifest::register(layout, &abs, now)?;
     println!("synced folder registered — re-imported on change at each launch");
     Ok(())
 }

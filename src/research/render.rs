@@ -184,6 +184,25 @@ pub(super) fn render(frame: &mut Frame, app: &ResearchApp) {
     }
 }
 
+/// 3.23 — the smallest modal worth drawing: under this, skip it (the frame
+/// beneath stays legible instead of a two-row sliver).
+const MODAL_MIN_ROWS: u16 = 3;
+const MODAL_MIN_COLS: u16 = 10;
+
+/// 3.23 — clamp a modal rect to the frame. The modal rects here force minimum
+/// sizes (`h.max(10)`, `clamp(8, …)`) that can exceed a small frame, and ratatui
+/// 0.29's `Clear` indexes the buffer without intersecting — off-screen cells
+/// panic. Returns the on-screen intersection, or `None` when what is left is
+/// too small to draw anything useful (callers skip the modal).
+pub(super) fn modal_rect(modal: Rect, area: Rect) -> Option<Rect> {
+    let r = modal.intersection(area);
+    if r.height < MODAL_MIN_ROWS || r.width < MODAL_MIN_COLS {
+        None
+    } else {
+        Some(r)
+    }
+}
+
 /// UX-P5 — the fact quick-view modal (Enter on a fact): a scrollable view of the
 /// fact's body. `j/k`/arrows scroll · `g/G` top/bottom · `Y` copy · Esc closes.
 fn render_peek(frame: &mut Frame, app: &ResearchApp, area: Rect) {
@@ -196,6 +215,7 @@ fn render_peek(frame: &mut Frame, app: &ResearchApp, area: Rect) {
         width: w.max(20),
         height: h.max(6),
     };
+    let Some(modal) = modal_rect(modal, area) else { return };
     frame.render_widget(Clear, modal);
     let title: String = p.title.chars().take(modal.width.saturating_sub(6) as usize).collect();
     let block = Block::default()
@@ -236,6 +256,7 @@ fn render_review(frame: &mut Frame, app: &ResearchApp, area: Rect) {
         width: w.max(40),
         height: h.max(10),
     };
+    let Some(modal) = modal_rect(modal, area) else { return };
     frame.render_widget(Clear, modal);
     let flagged = r.items.iter().filter(|i| i.in_contradiction).count();
     let title = format!(
@@ -394,6 +415,7 @@ fn render_help(frame: &mut Frame, app: &ResearchApp, area: Rect) {
         width: w,
         height: h,
     };
+    let Some(modal) = modal_rect(modal, area) else { return };
     frame.render_widget(Clear, modal);
     let block = Block::default()
         .borders(Borders::ALL)
@@ -492,6 +514,7 @@ fn render_facts_tree(frame: &mut Frame, app: &ResearchApp, area: Rect) {
     }
     if let Some(ti) = &app.tree_input {
         let overlay = Rect { x: inner.x, y: inner.y, width: inner.width, height: 3.min(inner.height) };
+        let Some(overlay) = modal_rect(overlay, inner) else { return };
         frame.render_widget(Clear, overlay);
         let block = Block::default()
             .borders(Borders::ALL)
@@ -507,6 +530,7 @@ fn render_manual_overlay(frame: &mut Frame, m: &super::app::ManualEntry, area: R
     use super::app::ManualStage;
     let h = if m.stage == ManualStage::Title { 3 } else { 8 };
     let overlay = Rect { x: area.x, y: area.y, width: area.width, height: h.min(area.height) };
+    let Some(overlay) = modal_rect(overlay, area) else { return };
     frame.render_widget(Clear, overlay);
     let (title, body): (&str, Vec<Line>) = match m.stage {
         ManualStage::Title => (
@@ -539,9 +563,21 @@ fn render_ai_chat(frame: &mut Frame, app: &ResearchApp, area: Rect) {
             Line::from("  No queries yet — type below and press Enter."),
         ]);
         frame.render_widget(Paragraph::new(body).style(Style::new().dim()), inner);
-        return;
+    } else {
+        render_chat_transcript(frame, app, inner);
     }
 
+    // The editable insertion confirmation overlay (G1/G2), in the lower area.
+    // 3.23 — drawn in the empty-chat case too: a `/promote` as the first action
+    // opens the overlay with no transcript, and the keyboard is already in it.
+    if app.confirmation.is_some() {
+        render_confirmation(frame, app, inner);
+    }
+}
+
+/// The chat transcript proper (non-empty history): rows, search highlights,
+/// bottom-anchored wrapped scroll, the `▼ more` affordance and the search bar.
+fn render_chat_transcript(frame: &mut Frame, app: &ResearchApp, inner: Rect) {
     // G8 — when search is open, reserve a top bar for it.
     let (search_bar, content) = match &app.chat_search {
         Some(_) => {
@@ -622,7 +658,15 @@ fn render_ai_chat(frame: &mut Frame, app: &ResearchApp, area: Rect) {
 
     // Scroll in WRAPPED (visual) rows — the pane word-wraps, so a logical-line
     // count under-measures the height and bottom-anchoring would cut the end.
-    let wrapped: Vec<usize> = rows.iter().map(|(t, _, _)| wrapped_rows(t, width)).collect();
+    // 3.23 — a header line is `text + "  " + badge`: measure the full line, or
+    // a badge that wraps leaves the bottom anchor short by a row.
+    let wrapped: Vec<usize> = rows
+        .iter()
+        .map(|(t, _, badge)| match badge {
+            Some((label, _)) => wrapped_rows(&format!("{t}  {label}"), width),
+            None => wrapped_rows(t, width),
+        })
+        .collect();
     let total_visual: usize = wrapped.iter().sum();
     let height = content.height as usize;
     let max_scroll = total_visual.saturating_sub(height);
@@ -662,11 +706,6 @@ fn render_ai_chat(frame: &mut Frame, app: &ResearchApp, area: Rect) {
         let pos = if count == 0 { 0 } else { (search.current % count) + 1 };
         let label = format!(" /{}  ({pos}/{count})  n·N next/prev  Esc close", search.query);
         frame.render_widget(Paragraph::new(label).style(Style::new().dim()), bar);
-    }
-
-    // The editable insertion confirmation overlay (G1/G2), in the lower area.
-    if app.confirmation.is_some() {
-        render_confirmation(frame, app, inner);
     }
 }
 
@@ -771,6 +810,7 @@ fn render_confirmation(frame: &mut Frame, app: &ResearchApp, area: Rect) {
         width: area.width,
         height: h,
     };
+    let Some(overlay) = modal_rect(overlay, area) else { return };
     frame.render_widget(Clear, overlay);
 
     let path = match c.target.and_then(|id| app.hierarchy.get(id)) {
@@ -945,6 +985,28 @@ mod ux_tests {
         assert_eq!(evidence_line_style("arXiv: SUPPORTS — consistent").fg, Some(Color::Green));
         assert_eq!(evidence_line_style("verdict: DUBIOUS").fg, Some(Color::Yellow));
         assert!(evidence_line_style("Agreement: 2/3 support").add_modifier.contains(ratatui::style::Modifier::BOLD));
+    }
+
+    #[test]
+    fn modal_rect_clamps_to_the_frame_and_skips_slivers() {
+        let area = Rect { x: 0, y: 0, width: 40, height: 12 };
+        // Inside → unchanged.
+        let m = Rect { x: 5, y: 2, width: 20, height: 6 };
+        assert_eq!(modal_rect(m, area), Some(m));
+        // A forced minimum taller / wider than the frame → clamped, not panicking.
+        let big = Rect { x: 0, y: 0, width: 64, height: 16 };
+        assert_eq!(modal_rect(big, area), Some(area));
+        // Bottom-anchored overflow (confirmation on a short pane).
+        let low = Rect { x: 0, y: 8, width: 40, height: 8 };
+        assert_eq!(modal_rect(low, area), Some(Rect { x: 0, y: 8, width: 40, height: 4 }));
+        // Too small to draw → skipped.
+        let tiny = Rect { x: 0, y: 10, width: 40, height: 8 };
+        assert_eq!(modal_rect(tiny, area), None);
+        let narrow = Rect { x: 35, y: 0, width: 20, height: 8 };
+        assert_eq!(modal_rect(narrow, area), None);
+        // Fully off-screen → skipped.
+        let off = Rect { x: 50, y: 20, width: 10, height: 5 };
+        assert_eq!(modal_rect(off, area), None);
     }
 
     #[test]

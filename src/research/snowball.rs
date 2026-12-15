@@ -73,19 +73,21 @@ pub(crate) fn run(cfg: &Config, store: &Store, seed_query: &str, out: Option<&st
     Ok(())
 }
 
-/// Drive one owned, `Send + 'static` future to completion from this (in-runtime,
-/// multi-thread) sync context: spawn it and block on the result — the same
-/// mechanism `ai::stream::collect_blocking` relies on.
-fn block_on_async<F, T>(fut: F) -> T
+/// Drive one owned, `Send + 'static` fallible future to completion from this
+/// (in-runtime, multi-thread) sync context: spawn it and block on the result —
+/// the same mechanism `ai::stream::collect_blocking` relies on. A task that
+/// panics or is cancelled before replying surfaces as an error, not a panic here.
+fn block_on_async<F, T>(fut: F) -> Result<T>
 where
-    F: std::future::Future<Output = T> + Send + 'static,
+    F: std::future::Future<Output = Result<T>> + Send + 'static,
     T: Send + 'static,
 {
     let (tx, rx) = tokio::sync::oneshot::channel();
     tokio::spawn(async move {
         let _ = tx.send(fut.await);
     });
-    rx.blocking_recv().expect("snowball async task was dropped")
+    rx.blocking_recv()
+        .map_err(|_| anyhow!("the snowball lookup task ended without a result (it panicked or was cancelled)"))?
 }
 
 fn render(seed: &Paper, backward: &[Paper], forward: &[Paper]) -> String {

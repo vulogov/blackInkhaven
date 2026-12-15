@@ -59,7 +59,9 @@ fn dead_status(s: reqwest::StatusCode) -> Option<String> {
 
 fn classify_err(e: &reqwest::Error) -> Option<String> {
     if e.is_timeout() {
-        Some("timeout".into())
+        // 3.23 — a timeout is transient by this module's own policy (like a
+        // 5xx): a slow host is not a dead link.
+        None
     } else if e.is_connect() {
         Some("unreachable".into())
     } else {
@@ -67,10 +69,65 @@ fn classify_err(e: &reqwest::Error) -> Option<String> {
     }
 }
 
+/// 3.23 — every `http://` / `https://` URL in a provenance detail string. Web
+/// provenance is recorded as `Title (url), Title2 (url2)` (plus an appended
+/// `· fact-check: …`), so a `starts_with("http")` test missed nearly every web
+/// fact. Tokens are split on whitespace; trailing `)` / `,` / `;` / `.` / `>`
+/// punctuation is stripped. Order is kept; duplicates are dropped.
+pub(super) fn urls_in(detail: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for token in detail.split_whitespace() {
+        let token = token.trim_start_matches(['(', '<', '[']);
+        let Some(start) = token.find("http://").or_else(|| token.find("https://")) else { continue };
+        let mut url = &token[start..];
+        // Strip trailing punctuation; a `)` only when it is unbalanced (so a
+        // Wikipedia-style `Foo_(bar)` keeps its own paren).
+        loop {
+            let Some(last) = url.chars().last() else { break };
+            let strip = match last {
+                ',' | ';' | '.' | '>' | ']' => true,
+                ')' => url.matches(')').count() > url.matches('(').count(),
+                _ => false,
+            };
+            if !strip {
+                break;
+            }
+            url = &url[..url.len() - last.len_utf8()];
+        }
+        if url.len() <= "https://".len() {
+            continue;
+        }
+        if !out.iter().any(|u| u == url) {
+            out.push(url.to_string());
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use reqwest::StatusCode;
+
+    #[test]
+    fn urls_in_extracts_every_url_from_web_provenance_detail() {
+        let detail = "Harbor history (https://example.org/harbor), Ice records (http://ice.example.com/1821) · fact-check: ACCURATE";
+        assert_eq!(
+            urls_in(detail),
+            vec!["https://example.org/harbor".to_string(), "http://ice.example.com/1821".to_string()]
+        );
+        // A bare URL (the old format) still works; trailing punctuation is stripped.
+        assert_eq!(urls_in("https://example.org/a,"), vec!["https://example.org/a".to_string()]);
+        // A URL with its own parentheses keeps them (only the trailing one goes).
+        assert_eq!(
+            urls_in("Wiki (https://en.wikipedia.org/wiki/Foo_(bar))"),
+            vec!["https://en.wikipedia.org/wiki/Foo_(bar)".to_string()]
+        );
+        // Duplicates collapse; non-URL text yields nothing.
+        assert_eq!(urls_in("x https://a.b/c and https://a.b/c").len(), 1);
+        assert!(urls_in("fact-check: ACCURATE").is_empty());
+        assert!(urls_in("https://").is_empty());
+    }
 
     #[test]
     fn only_404_and_410_count_as_dead() {

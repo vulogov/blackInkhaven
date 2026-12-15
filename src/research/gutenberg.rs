@@ -60,8 +60,12 @@ fn client() -> Result<reqwest::Client> {
 }
 
 /// Search Gutendex (or, when `query` is a bare PG id, fetch that book directly),
-/// download + strip the chosen book's text (capped at `max_chars`), and return it
-/// with a few **alternative** matches (PG-P4 picker). Owned args → spawnable.
+/// download + strip the chosen book's text, and return it with a few
+/// **alternative** matches (PG-P4 picker). Owned args → spawnable.
+///
+/// The returned text is the **whole** stripped book (bounded only by the 64 MiB
+/// read cap): `cfg.max_chars` is applied by the caller via [`cap_chars`] *after*
+/// `--chapter N` selection, so late chapters of a long book stay reachable.
 pub(super) async fn fetch(
     cfg: GutenbergConfig,
     query: String,
@@ -98,14 +102,38 @@ pub(super) async fn fetch(
         .send()
         .await
         .map_err(|e| anyhow!("gutenberg text: {e}"))?;
+    // A 403/404 page must not be ingested as the book: check the status, and
+    // refuse a body that is really HTML (an error page served with a 200).
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(anyhow!(
+            "text download for `{}` (PG#{}): HTTP {status}",
+            chosen.title,
+            chosen.id
+        ));
+    }
     // Truncating cap (64 MiB, far above any real PG book) so a pathological
-    // response can't OOM the buffer; the char-cap below still applies.
+    // response can't OOM the buffer; the caller char-caps after chapter selection.
     let raw = crate::research::web::read_body_truncated(resp, 64 * 1024 * 1024)
         .await
         .map_err(|e| anyhow!("gutenberg text decode: {e}"))?;
+    if crate::research::web::looks_like_html(&raw) {
+        return Err(anyhow!(
+            "PG#{} returned an HTML page instead of plain text (try another match)",
+            chosen.id
+        ));
+    }
     let stripped = strip_pg_boilerplate(&raw);
-    let capped: String = stripped.chars().take(cfg.max_chars.max(1000)).collect();
-    Ok((chosen, capped, alternatives))
+    if stripped.trim().is_empty() {
+        return Err(anyhow!("PG#{} has no text body", chosen.id));
+    }
+    Ok((chosen, stripped, alternatives))
+}
+
+/// Cap a (chapter or whole-book) text at `max_chars` chars (floor 1000) — the
+/// `research.gutenberg.max_chars` budget, applied after `--chapter` selection.
+pub(super) fn cap_chars(text: &str, max_chars: usize) -> String {
+    text.chars().take(max_chars.max(1000)).collect()
 }
 
 /// Query Gutendex `/books?search=` → the results carrying a plain-text download.
@@ -202,23 +230,108 @@ fn is_chapter_heading(line: &str) -> bool {
     if HEADS.iter().any(|h| upper.starts_with(h)) {
         return true;
     }
-    // A standalone roman numeral (`I`, `IV`, `X021`… ) or arabic number line.
-    let head = line.split_whitespace().next().unwrap_or("").trim_end_matches('.');
-    !head.is_empty()
-        && (head.chars().all(|c| "IVXLCDM".contains(c.to_ascii_uppercase()))
-            || head.chars().all(|c| c.is_ascii_digit()))
-        && line.split_whitespace().count() <= 3
+    // A numbered heading: a well-formed uppercase roman numeral (`I`, `IV`,
+    // `XII`) or an arabic number as the WHOLE first token (optionally followed
+    // by `.` / `:`), then at most two title-cased / uppercase words. Prose that
+    // happens to start with a numeral-shaped word (`I did.`, `Mix well.`) is
+    // rejected: a lowercase or sentence-punctuated remainder is not a title.
+    let mut words = line.split_whitespace();
+    let head = words.next().unwrap_or("");
+    let rest: Vec<&str> = words.collect();
+    if rest.len() > 2 {
+        return false;
+    }
+    let numeral = head.strip_suffix(['.', ':']).unwrap_or(head);
+    let is_numeral = is_roman_numeral(numeral)
+        || (!numeral.is_empty() && numeral.len() <= 4 && numeral.chars().all(|c| c.is_ascii_digit()));
+    if !is_numeral {
+        return false;
+    }
+    if rest.is_empty() {
+        return true;
+    }
+    if line.ends_with(['.', ',', ';', '!', '?']) {
+        return false;
+    }
+    rest.iter().all(|w| {
+        let w = w.trim_matches(|c: char| !c.is_alphanumeric());
+        w.chars().next().is_some_and(char::is_uppercase)
+    })
 }
 
-/// The `text/plain` download URL from a Gutendex `formats` map (skips `.zip`).
+/// Whether `s` is a well-formed uppercase roman numeral (1–3999): it must parse
+/// and re-render to itself, which rejects letter soup such as `DID` or `MIX WELL`'s
+/// neighbours while keeping `MIX` (1009) and every real chapter number.
+fn is_roman_numeral(s: &str) -> bool {
+    if s.is_empty() {
+        return false;
+    }
+    let value = |c: char| match c {
+        'I' => Some(1),
+        'V' => Some(5),
+        'X' => Some(10),
+        'L' => Some(50),
+        'C' => Some(100),
+        'D' => Some(500),
+        'M' => Some(1000),
+        _ => None,
+    };
+    let mut total: i64 = 0;
+    let mut prev = 0i64;
+    for c in s.chars().rev() {
+        let Some(v) = value(c) else { return false };
+        if v < prev {
+            total -= v;
+        } else {
+            total += v;
+            prev = v;
+        }
+    }
+    if !(1..=3999).contains(&total) {
+        return false;
+    }
+    // Canonical rendering.
+    const TABLE: &[(i64, &str)] = &[
+        (1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"),
+        (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I"),
+    ];
+    let mut n = total;
+    let mut canon = String::new();
+    for &(v, sym) in TABLE {
+        while n >= v {
+            canon.push_str(sym);
+            n -= v;
+        }
+    }
+    canon == s
+}
+
+/// The `text/plain` download URL from a Gutendex `formats` map (skips `.zip`),
+/// preferring `charset=utf-8`, then bare `text/plain`, then `us-ascii`, then
+/// any other charset (the body is read as UTF-8, so a Latin-1 edition would
+/// lose its accents — pick it last).
 fn text_url_of(book: &Json) -> Option<String> {
     let formats = book.get("formats")?.as_object()?;
     formats
         .iter()
         .filter(|(k, _)| k.starts_with("text/plain"))
-        .filter_map(|(_, v)| v.as_str())
-        .find(|u| !u.ends_with(".zip"))
-        .map(str::to_string)
+        .filter_map(|(k, v)| v.as_str().filter(|u| !u.ends_with(".zip")).map(|u| (text_format_rank(k), u)))
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, u)| u.to_string())
+}
+
+/// Preference order for a `text/plain…` MIME key (lower is better).
+fn text_format_rank(mime: &str) -> u8 {
+    let m: String = mime.to_ascii_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
+    if m.contains("charset=utf-8") {
+        0
+    } else if m == "text/plain" {
+        1
+    } else if m.contains("charset=us-ascii") {
+        2
+    } else {
+        3
+    }
 }
 
 /// Strip the PG header/footer boilerplate around the book body (leaving the text
@@ -253,6 +366,76 @@ mod tests {
         // A long Cyrillic heading (>60 bytes but ≤60 chars) is not rejected early.
         assert!(is_chapter_heading("ЧАСТЬ первая длинное название раздела"));
         assert!(!is_chapter_heading("just some ordinary prose line here"));
+    }
+
+    #[test]
+    fn numeral_headings_reject_prose() {
+        // Headings.
+        assert!(is_chapter_heading("XII"));
+        assert!(is_chapter_heading("IV."));
+        assert!(is_chapter_heading("IV. The Storm"));
+        assert!(is_chapter_heading("CHAPTER IV. The Storm"));
+        assert!(is_chapter_heading("III: THE RETURN"));
+        assert!(is_chapter_heading("12"));
+        assert!(is_chapter_heading("3. Night"));
+        // Prose that merely starts with numeral letters.
+        assert!(!is_chapter_heading("I did."));
+        assert!(!is_chapter_heading("I did"));
+        assert!(!is_chapter_heading("Mix well."));
+        assert!(!is_chapter_heading("MIX WELL."));
+        assert!(!is_chapter_heading("I, too."));
+        assert!(!is_chapter_heading("IV. the storm")); // lowercase remainder
+        assert!(!is_chapter_heading("IIII")); // malformed numeral
+        assert!(!is_chapter_heading("DID")); // letter soup, not a numeral
+        assert!(!is_chapter_heading("12345")); // too long for a chapter number
+        assert!(!is_chapter_heading("I See The Storm Coming")); // > 3 words
+    }
+
+    #[test]
+    fn roman_numeral_validation() {
+        for ok in ["I", "IV", "IX", "XII", "XL", "XC", "CD", "CM", "MCMXCIX", "MMMCMXCIX", "MIX"] {
+            assert!(is_roman_numeral(ok), "{ok}");
+        }
+        for bad in ["", "IIII", "VV", "IC", "XM", "iv", "DID", "MIXED", "MMMM"] {
+            assert!(!is_roman_numeral(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn prefers_utf8_plain_text_format() {
+        let j = serde_json::json!({"id": 7, "title": "t", "formats": {
+            "text/plain; charset=us-ascii": "https://x/7.txt",
+            "text/plain; charset=iso-8859-1": "https://x/7.txt.latin1",
+            "text/plain": "https://x/7.txt.plain",
+            "text/plain; charset=utf-8": "https://x/7.txt.utf-8"
+        }});
+        assert_eq!(text_url_of(&j).as_deref(), Some("https://x/7.txt.utf-8"));
+        // Without utf-8: bare text/plain beats us-ascii beats others.
+        let j2 = serde_json::json!({"formats": {
+            "text/plain; charset=us-ascii": "https://x/a",
+            "text/plain": "https://x/plain",
+            "text/plain; charset=iso-8859-1": "https://x/l1"
+        }});
+        assert_eq!(text_url_of(&j2).as_deref(), Some("https://x/plain"));
+        let j3 = serde_json::json!({"formats": {
+            "text/plain; charset=iso-8859-1": "https://x/l1",
+            "text/plain; charset=us-ascii": "https://x/a"
+        }});
+        assert_eq!(text_url_of(&j3).as_deref(), Some("https://x/a"));
+        // A utf-8 entry that is a zip is skipped in favour of the next best.
+        let j4 = serde_json::json!({"formats": {
+            "text/plain; charset=utf-8": "https://x/7.zip",
+            "text/plain; charset=us-ascii": "https://x/a"
+        }});
+        assert_eq!(text_url_of(&j4).as_deref(), Some("https://x/a"));
+    }
+
+    #[test]
+    fn cap_chars_floors_at_1000() {
+        let long = "y".repeat(5000);
+        assert_eq!(cap_chars(&long, 10).chars().count(), 1000);
+        assert_eq!(cap_chars(&long, 2000).chars().count(), 2000);
+        assert_eq!(cap_chars("short", 2000), "short");
     }
 
     #[test]

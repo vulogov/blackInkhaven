@@ -147,12 +147,15 @@ pub(super) fn read_source(path: &Path) -> Result<String> {
 
 /// Greedily pack blank-line-separated paragraphs into chunks of at most
 /// `max_chars`, hard-splitting any single oversize paragraph. Empty input → no
-/// chunks.
+/// chunks. Line endings are normalised first (`\r\n` / lone `\r` → `\n`), and a
+/// "blank" separator line may carry whitespace — so a CRLF Gutenberg `.txt`
+/// splits on its paragraphs instead of being hard-cut mid-word every `max` chars.
 pub(super) fn chunk_text(text: &str, max_chars: usize) -> Vec<String> {
     let max = max_chars.max(200);
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let mut chunks: Vec<String> = Vec::new();
     let mut cur = String::new();
-    for para in text.split("\n\n").map(str::trim).filter(|p| !p.is_empty()) {
+    for para in paragraphs(&text).iter().map(|p| p.trim()).filter(|p| !p.is_empty()) {
         if para.chars().count() > max {
             // Flush, then hard-split the long paragraph.
             if !cur.is_empty() {
@@ -177,6 +180,31 @@ pub(super) fn chunk_text(text: &str, max_chars: usize) -> Vec<String> {
         chunks.push(cur);
     }
     chunks
+}
+
+/// Split `\n`-normalised text into paragraphs on blank lines (lines that are
+/// empty or whitespace-only). Lines inside a paragraph are re-joined with `\n`.
+fn paragraphs(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            if !cur.trim().is_empty() {
+                out.push(std::mem::take(&mut cur));
+            } else {
+                cur.clear();
+            }
+        } else {
+            if !cur.is_empty() {
+                cur.push('\n');
+            }
+            cur.push_str(line);
+        }
+    }
+    if !cur.trim().is_empty() {
+        out.push(cur);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -205,6 +233,30 @@ mod tests {
 
         // Empty input → nothing.
         assert!(chunk_text("   \n\n  ", 500).is_empty());
+    }
+
+    #[test]
+    fn chunk_splits_crlf_paragraphs() {
+        // CRLF text (every Gutenberg .txt) with a whitespace-bearing blank line.
+        let text = "Alpha para.\r\nstill alpha.\r\n\r\nBeta para.\r\n   \r\nGamma para.";
+        let c = chunk_text(text, 1000);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0], "Alpha para.\nstill alpha.\n\nBeta para.\n\nGamma para.");
+
+        // Three 150-char CRLF paragraphs at budget 200 → three whole paragraphs,
+        // none hard-cut mid-"word".
+        let para = "w".repeat(150);
+        let big = format!("{para}\r\n\r\n{para}\r\n\r\n{para}");
+        let c2 = chunk_text(&big, 200);
+        assert_eq!(c2.len(), 3, "got {:?}", c2.iter().map(|c| c.len()).collect::<Vec<_>>());
+        assert!(c2.iter().all(|c| c.chars().count() == 150));
+
+        // Lone CR (classic Mac) is a line ending too.
+        let mac = format!("{para}\r\r{para}");
+        assert_eq!(chunk_text(&mac, 200).len(), 2);
+
+        // Paragraph lines are joined with `\n`, not `\r\n`.
+        assert!(!chunk_text("a\r\nb", 500)[0].contains('\r'));
     }
 
     #[test]
