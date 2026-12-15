@@ -59,6 +59,12 @@ pub enum ScanClass {
     /// Kept as a separate class so the user can
     /// see the path-malformation pattern.
     MissingReferencedFile,
+    /// 3.22 — the paragraph's file exists but could not be read
+    /// (permissions, a directory in its place, a dangling symlink).
+    /// Nothing is lost; no autofix — this used to be reported as
+    /// `missing-referenced-file`, whose autofix deleted the row and
+    /// left the prose on disk as an orphan.
+    UnreadableReferencedFile,
     /// `<paragraph>.comments.json` doesn't parse as
     /// JSON.  User comments unreadable.
     CorruptCommentsSidecar,
@@ -191,6 +197,12 @@ pub enum ScanClass {
     /// System-book lookups resolve by tag, so a duplicate
     /// makes resolution ambiguous.  Warning.
     DuplicateSystemBook,
+    /// 3.22 — a snapshot whose paragraph no longer exists.
+    /// `inkhaven delete` keeps snapshots on purpose (the
+    /// Ctrl+F6 browser can still read the text back), so
+    /// this only names them; `inkhaven snapshots prune`
+    /// is the exit once they are no longer wanted.  Info.
+    OrphanSnapshot,
 }
 
 impl ScanClass {
@@ -201,6 +213,7 @@ impl ScanClass {
             ScanClass::ZeroByteFile => "zero-byte-file",
             ScanClass::OrphanParagraphRow => "orphan-paragraph-row",
             ScanClass::MissingReferencedFile => "missing-referenced-file",
+            ScanClass::UnreadableReferencedFile => "unreadable-referenced-file",
             ScanClass::CorruptCommentsSidecar => "corrupt-comments-sidecar",
             ScanClass::BdslibOnly => "bdslib-only",
             ScanClass::DroppedCharacter => "dropped-character",
@@ -218,6 +231,7 @@ impl ScanClass {
             ScanClass::DanglingEventRef => "dangling-event-ref",
             ScanClass::SiblingSlugCollision => "sibling-slug-collision",
             ScanClass::DuplicateSystemBook => "duplicate-system-book",
+            ScanClass::OrphanSnapshot => "orphan-snapshot",
         }
     }
 
@@ -227,6 +241,7 @@ impl ScanClass {
             "zero-byte-file" => ScanClass::ZeroByteFile,
             "orphan-paragraph-row" => ScanClass::OrphanParagraphRow,
             "missing-referenced-file" => ScanClass::MissingReferencedFile,
+            "unreadable-referenced-file" => ScanClass::UnreadableReferencedFile,
             "corrupt-comments-sidecar" => ScanClass::CorruptCommentsSidecar,
             "bdslib-only" => ScanClass::BdslibOnly,
             "dropped-character" => ScanClass::DroppedCharacter,
@@ -244,14 +259,16 @@ impl ScanClass {
             "dangling-event-ref" => ScanClass::DanglingEventRef,
             "sibling-slug-collision" => ScanClass::SiblingSlugCollision,
             "duplicate-system-book" => ScanClass::DuplicateSystemBook,
+            "orphan-snapshot" => ScanClass::OrphanSnapshot,
             _ => return None,
         })
     }
 
-    pub const ALL: [ScanClass; 20] = [
+    pub const ALL: [ScanClass; 22] = [
         ScanClass::ZeroByteFile,
         ScanClass::OrphanParagraphRow,
         ScanClass::MissingReferencedFile,
+        ScanClass::UnreadableReferencedFile,
         ScanClass::CorruptCommentsSidecar,
         ScanClass::BdslibOnly,
         ScanClass::DroppedCharacter,
@@ -269,6 +286,7 @@ impl ScanClass {
         ScanClass::DanglingEventRef,
         ScanClass::SiblingSlugCollision,
         ScanClass::DuplicateSystemBook,
+        ScanClass::OrphanSnapshot,
     ];
 
     /// 1.2.19+ C.4 — classes excluded from the default
@@ -497,6 +515,10 @@ pub fn scan_with_store(
     if run(ScanClass::DuplicateSystemBook) {
         report.findings.extend(scan_duplicate_system_books(hierarchy));
     }
+    // 3.22 — snapshots that outlived their paragraph.
+    if run(ScanClass::OrphanSnapshot) {
+        report.findings.extend(scan_orphan_snapshots(store, hierarchy));
+    }
 
     report
 }
@@ -635,6 +657,26 @@ fn scan_sibling_slug_collisions(h: &Hierarchy) -> Vec<ScanFinding> {
         });
     }
     out
+}
+
+/// 3.22 — snapshots whose parent paragraph is gone (a deleted subtree, a
+/// failed import). They stay readable in the Ctrl+F6 browser, so this is
+/// informational; `inkhaven snapshots prune --yes` removes them.
+fn scan_orphan_snapshots(store: &Store, h: &Hierarchy) -> Vec<ScanFinding> {
+    let Ok(all) = store.list_all_snapshots() else { return Vec::new() };
+    all.into_iter()
+        .filter(|(_, s)| h.get(s.parent_id).is_none())
+        .map(|(title, s)| ScanFinding {
+            class: ScanClass::OrphanSnapshot,
+            severity: ScanSeverity::Info,
+            path: None,
+            detail: format!(
+                "snapshot of `{title}` ({} words, {}) has no paragraph — `inkhaven snapshots prune --yes` removes it",
+                s.word_count,
+                s.created_at.format("%Y-%m-%d")
+            ),
+        })
+        .collect()
 }
 
 /// More than one Book carrying the same `system_tag` — ambiguous system-book
@@ -1100,11 +1142,11 @@ fn scan_orphans_and_missing(
             }
             Err(e) => {
                 out.push(ScanFinding {
-                    class: ScanClass::MissingReferencedFile,
+                    class: ScanClass::UnreadableReferencedFile,
                     severity: ScanSeverity::Warning,
                     path: Some(abs.display().to_string()),
                     detail: format!(
-                        "paragraph row `{}` -> {}: {e}",
+                        "paragraph row `{}` -> {} exists but can't be read ({e}) — fix permissions; not deleted by autofix",
                         node.slug,
                         abs.display(),
                     ),
@@ -1335,6 +1377,14 @@ pub fn apply_fix_with(
             "no autofix yet for class `{}` — referential-integrity repair is detection-only in this release",
             finding.class.slug(),
         ))),
+        ScanClass::UnreadableReferencedFile => Err(Error::Store(format!(
+            "no autofix for `{}` — the file is there but unreadable; fix its permissions and re-scan",
+            finding.class.slug(),
+        ))),
+        // 3.22 — kept on purpose for the snapshot browser; pruning is explicit.
+        ScanClass::OrphanSnapshot => Err(Error::Store(
+            "orphan snapshots are kept for the Ctrl+F6 browser — `inkhaven snapshots prune --yes` removes them".into(),
+        )),
     }
 }
 

@@ -117,7 +117,8 @@ window.
 
 ## CLI — `inkhaven event …`
 
-Three subcommands on the CLI:
+Four subcommands cover the lifecycle (plus `critique`,
+`link-character` and `link-place`, described below):
 
 ```bash
 # Create an event.
@@ -136,7 +137,19 @@ inkhaven event list --book-name "Aerin Saga" --track main
 
 # Print one event by slug-path.
 inkhaven event show aerin-saga/timeline/storm
+
+# 3.22 — change timing or track in place. Pass any subset; the
+# rest is kept. A new --start without --precision re-infers the
+# precision from its shape, exactly as `add` does.
+inkhaven event set aerin-saga/timeline/storm --end "1A.2.6"
+inkhaven event set aerin-saga/timeline/storm --start "1A.3" --track side
+inkhaven event set aerin-saga/timeline/storm --clear-end --clear-track
 ```
+
+`event set` refuses an end before the start, an unknown
+precision, a path that is not an event, and a call with nothing
+to change. The paragraph body, links and tags are untouched,
+and the orphan tag is reconciled afterwards.
 
 Sample output:
 

@@ -100,16 +100,22 @@ pub fn fire(name: &str, args: Vec<Value>) {
         return;
     }
 
+    // No-op when the user hasn't installed this hook — decided under the
+    // read lock (3.22). Taking the write lock first deadlocked the TUI when
+    // a store mutation inside a key-bound lambda fired `hook.on_create`.
+    if !super::hook_defined(name) {
+        return;
+    }
+
     DEPTH.with(|c| c.set(depth + 1));
     // 1.2.6+ — drain anything in the print buffer BEFORE
     // the hook eval so we can attribute output that arrived
     // afterwards to this specific fire.
     let _ = super::stdlib::io::drain_print_buffer();
     let outcome = super::with_adam(|bund| {
-        if !bund.vm.lambdas.contains_key(name) {
-            // No-op when the user hasn't installed this hook.
-            return Ok(());
-        }
+        // 3.22 — a store mutation inside the lambda must not re-enter the
+        // write lock we hold: nested hooks are skipped, like from a script.
+        let _in_hook = super::EvalGuard::enter();
         for arg in args {
             let _ = bund.vm.stack.push(arg);
         }
@@ -124,8 +130,13 @@ pub fn fire(name: &str, args: Vec<Value>) {
         let bund_ref = &mut *bund;
         let hook_name = name.to_string();
         let evaluated = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-            crate::crash::suppress_panic_report(move || bund_ref.eval(hook_name))
+            crate::crash::suppress_panic_report(move || {
+                bund_ref.eval(hook_name).map(|_| ()).map_err(|e| e.to_string())
+            })
         }));
+        // 3.22 — arguments the lambda did not consume (and anything it left
+        // behind) must not leak into the next eval or hook.
+        super::drain_current_stack(&mut bund.vm);
         match evaluated {
             Ok(Ok(_)) => Ok(()),
             Ok(Err(e)) => Err(anyhow::anyhow!("eval: {e}")),

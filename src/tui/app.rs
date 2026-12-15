@@ -481,6 +481,13 @@ pub fn run(project: &Path) -> Result<()> {
         app.status = notice;
     }
 
+    // 3.22 — the default AI provider's key state, before the first request
+    // fails silently. Nothing is said when the provider is ready.
+    if let Some(notice) = crate::ai::AiClient::startup_key_notice(&app.cfg.llm) {
+        tracing::warn!(target: "inkhaven::tui::run", "{notice}");
+        app.status = notice;
+    }
+
     // 1.2.20+ Phase G — low-disk pre-flight.  Best-effort,
     // one-time: warn in the status line if the project's
     // volume is critically low on free space before a
@@ -1274,7 +1281,7 @@ mod book_info_tests {
     fn filter_functions_substring_match() {
         let m: Vec<&'static str> = filter_functions("image").iter().map(|f| f.name).collect();
         assert!(m.contains(&"image"), "got: {m:?}");
-        assert!(m.contains(&"figure") == false || true);
+        assert!(!m.contains(&"heading"), "a substring filter must not match unrelated names: {m:?}");
     }
 
     #[test]
@@ -2268,6 +2275,14 @@ pub(crate) struct App {
     /// per-frame redraws don't trigger a hierarchy walk. `None`
     /// means "progress disabled / not yet computed".
     progress_cache: Option<crate::progress::ProgressSnapshot>,
+    /// 3.22 — the day (`dayclock::today_days`) the last progress refresh ran
+    /// on, and the live totals it saw. When a refresh lands on a later day the
+    /// editor has stayed open across the boundary: the new day's baselines
+    /// are captured from those totals (so the first save after midnight
+    /// counts for the new day, not for neither) and the goal hook treats the
+    /// new day as starting from zero.
+    progress_day: Option<i64>,
+    progress_last_totals: Option<(Vec<(Uuid, i64)>, i64)>,
     /// "Select paragraph to link" mode (1.2.4+). When Some, the
     /// tree pane shows a custom title and `Enter` on a paragraph
     /// links it to the owning UUID stashed here. Esc / tree-focus
@@ -2723,6 +2738,12 @@ mod chord_probe;
 mod search_probe;
 #[cfg(test)]
 mod chat_probe;
+#[cfg(test)]
+mod flows_probe;
+#[cfg(test)]
+mod tui_hooks_probe;
+#[cfg(test)]
+mod progress_probe;
 
 /// The next rung in the leaf-type morph cycle (`t`/`T` in the Tree pane, and
 /// `Ctrl+B M`). Single source of truth for both the single-node and bulk paths
@@ -3938,6 +3959,8 @@ impl App {
             similar_mode: false,
             picker_target: PaneTarget::Primary,
             progress_cache: None,
+            progress_day: None,
+            progress_last_totals: None,
             link_pick_for: None,
             tree_marked: std::collections::HashSet::new(),
             tree_filter: TextInput::new(),
@@ -4079,7 +4102,7 @@ impl App {
             std::collections::HashMap::new();
         let mut book_slugs: std::collections::HashMap<Uuid, String> =
             std::collections::HashMap::new();
-        for (id, total) in per_book_vec {
+        for &(id, total) in &per_book_vec {
             per_book.insert(id, total);
             if let Some(node) = self.hierarchy.get(id) {
                 book_titles.insert(id, node.title.clone());
@@ -4092,9 +4115,39 @@ impl App {
             book_titles,
             book_slugs,
         };
+        // Day rollover while the editor is open (3.22). Baselines used to be
+        // captured only at startup, so after midnight `today_words` read 0
+        // all day and yesterday's words vanished from the heatmap (no
+        // next-day baseline to diff against). The totals the previous
+        // refresh saw are exactly where the new day starts.
+        let today = crate::dayclock::today_days();
+        let rolled_over = match self.progress_day {
+            Some(d) if d != today => {
+                if let Some((per_book_prev, project_prev)) = self.progress_last_totals.as_ref() {
+                    crate::progress::capture_today_baselines(per_book_prev, *project_prev);
+                }
+                true
+            }
+            _ => false,
+        };
+        // A book created this session has no baseline for today, so its
+        // per-book "today" read 0 until tomorrow (3.22). It started today at
+        // 0; `ON CONFLICT DO NOTHING` keeps the project row untouched.
+        if let Some((known, _)) = self.progress_last_totals.as_ref() {
+            let fresh: Vec<(Uuid, i64)> = per_book_vec
+                .iter()
+                .filter(|(id, _)| !known.iter().any(|(k, _)| k == id))
+                .map(|(id, _)| (*id, 0))
+                .collect();
+            if !fresh.is_empty() {
+                crate::progress::capture_today_baselines(&fresh, project_total);
+            }
+        }
+        self.progress_day = Some(today);
+        self.progress_last_totals = Some((per_book_vec.clone(), project_total));
         let prev = self.progress_cache.clone();
         let snap = crate::progress::snapshot(&self.cfg.goals, &live);
-        self.fire_progress_hooks(prev.as_ref(), &snap);
+        self.fire_progress_hooks(prev.as_ref(), &snap, rolled_over);
         self.progress_cache = Some(snap);
     }
 
@@ -4111,18 +4164,22 @@ impl App {
     ///   break so a hook can log/notify "you just broke a 12-day
     ///   streak".
     fn fire_progress_hooks(
-        &self,
+        &mut self,
         prev: Option<&crate::progress::ProgressSnapshot>,
         new: &crate::progress::ProgressSnapshot,
+        rolled_over: bool,
     ) {
-        // on_goal_hit
+        // on_goal_hit — on a new day yesterday's count is not "already over
+        // the line": the first crossing today must fire again.
         if let Some(goal) = new.project.daily_goal.filter(|n| *n > 0) {
-            let prev_today = prev
-                .map(|p| p.project.today_words)
-                .unwrap_or(0);
+            let prev_today = if rolled_over {
+                0
+            } else {
+                prev.map(|p| p.project.today_words).unwrap_or(0)
+            };
             let new_today = new.project.today_words;
             if prev_today < goal && new_today >= goal {
-                crate::scripting::hooks::fire(
+                self.fire_hook(
                     "hook.on_goal_hit",
                     vec![
                         rust_dynamic::value::Value::from_int(new_today),
@@ -4136,7 +4193,7 @@ impl App {
         // (prev is None) doesn't count as a break.
         let prev_streak = prev.map(|p| p.streak.days).unwrap_or(0);
         if prev_streak > 0 && new.streak.days == 0 {
-            crate::scripting::hooks::fire(
+            self.fire_hook(
                 "hook.on_streak_break",
                 vec![rust_dynamic::value::Value::from_int(prev_streak)],
             );
@@ -4152,7 +4209,7 @@ impl App {
                 prev_streak,
                 new.streak.days,
             ) {
-                crate::scripting::hooks::fire(
+                self.fire_hook(
                     "hook.on_streak_milestone",
                     vec![rust_dynamic::value::Value::from_int(m)],
                 );
@@ -4165,7 +4222,7 @@ impl App {
             let prev_active = prev.map(|p| p.active_seconds_today).unwrap_or(0);
             let new_active = new.active_seconds_today;
             if prev_active < active_goal_secs && new_active >= active_goal_secs {
-                crate::scripting::hooks::fire(
+                self.fire_hook(
                     "hook.on_active_goal_hit",
                     vec![
                         rust_dynamic::value::Value::from_int(new_active),
@@ -4230,6 +4287,17 @@ impl App {
         crate::scripting::eval(code)
     }
 
+    /// Fire a Bund hook with the editor in scope. 3.22 — the TUI used to call
+    /// `hooks::fire` directly, so a lambda reached from a key binding, an
+    /// `ink.input` prompt, a progress hook or an assemble/take hook saw "no
+    /// active App" from every `ink.editor.*`, `ink.ai.*`, `ink.pane.*` and
+    /// `ink.typst.*` word, although the `ink.input` docs promise exactly
+    /// that. Every TUI fire site goes through here.
+    pub(crate) fn fire_hook(&mut self, name: &str, args: Vec<rust_dynamic::value::Value>) {
+        let _guard = crate::scripting::AppGuard::enter(self);
+        crate::scripting::hooks::fire(name, args);
+    }
+
     fn shutdown_flush(&self) {
         if let Err(e) = self.store.sync() {
             tracing::warn!("shutdown sync failed: {e}");
@@ -4252,6 +4320,7 @@ impl App {
             self.pump_help_search();
             self.pump_bg_job();
             self.tick_autosave();
+            self.tick_progress_rollover();
             self.tick_crash_mirror();
             self.tick_health_pump();
             self.tick_fact_check();
@@ -4383,6 +4452,22 @@ impl App {
             Focus::Ai | Focus::AiPrompt => self.ai_input.insert_str(&text),
             Focus::SearchBar => self.search_input.insert_str(&text),
             Focus::Tree => {}
+        }
+    }
+
+    /// 3.22 — notice midnight without waiting for a save. The rollover
+    /// capture in `refresh_progress_cache` only ran from the save paths, so
+    /// an editor left open overnight showed yesterday's "today" in the
+    /// status bar all morning and, across two idle midnights, never captured
+    /// the skipped day's baseline. One cheap comparison per tick; the
+    /// refresh itself runs once per day boundary.
+    fn tick_progress_rollover(&mut self) {
+        if self
+            .progress_day
+            .is_some_and(|d| d != crate::dayclock::today_days())
+        {
+            self.refresh_progress_cache();
+            self.needs_redraw = true;
         }
     }
 
@@ -5020,7 +5105,20 @@ impl App {
                 match (result, pending) {
                     (Ok(raw), Some((word, lang, row, start_col, end_col))) => {
                         let suggestions = parse_ai_thesaurus(&raw, &word);
-                        if suggestions.is_empty() {
+                        // 3.22 — the span was captured before the round trip;
+                        // if the text there changed (typing, another paragraph
+                        // opened) a replacement would cut the wrong characters.
+                        let still_there = self.opened.as_ref().is_some_and(|d| {
+                            d.textarea.lines().get(row).is_some_and(|line| {
+                                line.chars().skip(start_col).take(end_col.saturating_sub(start_col)).collect::<String>()
+                                    == word
+                            })
+                        });
+                        if !still_there {
+                            self.status = format!(
+                                "thesaurus: `{word}` moved while the AI call ran — place the cursor on it and ask again"
+                            );
+                        } else if suggestions.is_empty() {
                             self.status = format!("`{word}` — no thesaurus suggestions ({lang} · AI)");
                         } else if !matches!(self.modal, Modal::None) {
                             // The user moved on to another panel while the
@@ -5773,6 +5871,15 @@ impl App {
 
         // Modal eats every other key.
         if !matches!(self.modal, Modal::None) {
+            // 3.22 — modal completions (find/replace, goto, thesaurus, snippet
+            // picker) edit `self.opened`; with the split's right pane focused
+            // that was the wrong buffer. Same swap as `handle_editor_key`.
+            if self.secondary_focused && self.secondary.is_some() {
+                std::mem::swap(&mut self.opened, &mut self.secondary);
+                let r = self.handle_modal_key(key);
+                std::mem::swap(&mut self.opened, &mut self.secondary);
+                return r;
+            }
             return self.handle_modal_key(key);
         }
 
@@ -9646,8 +9753,13 @@ impl App {
         };
         self.modal = Modal::None;
         // Reload the open paragraph if it was among the rewritten ones.
+        // 3.22 — `load_paragraph` is a no-op for the already-open id, so the
+        // stale buffer stayed and the next save wrote the old text back over
+        // the replacement. Close it first so the file is really re-read.
         if let Some(open_id) = self.opened.as_ref().map(|d| d.id) {
             if selected.iter().any(|pm| pm.para_id == open_id) {
+                self.snapshot_open_paragraph_cursor();
+                self.opened = None;
                 let _ = self.open_paragraph_by_uuid(open_id);
             }
         }
@@ -9678,6 +9790,14 @@ impl App {
         // 1.2.22 R.3 — project (book) scope: scan the whole manuscript
         // and open the per-match review instead of the in-buffer search.
         if scope_book {
+            // 3.22 — the scan reads store bodies; unsaved edits in the open
+            // buffer would be missed and then overwrite the result.
+            if self.opened.as_ref().is_some_and(|d| d.dirty) {
+                if let Err(e) = self.save_current() {
+                    self.status = format!("book replace: save first failed: {e}");
+                    return;
+                }
+            }
             match replace_with {
                 Some(repl) => self.open_replace_review(
                     pattern,
@@ -9839,6 +9959,11 @@ impl App {
     }
 
     fn do_replace_current(&mut self) {
+        // 3.22 — the match list goes stale as soon as the buffer changes
+        // (typing between Ctrl+R and Ctrl+X, the automatic first replacement
+        // in `commit_find`): re-scan before cutting so the span is the text
+        // the pattern actually matches, not whatever now sits at those columns.
+        self.refresh_search_after_edit();
         let (row, col_start, col_end, replacement) = {
             let Some(doc) = self.opened.as_ref() else {
                 return;
@@ -9866,6 +9991,14 @@ impl App {
         doc.textarea.cut();
         doc.textarea.insert_str(&replacement);
         doc.dirty = true;
+        // Continue from the cursor (just past the inserted text) so a
+        // replacement that itself contains the pattern (`Ann` → `Anna`) is
+        // not the next match.
+        let cursor = doc.textarea.cursor();
+        self.refresh_search_after_edit();
+        if let Some(state) = self.opened.as_mut().and_then(|d| d.search.as_mut()) {
+            state.seed_from_cursor(cursor);
+        }
     }
 
     fn refresh_search_after_edit(&mut self) {
@@ -9882,21 +10015,35 @@ impl App {
     }
 
     fn replace_all_remaining(&mut self) {
+        // 3.22 — one scan of the current buffer, applied from the last match
+        // to the first so earlier spans stay valid. The old loop re-scanned
+        // after every replacement and matched inside its own output when the
+        // replacement contained the pattern (`Ann` → `Anna`): 100 000
+        // iterations, a multi-second freeze and a paragraph full of `a`s.
+        self.refresh_search_after_edit();
+        let plan: Option<(Vec<(usize, usize, usize)>, String)> = self
+            .opened
+            .as_ref()
+            .and_then(|d| d.search.as_ref())
+            .and_then(|s| {
+                let replacement = s.replace_with.clone()?;
+                let spans = s.matches.iter().map(|m| (m.row, m.col_start, m.col_end)).collect();
+                Some((spans, replacement))
+            });
         let mut count = 0;
-        loop {
-            let has_any = self
-                .opened
-                .as_ref()
-                .and_then(|d| d.search.as_ref())
-                .map_or(false, |s| !s.matches.is_empty());
-            if !has_any {
-                break;
+        if let (Some((spans, replacement)), Some(doc)) = (plan, self.opened.as_mut()) {
+            for (row, col_start, col_end) in spans.into_iter().rev() {
+                doc.textarea
+                    .move_cursor(CursorMove::Jump(row as u16, col_start as u16));
+                doc.textarea.start_selection();
+                doc.textarea
+                    .move_cursor(CursorMove::Jump(row as u16, col_end as u16));
+                doc.textarea.cut();
+                doc.textarea.insert_str(&replacement);
+                count += 1;
             }
-            self.do_replace_current();
-            self.refresh_search_after_edit();
-            count += 1;
-            if count > 100_000 {
-                break;
+            if count > 0 {
+                doc.dirty = true;
             }
         }
         if let Some(doc) = self.opened.as_mut() {
@@ -13977,7 +14124,7 @@ impl App {
             // semantics already in place apply uniformly. No args
             // pushed; the lambda body sees an empty workbench.
             A::BundLambda(name) => {
-                crate::scripting::hooks::fire(name.as_ref(), Vec::new());
+                self.fire_hook(name.as_ref(), Vec::new());
             }
 
             // Explicit "do nothing" — should never reach here
@@ -22538,8 +22685,24 @@ impl App {
         }
 
         self.modal = Modal::None;
+        // 3.22 — say what was switched to: the model, where it goes and the
+        // key state, so a `base_url` provider or an unset key shows at once.
+        let detail = self
+            .cfg
+            .llm
+            .providers
+            .get(&chosen)
+            .map(|p| {
+                format!(
+                    " · {} → {} · {}",
+                    p.model,
+                    AiClient::describe_target(p),
+                    AiClient::describe_key(p)
+                )
+            })
+            .unwrap_or_default();
         self.status = format!(
-            "LLM provider switched to `{chosen}` · saved to {}",
+            "LLM provider switched to `{chosen}`{detail} · saved to {}",
             config_path.display()
         );
     }
@@ -24145,6 +24308,9 @@ impl App {
     }
 
     fn open_writing_streak_heatmap(&mut self) {
+        // The heatmap reads baselines live; make sure today's exists and the
+        // cached total is current before diffing against it.
+        self.refresh_progress_cache();
         let project_total = self
             .progress_cache
             .as_ref()
@@ -24190,8 +24356,15 @@ impl App {
                 current = 0;
             }
         }
-        // Today's date in (y, m, d) — chrono's UTC date.
-        let today = chrono::Utc::now().date_naive();
+        // Today's date in (y, m, d) under the configured day boundary —
+        // the same clock the cells were binned with (3.22; it used to be
+        // the UTC date, one column off for a `local` boundary near midnight).
+        let today = chrono::DateTime::from_timestamp(
+            crate::dayclock::now_secs() + crate::dayclock::offset_secs(),
+            0,
+        )
+        .map(|dt| dt.date_naive())
+        .unwrap_or_else(|| chrono::Utc::now().date_naive());
         use chrono::Datelike;
         let today_ymd = (today.year(), today.month(), today.day());
         self.modal = Modal::WritingStreakHeatmap {
@@ -27133,6 +27306,30 @@ impl App {
             .raw()
             .update_metadata(id, updated.to_json())
             .map_err(|e| format!("store update: {e}"))?;
+        // 3.22 — the multi-select cycle used to stop here, so marked
+        // paragraphs never reached the progress ledger (status ladder,
+        // "promoted this week") and `hook.on_status_promoted` stayed silent
+        // for them. Every status transition now records and fires here.
+        let from_label = display_status(node.status.as_deref()).to_ascii_lowercase();
+        let to_label = next.to_ascii_lowercase();
+        let total_words = node.word_count.max(0) as i64;
+        let book_id = self.book_of_node(id);
+        crate::progress::record_status_change(
+            id, book_id, &from_label, &to_label, total_words,
+        );
+        // hook.on_status_promoted ( uuid from_status to_status -- )
+        // Fires on every transition — manual cycles AND the
+        // auto-promote path. Scripts that want to act only on
+        // promotions (not demotions / wraps to "none") can
+        // inspect the labels.
+        self.fire_hook(
+            "hook.on_status_promoted",
+            vec![
+                rust_dynamic::value::Value::from_string(id.to_string()),
+                rust_dynamic::value::Value::from_string(from_label),
+                rust_dynamic::value::Value::from_string(to_label),
+            ],
+        );
         Ok(())
     }
 
@@ -27188,48 +27385,17 @@ impl App {
             return;
         }
         let next = next_status(node.status.as_deref());
-        let mut updated = node.clone();
-        updated.status = if next == "None" {
-            None
-        } else {
-            Some(next.to_string())
-        };
-        // Manual cycle clears the auto-promote bookkeeping so a
-        // future save that's still above target will re-promote
-        // from whichever status the user just rolled into.
-        updated.target_hit_at_status = None;
-        if let Err(e) = self
-            .store
-            .raw()
-            .update_metadata(id, updated.to_json())
-        {
+        // The single-paragraph cycle is the multi-select cycle applied to one
+        // id: store update (which also clears the auto-promote bookkeeping so
+        // a future save still above target re-promotes from whichever status
+        // the user just rolled into), progress ledger row, and the
+        // `hook.on_status_promoted` fire all live in `cycle_status_single`.
+        if let Err(e) = self.cycle_status_single(id) {
             self.status = format!("status update failed: {e}");
             return;
         }
         // Refresh hierarchy so the status reads back next frame.
         self.reload_hierarchy();
-        // Progress event log — feeds the status-ladder bar in
-        // Ctrl+V G and the "promoted-to-Final this week" counts.
-        let from_label = display_status(node.status.as_deref()).to_ascii_lowercase();
-        let to_label = next.to_ascii_lowercase();
-        let total_words = node.word_count.max(0) as i64;
-        let book_id = self.book_of_node(id);
-        crate::progress::record_status_change(
-            id, book_id, &from_label, &to_label, total_words,
-        );
-        // hook.on_status_promoted ( uuid from_status to_status -- )
-        // Fires on every transition — manual cycles AND the
-        // auto-promote path. Scripts that want to act only on
-        // promotions (not demotions / wraps to "none") can
-        // inspect the labels.
-        crate::scripting::hooks::fire(
-            "hook.on_status_promoted",
-            vec![
-                rust_dynamic::value::Value::from_string(id.to_string()),
-                rust_dynamic::value::Value::from_string(from_label.clone()),
-                rust_dynamic::value::Value::from_string(to_label.clone()),
-            ],
-        );
         self.status = format!("status: `{}` → `{}`", display_status(node.status.as_deref()), next);
     }
 
@@ -27947,7 +28113,7 @@ impl App {
                 // post-process the assembled tree (e.g. patch the
                 // root .typ, copy artefacts, kick off a custom
                 // build pipeline).
-                crate::scripting::hooks::fire(
+                self.fire_hook(
                     "hook.on_assemble",
                     vec![
                         rust_dynamic::value::Value::from_string(book.id.to_string()),
@@ -28124,7 +28290,7 @@ impl App {
                         // formats are written alongside). Lets
                         // scripts upload the artefact, post a
                         // chat notification, etc.
-                        crate::scripting::hooks::fire(
+                        self.fire_hook(
                             "hook.on_take",
                             vec![
                                 rust_dynamic::value::Value::from_string(
@@ -28603,7 +28769,7 @@ impl App {
             // nav, images, footnote popups, cover), replacing the single-chapter
             // markdown→epub toy.
             "epub" => Some(
-                crate::cli::epub::build_bytes(&self.store, &self.hierarchy, &self.cfg, book, None, None)
+                crate::cli::epub::build_bytes(&self.store, &self.hierarchy, &self.cfg, book, None, None, false)
                     .map(crate::export::Artefact::Epub)
                     .map_err(|e| anyhow::anyhow!("{e:#}")),
             ),
@@ -30170,7 +30336,7 @@ impl App {
                 };
                 self.modal = Modal::None;
                 if !hook.is_empty() {
-                    crate::scripting::hooks::fire(
+                    self.fire_hook(
                         &hook,
                         vec![rust_dynamic::value::Value::from_string(typed)],
                     );
@@ -31147,7 +31313,7 @@ impl App {
             doc.typst_diag_last_fired = Some(snapshot.clone());
             let paragraph_id = doc.id;
             // hook.on_diagnostic ( uuid count first-message -- )
-            crate::scripting::hooks::fire(
+            self.fire_hook(
                 "hook.on_diagnostic",
                 vec![
                     rust_dynamic::value::Value::from_string(
@@ -31208,7 +31374,7 @@ impl App {
             .map_err(|e| format!("update_metadata: {e}"))?;
         self.store.sync().map_err(|e| format!("sync: {e}"))?;
         // 1.2.6+ — same hook the CLI / Bund paths fire.
-        crate::scripting::hooks::fire(
+        self.fire_hook(
             "hook.on_event_added",
             vec![rust_dynamic::value::Value::from_string(
                 node.id.to_string(),
@@ -31275,14 +31441,18 @@ impl App {
         for c in prefill.chars() {
             input.insert_char(c);
         }
-        self.modal = Modal::TimelineEditEventPrompt { input, event_id };
+        self.modal = Modal::TimelineEditEventPrompt {
+            input,
+            event_id,
+            prefill: (start_str, end_str),
+        };
         self.status =
             "edit event: <start> | <end> | <track> · empty middle = no end · Enter commits · Esc cancels".into();
     }
 
     fn commit_edit_event_metadata(&mut self) {
         let taken = std::mem::replace(&mut self.modal, Modal::None);
-        let Modal::TimelineEditEventPrompt { input, event_id } = taken else {
+        let Modal::TimelineEditEventPrompt { input, event_id, prefill } = taken else {
             return;
         };
         let raw = input.as_str().to_owned();
@@ -31299,15 +31469,30 @@ impl App {
         let cal = crate::timeline::Calendar::from_config(
             self.cfg.timeline.calendar.clone(),
         );
-        let (start_point, precision) = match cal.parse(&start_str) {
-            Ok(pp) => pp,
-            Err(e) => {
-                self.status = format!("edit event: bad start `{start_str}`: {e}");
-                return;
+        let stored = self
+            .hierarchy
+            .get(event_id)
+            .and_then(|n| n.event.as_ref())
+            .map(|ev| (ev.start_ticks, ev.end_ticks, ev.precision));
+        // 3.22 — an untouched start keeps its ticks and precision: the
+        // display form is lossy (Season/Week/Hour show as a month or day),
+        // so re-parsing it on a plain Enter moved the event.
+        let (start_point, precision) = match stored {
+            Some((ticks, _, prec)) if start_str == prefill.0 => {
+                (crate::timeline::TimelinePoint::from_ticks(ticks), prec)
             }
+            _ => match cal.parse(&start_str) {
+                Ok(pp) => pp,
+                Err(e) => {
+                    self.status = format!("edit event: bad start `{start_str}`: {e}");
+                    return;
+                }
+            },
         };
         let end_ticks: Option<i64> = if end_str.is_empty() {
             None
+        } else if let Some((_, end, _)) = stored.filter(|_| end_str == prefill.1) {
+            end
         } else {
             match cal.parse(&end_str) {
                 Ok((p, _)) => Some(p.ticks()),
@@ -32171,7 +32356,7 @@ impl App {
         // hook.on_status_promoted fires from both auto-promote
         // and manual-cycle paths; see `cycle_paragraph_status`
         // for the signature and rationale.
-        crate::scripting::hooks::fire(
+        self.fire_hook(
             "hook.on_status_promoted",
             vec![
                 rust_dynamic::value::Value::from_string(id.to_string()),

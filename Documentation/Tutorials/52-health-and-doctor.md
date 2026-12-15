@@ -101,6 +101,34 @@ Every auto-repair is logged to `<project>/.inkhaven/health.log`
 with a `Repaired|<class>|<note>` line so you have an audit
 trail even when the TUI is closed.
 
+## Plain `inkhaven doctor` (3.22)
+
+Without flags the doctor prints the health report: binary, Typst
+engine, package cache, project counts, and since 3.22 three more
+sections:
+
+* **Project scan** — the `--scan` findings summarised (counts per
+  severity and per class) so a missing file or a broken parent
+  reference shows up without a second command.
+* **Scripting** — the trust outcome, the bootstrap's hook
+  registrations and the Script-node count. When hooks exist but the
+  project is not trusted, the Notes carry a warning: nothing runs,
+  so every hook silently does nothing.
+* **AI providers** — the same table as `inkhaven ai --resolve`:
+  provider, model, target, key state, and which one a request would
+  use.
+* **Progress** — today's words against the daily goal, whether
+  today's baseline was captured, the streak with its best and grace,
+  writing days in the last 30, and the ledger's event count and age.
+  When saves were recorded today but no baseline exists, the Notes
+  say so: today's words would read 0 until the editor reopens.
+
+The scan also names **orphan snapshots** (`orphan-snapshot`, info):
+snapshots whose paragraph was deleted. `inkhaven delete` keeps them
+on purpose for the snapshot browser; `inkhaven snapshots prune --yes`
+removes them, and `inkhaven snapshots list --orphans` shows them
+first.
+
 ## `inkhaven doctor --scan`
 
 The doctor is the synchronous on-demand counterpart.  Run
@@ -129,6 +157,10 @@ The scan distinguishes:
   no bdslib content.  Warning: real data inconsistency.
 * **`missing-referenced-file`** — same shape, tagged when
   the rel-path looks malformed.
+* **`unreadable-referenced-file`** (3.22) — the file is there
+  but can't be read (permissions, a directory in its place, a
+  dangling symlink).  Warning, nothing lost, no autofix: fix
+  the permissions and re-scan.
 * **`corrupt-comments-sidecar`** — `.comments.json` that
   doesn't parse as JSON.  Warning.
 * **`bdslib-only`** — disk file missing but bdslib has

@@ -99,12 +99,31 @@ pub(crate) fn resolve_fs_path(tag: &str, raw: &str) -> Result<std::path::PathBuf
         )
     })?;
     let root = store.project_root();
-    crate::path_safety::resolve_within_str(root, raw).map_err(|e| {
+    let resolved = crate::path_safety::resolve_within_str(root, raw).map_err(|e| {
         anyhow!(
             "{tag} `{raw}`: rejected by sandbox: {e}.  \
              Enable `scripting.fs_unsandboxed: true` to opt out (trusted projects only)."
         )
-    })
+    })?;
+    // 3.22 — `resolve_within` is lexical and does not follow links, so a
+    // symlinked directory inside the project (`assets -> ~/Documents`) let
+    // every fs *writer* land outside it; only `ink.fs.read` checked. Walk up
+    // to the deepest existing ancestor and compare real paths.
+    let mut probe = resolved.clone();
+    while !probe.exists() {
+        match probe.parent() {
+            Some(p) if p != probe => probe = p.to_path_buf(),
+            _ => break,
+        }
+    }
+    if let (Ok(real), Ok(real_root)) = (probe.canonicalize(), root.canonicalize()) {
+        if !real.starts_with(&real_root) {
+            return Err(anyhow!(
+                "{tag} `{raw}`: rejected — resolves outside the project via a symlink"
+            ));
+        }
+    }
+    Ok(resolved)
 }
 
 /// Resolve a slug-path (`"book/chapter/paragraph"`) to a node

@@ -141,6 +141,18 @@ fn collect_entries(store: &Store, h: &Hierarchy, sources: &Node) -> Vec<(String,
     out
 }
 
+/// Every parseable Sources entry, valid key or not — what `check` reports on.
+fn collect_every_entry(store: &Store, h: &Hierarchy, sources: &Node) -> Vec<BibEntry> {
+    h.collect_subtree(sources.id)
+        .into_iter()
+        .filter(|id| *id != sources.id)
+        .filter_map(|id| h.get(id))
+        .filter(|n| n.kind == NodeKind::Paragraph)
+        .filter_map(|n| read_body(store, n))
+        .filter_map(|b| BibEntry::from_hjson(&b))
+        .collect()
+}
+
 fn strip_heading(body: &str) -> String {
     let mut lines = body.lines().peekable();
     if lines.peek().is_some_and(|l| l.trim_start().starts_with("= ")) {
@@ -160,6 +172,8 @@ fn check(project: &Path, book_name: Option<&str>, json: bool) -> Result<()> {
     let (cfg, store, h) = open(project)?;
     let sources = sources_book(&h)?;
     let all_entries = collect_entries(&store, &h, sources);
+    // 3.22 — entries the compile would leave out: bad or duplicate keys.
+    let problems = sources::bibtex_problems(&collect_every_entry(&store, &h, sources));
 
     // Which user books to check.
     let user_books: Vec<&Node> = match book_name {
@@ -204,12 +218,12 @@ fn check(project: &Path, book_name: Option<&str>, json: bool) -> Result<()> {
     }
 
     if json {
-        emit_check_json(total_cites, &missing);
+        emit_check_json(total_cites, &missing, &problems);
     } else {
-        emit_check_human(total_cites, &missing, cfg.sources.all);
+        emit_check_human(total_cites, &missing, &problems, cfg.sources.all);
     }
 
-    if missing.is_empty() {
+    if missing.is_empty() && problems.is_empty() {
         Ok(())
     } else {
         // Non-zero exit for CI; the report has already been printed.
@@ -474,28 +488,46 @@ fn coverage_ai(project: &Path, book_name: Option<&str>, provider: Option<&str>, 
     }
 }
 
-fn emit_check_human(total: usize, missing: &[MissingCite], all_scope: bool) {
+fn emit_check_human(total: usize, missing: &[MissingCite], problems: &[String], all_scope: bool) {
     let scope = if all_scope { "all entries" } else { "per-book chapters" };
-    if missing.is_empty() {
+    if missing.is_empty() && problems.is_empty() {
         println!("sources check: OK — {total} citation(s), all keys defined (scope: {scope}).");
         return;
     }
-    println!(
-        "sources check: {} undefined citation key(s) of {total} (scope: {scope}):",
-        missing.len()
-    );
-    for m in missing {
-        println!("  @{}  — {} › {}", m.key, m.book, m.paragraph);
+    if !missing.is_empty() {
+        println!(
+            "sources check: {} undefined citation key(s) of {total} (scope: {scope}):",
+            missing.len()
+        );
+        for m in missing {
+            println!("  @{}  — {} › {}", m.key, m.book, m.paragraph);
+        }
+        println!("\nDefine them in the Sources book (or fix the @key spelling).");
     }
-    println!("\nDefine them in the Sources book (or fix the @key spelling).");
+    if !problems.is_empty() {
+        println!("sources check: {} Sources entry(ies) the bibliography will skip:", problems.len());
+        for p in problems {
+            println!("  {p}");
+        }
+    }
 }
 
-fn emit_check_json(total: usize, missing: &[MissingCite]) {
+fn emit_check_json(total: usize, missing: &[MissingCite], problems: &[String]) {
     // Hand-rolled JSON — no serde_json dependency on this path.
     let mut s = String::from("{\n");
     s.push_str(&format!("  \"total_citations\": {total},\n"));
     s.push_str(&format!("  \"missing_count\": {},\n", missing.len()));
-    s.push_str("  \"missing\": [");
+    s.push_str("  \"entry_problems\": [");
+    for (i, p) in problems.iter().enumerate() {
+        if i > 0 {
+            s.push(',');
+        }
+        s.push_str(&format!("\n    {}", json_str(p)));
+    }
+    if !problems.is_empty() {
+        s.push_str("\n  ");
+    }
+    s.push_str("],\n  \"missing\": [");
     for (i, m) in missing.iter().enumerate() {
         if i > 0 {
             s.push(',');

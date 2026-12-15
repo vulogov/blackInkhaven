@@ -70,6 +70,10 @@ ways:
   **exits non-zero** when any points at an undefined snippet — perfect for a
   pre-build / CI step. It also reports **orphaned** snippets (defined but never
   referenced) as warnings.
+- **Duplicate slugs:** the sidecar is flat (`snippets/<slug>.typ`), so two
+  snippets with the same slug under different Snippets chapters cannot both be
+  included. The build refuses with both paths named, and `snippets check`
+  lists them (exit non-zero). Rename one.
 
 ```sh
 $ inkhaven snippets check

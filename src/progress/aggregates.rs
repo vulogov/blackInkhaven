@@ -294,13 +294,34 @@ fn streak_len_at(
     today: i64,
     grace_per_week: i64,
 ) -> (i64, i64) {
+    // 3.22 — the rolling window holds at most 7 skips, so a grace of 7 or
+    // more could never break the streak and every streak read 1001 days
+    // (the safety bound) and fired the 365-day milestone hook. Six is the
+    // most grace a 7-day window can mean; the config editor only clamps at 0.
+    let grace_per_week = grace_per_week.clamp(0, 6);
+    // A streak cannot start before the first day anything was written —
+    // without this floor the scan ran into the grace allowance past the
+    // oldest writing day and credited those skips as streak days.
+    let Some(first_day) = writing.iter().min().copied() else {
+        return (0, 0);
+    };
     let mut days: i64 = 0;
+    let mut wrote_any = false;
     let mut grace_used_window: i64 = 0;
     let mut window: std::collections::VecDeque<bool> =
         std::collections::VecDeque::with_capacity(7); // true = skipped
-    let mut d = today;
+    // 3.22 — a day is only "missed" once it is over. Until today's first
+    // save, today is pending: it adds nothing and spends no grace, so the
+    // streak the writer built stands all morning instead of reading 0 (and
+    // `hook.on_streak_break` firing) at midnight. The heatmap has always
+    // treated today's 0 this way; the streak now agrees with it.
+    let mut d = if writing.contains(&today) { today } else { today - 1 };
     loop {
+        if d < first_day {
+            break;
+        }
         let skipped = !writing.contains(&d);
+        wrote_any |= !skipped;
         // Slide the rolling 7-day window forward.
         if window.len() == 7 {
             if let Some(old) = window.pop_front() {
@@ -322,6 +343,12 @@ fn streak_len_at(
         if days > 1_000 {
             break;
         }
+    }
+    // Grace bridges gaps between writing days; a run made only of forgiven
+    // days is no streak (3.22 — with grace 2 and nothing written for two
+    // days the status bar said "streak 2d").
+    if !wrote_any {
+        return (0, 0);
     }
     (days, grace_used_window)
 }
@@ -380,6 +407,19 @@ mod tests {
     }
 
     #[test]
+    fn an_unwritten_today_is_pending_not_a_break() {
+        // Wrote the last three days, nothing yet today: the streak stands.
+        let s = compute_streak(&[99, 98, 97], 100, 0);
+        assert_eq!(s.days, 3);
+        // Yesterday missed too: that is the break (today is still pending).
+        assert_eq!(compute_streak(&[98, 97], 100, 0).days, 0);
+        // With one grace day the missed yesterday is forgiven.
+        assert_eq!(compute_streak(&[98, 97], 100, 1).days, 3);
+        // Writing today still counts today.
+        assert_eq!(compute_streak(&[100, 99, 98, 97], 100, 0).days, 4);
+    }
+
+    #[test]
     fn streak_breaks_no_grace() {
         let today = 100;
         // wrote 100, 99, then skipped 98, wrote 97
@@ -417,6 +457,39 @@ mod tests {
     #[test]
     fn longest_streak_empty_is_zero() {
         assert_eq!(longest_streak(&[], 0), 0);
+    }
+
+    #[test]
+    fn a_grace_of_seven_or_more_still_breaks_the_streak() {
+        // One save two years ago: with grace ≥ 7 the window could never
+        // overflow and the scan ran to the 1000-day safety bound.
+        let days = vec![100 - 730];
+        for grace in [7, 8, 30, i64::MAX] {
+            assert_eq!(compute_streak(&days, 100, grace).days, 0, "grace {grace}");
+            assert_eq!(longest_streak(&days, grace), 1, "grace {grace}");
+        }
+        // Six grace days: the most a 7-day window can forgive; a 6-day gap
+        // inside the window still bridges, a 7-day one breaks after the six
+        // forgiven days.
+        assert_eq!(compute_streak(&[100, 93], 100, 6).days, 8);
+        assert_eq!(compute_streak(&[100, 92], 100, 6).days, 7);
+    }
+
+    #[test]
+    fn forgiven_days_alone_are_no_streak() {
+        // Nothing written for two days with grace 2: 0, not "2 days".
+        assert_eq!(compute_streak(&[90], 100, 2).days, 0);
+        assert_eq!(compute_streak(&[90], 100, 2).grace_used, 0);
+        // Written yesterday, nothing yet today: a real 1-day streak.
+        assert_eq!(compute_streak(&[99], 100, 2).days, 1);
+    }
+
+    #[test]
+    fn the_streak_never_predates_the_first_writing_day() {
+        // Two writing days, two grace days: the days before the history
+        // began are not streak days even though grace would allow them.
+        assert_eq!(compute_streak(&[100, 99], 100, 2).days, 2);
+        assert_eq!(longest_streak(&[100, 99], 2), 2);
     }
 
     #[test]

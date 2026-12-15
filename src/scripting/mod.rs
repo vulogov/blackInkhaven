@@ -32,6 +32,8 @@
 //! - **P6**: ephemeral worker pool + result queue.
 
 pub mod hooks;
+#[cfg(test)]
+mod hooks_probe;
 pub mod policy;
 pub mod stdlib;
 #[cfg(test)]
@@ -123,12 +125,12 @@ impl Drop for AppGuard {
 /// resets to its prior value on drop. Used inside `eval` so a
 /// panic still clears the flag and subsequent hooks fire
 /// normally.
-struct EvalGuard {
+pub(crate) struct EvalGuard {
     prev: bool,
 }
 
 impl EvalGuard {
-    fn enter() -> Self {
+    pub(crate) fn enter() -> Self {
         let prev = IN_BUND_EVAL.with(|c| c.replace(true));
         Self { prev }
     }
@@ -192,6 +194,13 @@ pub fn init_adam() -> Result<()> {
     if ADAM.get().is_some() {
         return Ok(());
     }
+    // 3.22 — the bootstrap and the Script nodes run before `ADAM` is set. A
+    // store mutation inside them (`ink.tree.add` with `store_write` enabled)
+    // fired a hook, which found no Adam yet and called `init_adam` again:
+    // unbounded recursion, a new VM and a new node per level, until the stack
+    // overflowed at project open. Marking this thread "in eval" makes those
+    // hooks short-circuit exactly as they do for an interactive script.
+    let _initialising = EvalGuard::enter();
     let mut bund = Bund::new();
     stdlib::register_ink_stdlib(&mut bund.vm)
         .map_err(|e| anyhow!("register ink stdlib: {e}"))?;
@@ -334,7 +343,7 @@ fn load_store_scripts(bund: &mut Bund) {
 /// 1.2.15+ Phase S.6 (H1) — outcome of the
 /// trust-decision lookup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TrustOutcome {
+pub(crate) enum TrustOutcome {
     /// Scripts run.
     Trusted,
     /// Scripts do NOT run; user has not opted in.
@@ -347,7 +356,7 @@ enum TrustOutcome {
 /// project.  HJSON `trust_decision` is the
 /// override; absent or `"ask"` falls back to the
 /// `.inkhaven/trust` file marker.
-fn trust_decision(policy: &Policy, project_root: &std::path::Path) -> TrustOutcome {
+pub(crate) fn trust_decision(policy: &Policy, project_root: &std::path::Path) -> TrustOutcome {
     match policy.trust_decision.trim().to_lowercase().as_str() {
         "trust" => TrustOutcome::Trusted,
         "deny" => TrustOutcome::Deny,
@@ -382,6 +391,23 @@ fn read_trust_file(project_root: &std::path::Path) -> bool {
     };
     body.lines()
         .any(|line| line.trim().eq_ignore_ascii_case("trust"))
+}
+
+#[cfg(test)]
+mod eval_tests {
+    /// 3.22 — a value left on the workbench by one eval must not feed the
+    /// next: `+` on a drained stack underflows instead of adding to a
+    /// stale operand (which is how `"title" ink.tree.rename` once renamed
+    /// whatever path an earlier eval had left behind).
+    #[test]
+    fn each_eval_starts_with_an_empty_workbench() {
+        let first = super::eval("1 2").expect("eval");
+        assert_eq!(super::format_value(&first.top.expect("top")), "2");
+        assert!(super::eval("+").is_err(), "a leftover `1` must not be consumed");
+        // A failed script leaves nothing behind either.
+        let _ = super::eval("40 2 no_such_word_at_all");
+        assert!(super::eval("+").is_err());
+    }
 }
 
 #[cfg(test)]
@@ -480,6 +506,22 @@ mod trust_tests {
         assert_eq!(trust_decision(&policy, &dir), TrustOutcome::Trusted);
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// Empty the current data stack and nothing else (3.22). See `eval`.
+pub(crate) fn drain_current_stack(vm: &mut rust_multistackvm::multistackvm::VM) {
+    let mut budget = 100_000usize;
+    while vm.stack.pull().is_some() && budget > 0 {
+        budget -= 1;
+    }
+}
+
+/// 3.22 — is a lambda named `name` registered? Takes only the read lock, so
+/// `hooks::fire` can answer "nothing to run" without the write lock it would
+/// otherwise take — and deadlock on — when the hook fires from inside a
+/// key-bound lambda that is already holding it.
+pub(crate) fn hook_defined(name: &str) -> bool {
+    ADAM.get().is_some_and(|a| a.read().vm.lambdas.contains_key(name))
 }
 
 /// Run `f` with a mutable reference to Adam. Returns `None` when
@@ -638,12 +680,23 @@ pub fn eval(code: &str) -> Result<EvalOutput> {
     // instead of re-entering the write lock we're about to take.
     let _eval_guard = EvalGuard::enter();
     let mut guard = adam.write();
-    guard
+    // `map(|_| ())` drops the VM borrow the Ok value carries.
+    let evaluated = guard
         .eval(code)
-        .map_err(|e| anyhow!("bund eval failed: {e}"))?;
+        .map(|_| ())
+        .map_err(|e| anyhow!("bund eval failed: {e}"));
     let top = guard.vm.stack.pull();
+    // 3.22 — nothing survives an eval. A value left over from an earlier
+    // Ctrl+Z E (or from a failed script) used to be consumed by the next
+    // under-supplied word: `"New title" ink.tree.rename` renamed whatever
+    // path was still on the workbench instead of failing with underflow.
+    // Pull from the current stack only: `TS::clear()` rebuilds the whole
+    // multistack and, since variables are namespaced by stack name, that
+    // forgets every `var` the bootstrap registered.
+    drain_current_stack(&mut guard.vm);
     drop(guard);
     let stdout = stdlib::io::drain_print_buffer();
+    evaluated?;
     Ok(EvalOutput { stdout, top })
 }
 

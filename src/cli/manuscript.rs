@@ -82,7 +82,7 @@ pub(crate) fn build_model(
     author: Option<&str>,
     contact: Option<&str>,
 ) -> Result<(ManuscriptMeta, Vec<ManuscriptChapter>)> {
-    let chapters = collect_chapters(layout, h, book);
+    let chapters = collect_chapters(layout, h, cfg, book)?;
     if chapters.is_empty() {
         return Err(Error::Store(format!(
             "manuscript: `{}` has no chapters to export",
@@ -123,20 +123,35 @@ pub(crate) fn build_model(
 pub(crate) fn collect_chapters(
     layout: &ProjectLayout,
     h: &Hierarchy,
+    cfg: &Config,
     book: &Node,
-) -> Vec<ManuscriptChapter> {
+) -> Result<Vec<ManuscriptChapter>> {
+    // 3.22 — STRUCT-1 `jinja` paragraphs render as the assembler renders them;
+    // every other paragraph is its raw source, as `book_walk` reads it.
+    let renderer = crate::assemble::ExportRenderer::new(layout, h);
     let mut out = Vec::new();
     for chapter in h.children_of(Some(book.id)) {
-        if chapter.kind != NodeKind::Chapter {
+        if chapter.kind != NodeKind::Chapter || crate::cli::book_walk::is_timeline_chapter(chapter) {
             continue;
         }
-        let paragraphs: Vec<String> =
-            crate::cli::book_walk::chapter_paragraphs_raw(layout, h, chapter.id)
-                .into_iter()
-                .map(|text| crate::manuscript::flatten_prose(&text))
-                .filter(|plain| !plain.trim().is_empty())
-                .map(|plain| plain.trim().to_string())
-                .collect();
+        let mut paragraphs: Vec<String> = Vec::new();
+        for id in h.collect_subtree(chapter.id) {
+            let Some(p) = h.get(id) else { continue };
+            if p.kind != NodeKind::Paragraph || p.event.is_some() {
+                continue;
+            }
+            // An unreadable file is skipped (as `book_walk` does); a template
+            // that fails to render is an export error, as in the assembler.
+            let text = match renderer.render_file(layout, h, cfg, p) {
+                Ok(Some(t)) => t,
+                Ok(None) | Err(Error::Io(_)) => continue,
+                Err(e) => return Err(e),
+            };
+            let plain = crate::manuscript::flatten_prose(&text);
+            if !plain.trim().is_empty() {
+                paragraphs.push(plain.trim().to_string());
+            }
+        }
         if !paragraphs.is_empty() {
             out.push(ManuscriptChapter {
                 title: crate::cli::epub::clean_title(&chapter.title),
@@ -144,6 +159,6 @@ pub(crate) fn collect_chapters(
             });
         }
     }
-    out
+    Ok(out)
 }
 

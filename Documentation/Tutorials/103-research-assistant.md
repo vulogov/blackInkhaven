@@ -30,8 +30,10 @@ No `--project` is needed inside a project directory. The screen needs **≥ 80 c
 resize hint below that). Quit any time with **`q`** (outside a text field), or **`Ctrl+Q`** / `Ctrl+C`
 from anywhere — the terminal is always restored.
 
-If you forget a key, press **`Ctrl+B h`** for a full quick reference of every chord and `/command`.
-**`?`** toggles the one-line context hints at the bottom.
+If you forget a key, press **`?`** (outside a text field) for a full quick reference of every
+chord and `/command`; any key closes it. **`Ctrl+B h`** opens the same overlay. Since 3.22 all three
+companions answer `?` this way. The one-line context hints at the bottom follow
+`research.show_keybind_hints` in `inkhaven.hjson`.
 
 ---
 

@@ -225,6 +225,13 @@ impl Drop for SyncBatch<'_> {
 }
 
 impl Store {
+    /// The project layout this store was opened on (the exporters that read
+    /// paragraph content from the store still need the filesystem projection
+    /// for jinja rendering and linked HJSON data).
+    pub fn layout(&self) -> &ProjectLayout {
+        &self.layout
+    }
+
     pub fn open(layout: ProjectLayout, cfg: &Config) -> Result<Self> {
         let root = layout
             .store_root()
@@ -1229,6 +1236,20 @@ symbol/motif proposals you can accept straight into this book.";
                 node.content_type = Some("bund".to_string());
                 template.into_bytes()
             }
+            NK::Image => {
+                // 3.22 — an Image used to fall into the branch arm below and
+                // was created as a *directory* named `NN-slug.png` with no
+                // `file`; `create_image_node` then wrote the bytes to
+                // `root.join("")` (the project root) and failed with EISDIR,
+                // leaving a stray `.tmp` beside the project. Write an empty
+                // placeholder file; the caller replaces it with the bytes.
+                if let Some(parent_dir) = abs_path.parent() {
+                    std::fs::create_dir_all(parent_dir)?;
+                }
+                crate::io_atomic::write(&abs_path, &[])?;
+                node.file = Some(rel_path.to_string_lossy().into_owned());
+                Vec::new()
+            }
             _ => {
                 std::fs::create_dir_all(&abs_path)?;
                 node.title.clone().into_bytes()
@@ -1499,10 +1520,15 @@ symbol/motif proposals you can accept straight into this book.";
             return Err(Error::Io(e));
         }
         if let Err(e) = std::fs::rename(&tmp_a, &a_new_abs) {
+            let _ = std::fs::rename(&tmp_a, &a_old_abs);
             let _ = std::fs::rename(&tmp_b, &b_old_abs);
             return Err(Error::Io(e));
         }
-        std::fs::rename(&tmp_b, &b_new_abs)?;
+        if let Err(e) = std::fs::rename(&tmp_b, &b_new_abs) {
+            let _ = std::fs::rename(&a_new_abs, &a_old_abs);
+            let _ = std::fs::rename(&tmp_b, &b_old_abs);
+            return Err(Error::Io(e));
+        }
 
         // Update file paths on the moved nodes themselves (paragraphs only).
         let a_new_rel = a_new_abs
@@ -1598,6 +1624,22 @@ symbol/motif proposals you can accept straight into this book.";
             return Ok(0);
         }
 
+        // 3.22 — refuse before touching the disk when a final name is taken
+        // by something that is not one of the entries being moved (a stray
+        // file from an earlier crash). Phase 2 used to discover this after
+        // every sibling had already been renamed to its hidden `.inkhaven-mv-*`
+        // name, and returned without undoing that.
+        for m in &moves {
+            if m.old_abs != m.new_abs
+                && m.new_abs.exists()
+                && !moves.iter().any(|o| o.old_abs == m.new_abs)
+            {
+                return Err(Error::Store(format!(
+                    "reorder_children: target `{}` already exists",
+                    m.new_abs.display()
+                )));
+            }
+        }
         // Phase 1: every moved entry to its temporary name (books carry no
         // `NN-` prefix, so their path is unchanged and they skip the rename).
         let mut renamed: Vec<usize> = Vec::new();
@@ -1616,15 +1658,29 @@ symbol/motif proposals you can accept straight into this book.";
         // Phase 2: temporary names to final names. Every old name of a moved
         // node is gone, and unmoved siblings keep their distinct orders, so a
         // final name can only exist if the disk disagrees with the store.
+        let mut finalised: Vec<usize> = Vec::new();
         for &i in &renamed {
             let m = &moves[i];
-            if m.new_abs.exists() {
-                return Err(Error::Store(format!(
+            let failed = if m.new_abs.exists() {
+                Some(Error::Store(format!(
                     "reorder_children: target `{}` already exists",
                     m.new_abs.display()
-                )));
+                )))
+            } else {
+                std::fs::rename(&m.tmp_abs, &m.new_abs).err().map(Error::Io)
+            };
+            if let Some(e) = failed {
+                // Undo: finished entries back to their temporary names, then
+                // every temporary name back to the original.
+                for &j in &finalised {
+                    let _ = std::fs::rename(&moves[j].new_abs, &moves[j].tmp_abs);
+                }
+                for &j in &renamed {
+                    let _ = std::fs::rename(&moves[j].tmp_abs, &moves[j].old_abs);
+                }
+                return Err(e);
             }
-            std::fs::rename(&m.tmp_abs, &m.new_abs)?;
+            finalised.push(i);
         }
 
         for m in &mut moves {
@@ -1813,12 +1869,11 @@ symbol/motif proposals you can accept straight into this book.";
         updated.target_words = src.target_words;
         updated.content_type = src.content_type.clone();
         updated.linked_paragraphs = src.linked_paragraphs.clone();
-        updated.word_count =
-            String::from_utf8_lossy(&content).split_whitespace().count() as u64;
-        updated.modified_at = chrono::Utc::now();
-        self.inner
-            .update_metadata(updated.id, updated.to_json())
-            .map_err(|e| Error::Store(format!("update_metadata: {e}")))?;
+        // 3.22 — `create_node` embedded the `= Title` template; the copied
+        // body went to disk only, so search never found the copy and a
+        // backup carried the template. Write the body through the same path
+        // a save uses (bdslib content + metadata + re-embed).
+        self.update_paragraph_content(&mut updated, &content)?;
         self.sync()?;
         Ok(updated.id)
     }
@@ -2071,9 +2126,13 @@ symbol/motif proposals you can accept straight into this book.";
         // The placeholder body create_node wrote (a paragraph-style
         // `= Title` markdown stub) isn't useful for an image. Replace
         // both bdslib content and on-disk file with the bytes.
-        let abs = self.layout.root.join(
-            node.file.as_deref().unwrap_or(""),
-        );
+        let Some(rel) = node.file.as_deref() else {
+            return Err(Error::Store(format!(
+                "create_image_node: `{}` was created without an on-disk path",
+                node.title
+            )));
+        };
+        let abs = self.layout.root.join(rel);
         crate::io_atomic::write(&abs, bytes).map_err(Error::Io)?;
         // Rename the on-disk file from `NN-slug.typ` (what create_node
         // wrote) to `NN-slug.<ext>` so the on-disk extension matches.
@@ -2118,6 +2177,23 @@ symbol/motif proposals you can accept straight into this book.";
     /// deletes are logged but don't abort the loop — orphans get caught by
     /// `inkhaven reindex`.
     pub fn delete_subtree(&self, fs_rel: &Path, ids: &[Uuid]) -> Result<()> {
+        // 3.22 — a paragraph row whose metadata lost its `file` used to arrive
+        // here as an empty path: `root.join("")` is the project root, which
+        // `is_dir()`, and `remove_dir_all` took the whole project with it.
+        // Only `books/<book>/…` entries are ever deleted through this path.
+        let suspicious = fs_rel.as_os_str().is_empty()
+            || fs_rel.is_absolute()
+            || fs_rel.components().any(|c| {
+                matches!(c, std::path::Component::ParentDir | std::path::Component::RootDir)
+            })
+            || fs_rel.components().count() < 2
+            || !fs_rel.starts_with(BOOKS_DIR);
+        if suspicious {
+            return Err(Error::Store(format!(
+                "refusing to delete `{}`: not a path under `{BOOKS_DIR}/` — the node's                  on-disk path is missing or malformed (run `inkhaven doctor --scan`)",
+                fs_rel.display()
+            )));
+        }
         let abs = self.layout.root.join(fs_rel);
         if abs.is_dir() {
             std::fs::remove_dir_all(&abs)?;

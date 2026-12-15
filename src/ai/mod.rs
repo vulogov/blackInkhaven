@@ -34,20 +34,115 @@ impl AiClient {
         // resolver keyed on the model string; without any, the stock client
         // (adapter and host from the model name) is unchanged.
         let targets = custom_targets(cfg)?;
+        // 3.22 — genai's default reqwest client has no timeouts, so a server
+        // that accepted the connection and stalled hung every request (and the
+        // blocking callers) forever. Connect quickly or fail; a stream that
+        // goes silent for three minutes is dead.
+        let mut web = genai::WebConfig::default()
+            .with_connect_timeout(std::time::Duration::from_secs(20));
+        web.read_timeout = Some(std::time::Duration::from_secs(180));
+        let builder = Client::builder().with_web_config(web);
         let client = if targets.is_empty() {
-            Client::default()
+            builder.build()
         } else {
             let resolver = ServiceTargetResolver::from_resolver_fn(
                 move |st: ServiceTarget| -> std::result::Result<ServiceTarget, genai::resolver::Error> {
                     Ok(resolve_custom_target(&targets, st))
                 },
             );
-            Client::builder().with_service_target_resolver(resolver).build()
+            builder.with_service_target_resolver(resolver).build()
         };
         Ok(Self {
             client: Arc::new(client),
             default_provider: cfg.default.clone(),
         })
+    }
+
+    /// 3.22 — where a provider's requests go, in words: its `base_url`
+    /// through the OpenAI adapter, or genai's own choice of adapter and host
+    /// from the model name. Pure; shared by `inkhaven ai --resolve` and the
+    /// `Ctrl+B L` switch status.
+    pub fn describe_target(prov: &crate::config::LlmProvider) -> String {
+        match &prov.base_url {
+            Some(url) => format!("{} (OpenAI-compatible)", url.trim().trim_end_matches('/')),
+            None => "genai default (adapter and host from the model name)".to_string(),
+        }
+    }
+
+    /// 3.22 — the key state of a provider, in words: `no key needed`,
+    /// `KEY set` or `KEY unset`.
+    pub fn describe_key(prov: &crate::config::LlmProvider) -> String {
+        match prov.api_key_env.as_deref() {
+            None => "no key needed".to_string(),
+            Some(env) if std::env::var(env).is_ok() => format!("{env} set"),
+            Some(env) => format!("{env} unset"),
+        }
+    }
+
+    /// 3.22 — the one-line status the editor shows at open when the default
+    /// provider cannot be used as configured: its key is unset (and a fallback
+    /// will take over, or nothing can), or `llm.default` names a provider that
+    /// is not configured. `None` when the default provider is ready. Pure, so
+    /// the first failed request is no longer the only signal.
+    pub fn startup_key_notice(cfg: &LlmConfig) -> Option<String> {
+        let Some(prov) = cfg.providers.get(&cfg.default) else {
+            return Some(format!(
+                "⚠ AI: llm.default `{}` is not a configured provider — fix inkhaven.hjson or Ctrl+B L to switch",
+                cfg.default
+            ));
+        };
+        if provider_available(prov) {
+            return None;
+        }
+        let env = prov.api_key_env.as_deref().unwrap_or("a provider key");
+        if !cfg.auto_fallback {
+            return Some(format!(
+                "⚠ AI: `{}` key {env} unset and llm.auto_fallback is off — AI requests fail until `export {env}=…` (Ctrl+B L switches)",
+                cfg.default
+            ));
+        }
+        let fallback = cfg
+            .providers
+            .iter()
+            .find(|(n, p)| n.as_str() != cfg.default && provider_available(p));
+        Some(match fallback {
+            Some((name, p)) => format!(
+                "⚠ AI: `{}` key {env} unset — requests fall back to `{name}` ({}) · `export {env}=…` or Ctrl+B L to switch",
+                cfg.default, p.model
+            ),
+            None => format!(
+                "⚠ AI: `{}` key {env} unset and no other provider is usable — `export {env}=…` before using AI (Ctrl+B L switches)",
+                cfg.default
+            ),
+        })
+    }
+
+    /// 3.22 — the provider name [`resolve_provider`](Self::resolve_provider)
+    /// would land on for `provider` (the requested one, or the fallback it
+    /// picks), with the model it sends.
+    pub fn resolve_provider_name<'a>(
+        &self,
+        cfg: &'a LlmConfig,
+        provider: Option<&str>,
+    ) -> Result<(&'a str, &'a str)> {
+        let (model, _) = self.resolve_provider(cfg, provider)?;
+        let name = provider.unwrap_or(&self.default_provider);
+        let chosen = cfg
+            .providers
+            .get(name)
+            .filter(|p| p.model == model && provider_available(p))
+            .map(|_| name)
+            .or_else(|| {
+                cfg.providers
+                    .iter()
+                    .find(|(n, p)| n.as_str() != name && p.model == model && provider_available(p))
+                    .map(|(n, _)| n.as_str())
+            })
+            .unwrap_or(name);
+        let (chosen, _) = cfg.providers.get_key_value(chosen).ok_or_else(|| {
+            Error::Config(format!("unknown llm provider `{chosen}` — check inkhaven.hjson"))
+        })?;
+        Ok((chosen.as_str(), model))
     }
 
     /// Resolve a provider name to `(model, env_var_or_none)`. Prefers the
@@ -185,6 +280,25 @@ mod fallback_tests {
             LlmProvider { model: "local-model".into(), api_key_env: None, base_url: None },
         );
         LlmConfig { default: "cloud".into(), providers, auto_fallback }
+    }
+
+    #[test]
+    fn startup_notice_names_the_fallback_the_missing_key_or_nothing() {
+        let c = cfg(true);
+        let n = AiClient::startup_key_notice(&c).unwrap();
+        assert!(n.contains("INKHAVEN_TEST_UNSET_KEY_ZZZ unset") && n.contains("fall back to `local`"), "{n}");
+        let mut strict = cfg(false);
+        let n = AiClient::startup_key_notice(&strict).unwrap();
+        assert!(n.contains("auto_fallback is off"), "{n}");
+        strict.default = "local".into();
+        assert_eq!(AiClient::startup_key_notice(&strict), None);
+        strict.default = "nope".into();
+        let n = AiClient::startup_key_notice(&strict).unwrap();
+        assert!(n.contains("not a configured provider"), "{n}");
+        let mut lonely = cfg(true);
+        lonely.providers.remove("local");
+        let n = AiClient::startup_key_notice(&lonely).unwrap();
+        assert!(n.contains("no other provider is usable"), "{n}");
     }
 
     #[test]

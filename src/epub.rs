@@ -45,8 +45,9 @@
 //! Each paragraph node's leading `= title` heading is
 //! treated as organisational scaffolding and stripped —
 //! the reader sees flowing chapter prose, not "001.
-//! Approach" scene labels.  (A `--paragraph-headings`
-//! opt-in can surface them later.)
+//! Approach" scene labels.  `inkhaven epub --paragraph-headings`
+//! (3.22) keeps them as `<h3>` scene titles instead; see
+//! `cli::epub::paragraph_heading_xhtml`.
 
 use std::io::Write;
 use std::path::Path;
@@ -246,7 +247,7 @@ pub fn typst_to_xhtml_pending(body: &str) -> String {
     let mut out = String::new();
     for block in blocks {
         let trimmed = block.trim();
-        if trimmed.is_empty() {
+        if trimmed.is_empty() || crate::typst_prose::is_directive_block(trimmed) {
             continue;
         }
         // Heading levels (== / ===) inside a body.
@@ -381,12 +382,22 @@ fn convert_delim(s: &str, delim: char, tag: &str) -> String {
     let chars: Vec<char> = s.chars().collect();
     let mut out = String::new();
     let mut i = 0;
+    // 3.22 — Typst only reads `*`/`_` as emphasis outside a word, so match
+    // that: the opener must not follow a letter or digit, the closer must
+    // not precede one, and the inner text can't start or end with a space.
+    // `my_var_name` and `2 * 3 * 4` used to come out as emphasis here.
+    let is_word = |j: usize| chars.get(j).is_some_and(|c| c.is_alphanumeric());
     while i < chars.len() {
-        if chars[i] == delim {
+        if chars[i] == delim && !(i > 0 && is_word(i - 1)) {
             // Find the closing delimiter.
-            if let Some(close) = (i + 1..chars.len()).find(|&j| chars[j] == delim) {
+            if let Some(close) = (i + 1..chars.len())
+                .find(|&j| chars[j] == delim && !is_word(j + 1))
+            {
                 let inner: String = chars[i + 1..close].iter().collect();
-                if !inner.is_empty() {
+                let tidy = !inner.is_empty()
+                    && !inner.starts_with(char::is_whitespace)
+                    && !inner.ends_with(char::is_whitespace);
+                if tidy {
                     out.push_str(&format!("<{tag}>{inner}</{tag}>"));
                     i = close + 1;
                     continue;
@@ -409,6 +420,10 @@ pub fn escape_xml(s: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
+            // 3.22 — XML 1.0 forbids C0 controls other than tab/LF/CR even
+            // when escaped; a form feed pasted from Word made the chapter
+            // XHTML not well-formed and strict readers refused the book.
+            '\u{0}'..='\u{8}' | '\u{B}' | '\u{C}' | '\u{E}'..='\u{1F}' => {}
             _ => out.push(c),
         }
     }
@@ -649,6 +664,22 @@ mod tests {
     }
 
     #[test]
+    fn word_internal_delimiters_are_not_emphasis() {
+        // 3.22 — Typst only reads `*`/`_` as markup outside a word.
+        assert_eq!(convert_delim("my_var_name", '_', "em"), "my_var_name");
+        assert_eq!(convert_delim("2 * 3 * 4", '*', "strong"), "2 * 3 * 4");
+        assert_eq!(convert_delim("a *bold* word", '*', "strong"), "a <strong>bold</strong> word");
+        assert_eq!(convert_delim("_lead_ and tail_", '_', "em"), "<em>lead</em> and tail_");
+    }
+
+    #[test]
+    fn control_characters_are_dropped_from_xml() {
+        // 3.22 — a form feed made the chapter XHTML not well-formed.
+        assert_eq!(escape_xml("a\u{c}b\u{0}c\td"), "abc\td");
+        assert_eq!(escape_xml("line\r\nnext"), "line\r\nnext");
+    }
+
+    #[test]
     fn inline_unpaired_delim_passes_through() {
         // A lone underscore (e.g. a filename) must not
         // open an unterminated <em>.
@@ -744,6 +775,30 @@ mod tests {
     #[test]
     fn xhtml_empty_body_is_empty() {
         assert_eq!(typst_to_xhtml("= Title\n\n"), "");
+    }
+
+    #[test]
+    fn directive_blocks_never_reach_the_reader() {
+        let body = "= Map\n\n#image(\"figs/map.png\", width: 80%)\n\nThe road north.\n\n                    #figure(\n  image(\"a.png\"),\n  caption: [The map],\n)\n\n                    #include \"../snippets/warning.typ\"\n\n#pagebreak()\n\n#set text(size: 11pt)\n\n                    #v(1em)\n\nStill prose.\n";
+        let got = typst_to_xhtml(body);
+        assert_eq!(got, "<p>The road north.</p>\n<p>Still prose.</p>\n", "{got}");
+        assert!(!got.contains('#'), "{got}");
+    }
+
+    #[test]
+    fn content_bearing_calls_are_not_directives() {
+        use crate::typst_prose::is_directive_block;
+        assert!(!is_directive_block("#quote[Said she.]"));
+        assert!(!is_directive_block("#footnote[aside] continues"));
+        assert!(!is_directive_block("#align(center)[Centred title]"));
+        assert!(!is_directive_block("#1 on the list"));
+        assert!(!is_directive_block("# not typst"));
+        assert!(is_directive_block("#image(\"a.png\")"));
+        assert!(is_directive_block("#figure(image(\"a.png\"), caption: [Map])"));
+        assert!(is_directive_block("#include \"../snippets/x.typ\""));
+        assert!(is_directive_block("#mycall(1, 2)"));
+        // A `#quote[…]` still becomes a blockquote.
+        assert!(typst_to_xhtml("#quote[Said she.]\n").contains("<blockquote>"));
     }
 
     // ── chapter_filename ──────────────────────────────

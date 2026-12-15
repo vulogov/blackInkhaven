@@ -28,6 +28,10 @@ use uuid::Uuid;
 #[derive(Debug, Clone)]
 pub struct BinderItem {
     pub uuid: Uuid,
+    /// 3.22 — the `ID`/`UUID` attribute exactly as written in the `.scrivx`.
+    /// Scrivener 2 used numeric ids (`Files/Docs/<id>.rtf`); the synthetic
+    /// `uuid` derived from them is useless for that lookup.
+    pub raw_id: String,
     pub kind: String,
     pub title: String,
     pub children: Vec<BinderItem>,
@@ -172,6 +176,7 @@ pub fn parse_scrivx(bytes: &[u8]) -> Result<Vec<BinderItem>> {
                         } else {
                         total_items += 1;
                         let mut uuid: Option<Uuid> = None;
+                        let mut raw_id = String::new();
                         let mut kind: String = "Unknown".into();
                         for attr in e.attributes().with_checks(false) {
                             let attr = attr
@@ -186,6 +191,7 @@ pub fn parse_scrivx(bytes: &[u8]) -> Result<Vec<BinderItem>> {
                                 .to_string();
                             match key {
                                 "UUID" | "ID" => {
+                                    raw_id = val.clone();
                                     if let Ok(u) = Uuid::parse_str(&val) {
                                         uuid = Some(u);
                                     } else {
@@ -204,6 +210,7 @@ pub fn parse_scrivx(bytes: &[u8]) -> Result<Vec<BinderItem>> {
                         }
                         stack.push(PartialItem {
                             uuid: uuid.unwrap_or_else(Uuid::nil),
+                            raw_id,
                             kind,
                             title: String::new(),
                             children: Vec::new(),
@@ -368,6 +375,7 @@ pub fn parse_scrivx(bytes: &[u8]) -> Result<Vec<BinderItem>> {
                         } else if let Some(p) = stack.pop() {
                             let item = BinderItem {
                                 uuid: p.uuid,
+                                raw_id: p.raw_id,
                                 kind: p.kind,
                                 title: p.title,
                                 children: p.children,
@@ -570,6 +578,7 @@ fn push_unique_keyword(into: &mut Vec<String>, candidate: &str) {
 #[derive(Debug)]
 struct PartialItem {
     uuid: Uuid,
+    raw_id: String,
     kind: String,
     title: String,
     children: Vec<BinderItem>,

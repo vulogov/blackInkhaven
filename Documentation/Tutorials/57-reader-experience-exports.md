@@ -30,6 +30,14 @@ EPUB: my-novel.epub (12 chapters · 240 KB)
 The language tag comes from the project's `language`
 field (mapped to an ISO code).
 
+Prose converts to XHTML; Typst *directives* do not. A
+line such as `#image("figs/map.png")`, `#figure(…)`,
+`#include "…/snippets/x.typ"`, `#pagebreak()` or
+`#set text(…)` is layout for the PDF and is dropped from
+the EPUB rather than printed as text (images reach the
+EPUB through Image nodes in the tree). Content-bearing
+calls — `#quote[…]`, `#footnote[…]` — still convert.
+
 ### Cover image (1.2.20+)
 
 Drop a `cover.png` (or `cover.jpg` / `cover.jpeg`) next
@@ -77,6 +85,20 @@ Approach") is treated as organisational scaffolding and
 stripped — the reader sees flowing chapter prose, not
 scene labels.  Chapter headings are cleaned too:
 `Chapter 3: The Box` → `The Box`.
+
+Prefer to keep the scene titles?  `--paragraph-headings`
+(3.22) emits each paragraph's title as an `<h3>` under the
+chapter (`<h1>`) and subchapter (`<h2>`) headings.  It takes
+the body's own leading `= …` line when there is one and the
+node title otherwise, cleaned the same way (`001. Approach`
+→ `Approach`):
+
+```bash
+$ inkhaven epub --book-name "My Novel" --paragraph-headings
+```
+
+`inkhaven export epub` and the Bund word `ink.export.epub`
+always build without scene titles.
 
 ### Validating
 

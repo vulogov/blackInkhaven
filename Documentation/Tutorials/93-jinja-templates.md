@@ -82,6 +82,11 @@ include always resolves — even a snippet that includes another snippet.
 
 ## Assemble
 
+Every export sees the rendered paragraph too — the flat exports (PDF, Typst,
+Markdown, TeX), the HTML site, EPUB, DOCX and the audiobook render a `jinja`
+paragraph exactly as the build does (same snippet templates, same `linked`
+data, same error rule), so no `{{ … }}` source ever reaches a reader.
+
 Press **`Ctrl+B A`** (or run `inkhaven build`). Inkhaven renders each Jinja
 paragraph to a `.typ` file in the assembled tree, then runs `typst compile`. The
 PDF contains the rendered output; the `{{ … }}` tags are long gone.

@@ -451,7 +451,10 @@ impl VecStore {
             return Ok(Vec::new());
         }
         self.check_dim(q.vector.len())?;
-        let k = q.limit.max(1);
+        // 3.22 — `clamp(k, MAX_OVERSEARCH)` below panics when k > MAX_OVERSEARCH
+        // (`inkhaven search --limit 5000` on a large index); the beam cannot
+        // exceed the backstop anyway.
+        let k = q.limit.clamp(1, MAX_OVERSEARCH);
 
         // Inflate the neighbour count so that, after filtering out ~(1 - live
         // ratio) orphans, roughly k live hits remain. Clamp between k and a

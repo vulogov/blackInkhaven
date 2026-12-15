@@ -12,6 +12,8 @@ pub mod help_corpus;
 pub mod import_help;
 pub mod import_epub;
 pub mod import_scrivener;
+#[cfg(test)]
+mod probe;
 pub mod import_typst_help;
 pub mod init;
 pub mod list;
@@ -55,6 +57,7 @@ pub mod index_verborum;
 pub mod docs;
 pub mod sources;
 pub mod terms;
+pub mod snapshots;
 pub mod snippets;
 pub mod prose;
 pub mod dialogue;
@@ -478,11 +481,19 @@ pub enum Command {
 
     /// Run a one-shot AI inference from the command line.
     Ai {
+        /// The prompt. Not needed with `--resolve`.
+        #[arg(default_value = "", hide_default_value = true)]
         prompt: String,
         /// Provider to use instead of `llm.default` (3.20 — no `-p`: that is
         /// the global project flag).
         #[arg(long)]
         provider: Option<String>,
+        /// 3.22 — dry run: print every configured provider with its model,
+        /// where its requests go (`base_url` or genai's default for the model
+        /// name) and its key state, then which provider this command would
+        /// actually use (after `auto_fallback`). Sends nothing.
+        #[arg(long)]
+        resolve: bool,
     },
 
     /// Import a directory tree into the Help system book. Subdirectories
@@ -964,6 +975,13 @@ pub enum Command {
         /// Author").
         #[arg(long)]
         author: Option<String>,
+        /// 3.22 — keep each paragraph's leading `= title` as an
+        /// `<h3>` scene heading under the chapter and subchapter
+        /// titles. Off by default: paragraph titles are treated as
+        /// organisational scaffolding and the reader sees flowing
+        /// chapter prose.
+        #[arg(long)]
+        paragraph_headings: bool,
     },
 
     /// 1.2.18+ R.2 — synthesise a user book to a
@@ -1354,6 +1372,13 @@ pub enum Command {
     /// validate `#include` references against the `Snippets` book.
     #[command(subcommand)]
     Snippets(SnippetsCommand),
+
+    /// 3.22 — the project-wide snapshot ledger: list every snapshot, or
+    /// prune the orphans (snapshots whose paragraph was deleted).
+    /// `inkhaven delete` keeps them so the Ctrl+F6 browser can still read
+    /// the text back; `inkhaven doctor` names them as `orphan-snapshot`.
+    #[command(subcommand)]
+    Snapshots(SnapshotsCommand),
 
     /// 1.4.12+ NARR-1 — `inkhaven prose <subcommand>`. Narrative-voice
     /// profiling: deterministic, zero-AI voice metrics per chapter (rhythm,
@@ -1968,6 +1993,25 @@ pub enum TemplateCommand {
     List,
 }
 
+/// Sub-subcommands under `inkhaven snapshots …` (3.22).
+#[derive(Debug, Subcommand)]
+pub enum SnapshotsCommand {
+    /// List every snapshot in the project, newest first, with the
+    /// paragraph title it was taken under; orphans are marked.
+    List {
+        /// Only the orphans (snapshots whose paragraph is gone).
+        #[arg(long)]
+        orphans: bool,
+    },
+    /// Delete the orphan snapshots. Without `--yes` it lists what would
+    /// go and refuses.
+    Prune {
+        /// Confirm the deletion.
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
 /// Sub-subcommands under `inkhaven event …`.
 #[derive(Debug, Subcommand)]
 pub enum EventCommand {
@@ -2014,6 +2058,36 @@ pub enum EventCommand {
     Show {
         /// Slug-path of the event paragraph.
         path: String,
+    },
+    /// 3.22 — change an existing event's timing or track in
+    /// place. Pass at least one of the options; everything
+    /// else is kept. The event's paragraph, links and tags
+    /// are untouched.
+    Set {
+        /// Slug-path of the event paragraph (as `event show` /
+        /// `inkhaven list`).
+        path: String,
+        /// New calendar-formatted start. Without `--precision`,
+        /// the precision is re-inferred from its shape, as
+        /// `event add` does.
+        #[arg(long)]
+        start: Option<String>,
+        /// New calendar-formatted end. Must not precede the
+        /// start.
+        #[arg(long, conflicts_with = "clear_end")]
+        end: Option<String>,
+        /// Drop the end: the event becomes instant.
+        #[arg(long)]
+        clear_end: bool,
+        /// Precision: tick | hour | day | week | month | season | year.
+        #[arg(long)]
+        precision: Option<String>,
+        /// Track / POV / parallel-storyline label.
+        #[arg(long, conflicts_with = "clear_track")]
+        track: Option<String>,
+        /// Drop the track label (back to `timeline.default_track`).
+        #[arg(long)]
+        clear_track: bool,
     },
     /// TIMELINE-2-INTEGRATION — run the timeline-internal critique (orphan +
     /// fuzzy-precision overlap). Travel-time / date / pacing concerns now live in
@@ -6702,15 +6776,72 @@ fn command_mutates(command: &Command) -> bool {
             | Command::ImportTypstHelp
             | Command::RebuildHelp { .. }
             | Command::Recover { .. }
-            | Command::Event(EventCommand::Add { .. })
+            | Command::Doctor { autofix: true, .. }
+            | Command::Event(
+                EventCommand::Add { .. }
+                    | EventCommand::Set { .. }
+                    | EventCommand::LinkCharacter { .. }
+                    | EventCommand::LinkPlace { .. }
+            )
+            | Command::Snapshots(SnapshotsCommand::Prune { .. })
             | Command::Sources(SourcesCommand::Import { .. })
             | Command::Thread(ThreadCommand::Add { .. })
+            | Command::Canon(
+                CanonCommand::Ground { .. }
+                    | CanonCommand::Unground { .. }
+                    | CanonCommand::Reground { .. }
+                    | CanonCommand::Compact { .. }
+                    | CanonCommand::Commit { .. }
+                    | CanonCommand::Merge { .. }
+                    | CanonCommand::Harvest { .. }
+                    | CanonCommand::Accept { .. }
+                    | CanonCommand::Discard { .. }
+            )
+            | Command::Graph {
+                cmd: GraphCommand::Rebuild { .. }
+                    | GraphCommand::Promote { .. }
+                    | GraphCommand::Dismiss { .. }
+                    | GraphCommand::Link { .. },
+            }
+            | Command::Facts(
+                FactsCommand::Init { .. } | FactsCommand::Import { .. } | FactsCommand::Extract { .. }
+            )
+            | Command::Plan(
+                PlanCommand::Init { .. }
+                    | PlanCommand::Map { .. }
+                    | PlanCommand::Unmap { .. }
+                    | PlanCommand::Scaffold { .. }
+                    | PlanCommand::Scene {
+                        cmd: PlanSceneCommand::Add { .. }
+                            | PlanSceneCommand::Set { .. }
+                            | PlanSceneCommand::Remove { .. }
+                            | PlanSceneCommand::Scaffold { .. },
+                    }
+                    | PlanCommand::Sequel {
+                        cmd: PlanSequelCommand::Add { .. }
+                            | PlanSequelCommand::Set { .. }
+                            | PlanSequelCommand::Remove { .. },
+                    }
+            )
+            | Command::Submission(_)
+            | Command::Terms(TermsCommand::Suggest { .. })
             | Command::Language(
                 LanguageCommand::Init { .. }
                     | LanguageCommand::AddWord { .. }
                     | LanguageCommand::RemoveWord { .. }
                     | LanguageCommand::SortDictionary { .. }
                     | LanguageCommand::Import { .. }
+                    | LanguageCommand::DefineRule { .. }
+                    | LanguageCommand::Scaffold { .. }
+                    | LanguageCommand::Igt { .. }
+                    | LanguageCommand::Hypothesize { .. }
+                    | LanguageCommand::HypothesisStatus { .. }
+                    | LanguageCommand::Translate { .. }
+                    | LanguageCommand::Remember { .. }
+                    | LanguageCommand::IdiomAdd { .. }
+                    | LanguageCommand::MetaphorAdd { .. }
+                    | LanguageCommand::LinkPlace { .. }
+                    | LanguageCommand::LinkCharacter { .. }
             )
     )
 }
@@ -6919,8 +7050,17 @@ impl Cli {
                 argue::run(&project, book_name.as_deref(), provider.as_deref(), json)
                     .map_err(Into::into)
             }
-            Command::Ai { prompt, provider } => {
-                ai::run(&project, &prompt, provider.as_deref()).map_err(Into::into)
+            Command::Ai { prompt, provider, resolve } => {
+                if resolve {
+                    ai::resolve(&project, provider.as_deref()).map_err(Into::into)
+                } else if prompt.trim().is_empty() {
+                    Err(crate::error::Error::Config(
+                        "inkhaven ai: a prompt is required (or pass --resolve for the dry run)".into(),
+                    )
+                    .into())
+                } else {
+                    ai::run(&project, &prompt, provider.as_deref()).map_err(Into::into)
+                }
             }
             Command::ImportHelp {
                 documents_directory,
@@ -7124,12 +7264,14 @@ impl Cli {
                 output,
                 title,
                 author,
+                paragraph_headings,
             } => epub::run(
                 &project,
                 book_name.as_deref(),
                 output.as_deref(),
                 title.as_deref(),
                 author.as_deref(),
+                paragraph_headings,
             )
             .map_err(Into::into),
             Command::Audiobook {
@@ -7308,6 +7450,7 @@ impl Cli {
             Command::Snippets(cmd) => {
                 snippets::run(&project, cmd).map_err(Into::into)
             }
+            Command::Snapshots(cmd) => snapshots::run(&project, cmd).map_err(Into::into),
             Command::Dialogue(cmd) => {
                 dialogue::run(&project, cmd).map_err(Into::into)
             }

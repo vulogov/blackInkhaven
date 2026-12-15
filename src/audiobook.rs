@@ -60,7 +60,8 @@ pub fn typst_to_plain(body: &str) -> String {
     let mut out_blocks: Vec<String> = Vec::new();
     for block in crate::typst_prose::split_blocks(&stripped) {
         let trimmed = block.trim();
-        if trimmed.is_empty() {
+        // 3.22 — `#image(…)`, `#include "…"`, `#pagebreak()` … are never read aloud.
+        if trimmed.is_empty() || crate::typst_prose::is_directive_block(trimmed) {
             continue;
         }
         // Subheadings: keep the text, drop the `=` marks.
@@ -273,6 +274,12 @@ pub fn binary_on_path(bin: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn typst_to_plain_drops_directive_blocks() {
+        let body = "= Map\n\n#image(\"figs/map.png\", width: 80%)\n\nThe road north.\n\n#include \"../snippets/x.typ\"\n\n#pagebreak()\n\nStill prose.\n";
+        assert_eq!(super::typst_to_plain(body), "The road north.\nStill prose.");
+    }
     use super::*;
 
     // ── typst_to_plain ────────────────────────────────

@@ -184,7 +184,7 @@ llm: {
 | `default` | string | `gemini` | Which entry in `providers` is used when no `--provider` flag is passed (CLI) and no override is hard-coded (TUI). |
 | `providers.<name>.model` | string | varies | Model identifier passed to [genai](https://github.com/jeremychone/rust-genai). genai picks the adapter (Gemini / OpenAI / Anthropic / Ollama / …) from this string. |
 | `providers.<name>.api_key_env` | string \| absent | varies | Environment variable that holds the API key. **Omit entirely** for local providers like Ollama. |
-| `providers.<name>.base_url` | string \| absent | absent | (3.21) An OpenAI-compatible endpoint (`https://host/v1`). When set, the model is sent there through genai's OpenAI adapter with the key from `api_key_env` (omit the key for a local server), instead of genai choosing the adapter and host from the model name. Any host that speaks the OpenAI chat API: LM Studio, vLLM, OpenRouter, Together, a company gateway. The model string identifies the provider at request time, so two providers may not list the same model string. Must start with `http://` or `https://`. |
+| `providers.<name>.base_url` | string \| absent | absent | (3.21) An OpenAI-compatible endpoint (`https://host/v1`). When set, the model is sent there through genai's OpenAI adapter with the key from `api_key_env` (omit the key for a local server), instead of genai choosing the adapter and host from the model name. Any host that speaks the OpenAI chat API: LM Studio, vLLM, OpenRouter, Together, a company gateway. The model string identifies the provider at request time, so two providers may not list the same model string. Must start with `http://` or `https://`. `inkhaven ai --resolve` (3.22) prints where every provider's requests go without sending anything. |
 | `auto_fallback` | bool | `true` | When the `default` provider's API key is unset, fall back to any other configured provider whose key IS available (or a keyless local provider). `false` fails with a clear error instead — for users who want the configured provider or nothing. |
 
 If `api_key_env` is set and that env var is unset at runtime, Inkhaven
@@ -1277,6 +1277,11 @@ via the file.  The HJSON `"trust"` value is the
 project author's declaration "I wrote these
 scripts" — recipients of a shared project should
 audit before keeping that value.
+
+`inkhaven doctor` (3.22) reports the outcome in its
+Scripting section and warns when the bootstrap or a
+Script node defines hooks the trust decision keeps
+from running.
 
 See [Tutorial 53](Tutorials/53-bund-trust-gate.md)
 and `Documentation/SECURITY_WARNING.md` §3.2.

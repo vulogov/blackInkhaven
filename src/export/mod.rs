@@ -30,6 +30,8 @@ pub mod bundle;
 pub mod docx;
 pub mod html;
 pub mod markdown;
+#[cfg(test)]
+mod probe;
 pub mod tex;
 
 use std::path::{Path, PathBuf};
@@ -97,10 +99,13 @@ pub fn assemble_typst_source_profiled(
     tag_filter: Option<&str>,
     profiles: &[(String, String)],
 ) -> Result<String> {
-    // TDOC-3 variables — loaded once; applied to every emitted body.
-    let variables = crate::config::Config::load_layered(&layout.config_path())
-        .map(|c| c.docs.variables)
-        .unwrap_or_default();
+    // TDOC-3 variables — loaded once; applied to every emitted body. The same
+    // config drives STRUCT-1 jinja rendering below.
+    let cfg = crate::config::Config::load_layered(&layout.config_path()).unwrap_or_default();
+    let variables = &cfg.docs.variables;
+    // 3.22 — `jinja` paragraphs render as the assembler renders them instead
+    // of shipping their template source.
+    let renderer = crate::assemble::ExportRenderer::new(layout, hierarchy);
     let tag_filter_norm =
         tag_filter.map(|t| t.trim().to_ascii_lowercase());
     let mut out = String::new();
@@ -137,6 +142,18 @@ pub fn assemble_typst_source_profiled(
         if node.kind != NodeKind::Paragraph {
             continue;
         }
+        // 3.22 — whole-project mode (no user book to scope to) used to walk
+        // every book, so Help, the Typst skeleton, Snippets and the
+        // companions' books came out as "the manuscript". System books are
+        // never manuscript prose.
+        if root_id.is_none()
+            && hierarchy
+                .ancestors(node)
+                .iter()
+                .any(|a| a.kind == NodeKind::Book && a.system_tag.is_some())
+        {
+            continue;
+        }
         // 1.2.6+: skip event paragraphs AND any paragraph whose
         // parent is the Timeline chapter — timeline data is
         // metadata about the manuscript, not manuscript prose.
@@ -167,14 +184,12 @@ pub fn assemble_typst_source_profiled(
         if !profile_matches(&node.tags, profiles) {
             continue;
         }
-        let Some(rel) = node.file.as_ref() else {
+        let Some(mut body) = renderer.render_file(layout, hierarchy, &cfg, node)? else {
             continue;
         };
-        let abs = layout.root.join(rel);
-        let mut body = std::fs::read_to_string(&abs)?;
         // TDOC-3 — resolve single-sourcing variables.
         if !variables.is_empty() {
-            for (k, v) in &variables {
+            for (k, v) in variables {
                 body = body.replace(&format!("{{{{{k}}}}}"), v);
             }
         }

@@ -51,7 +51,9 @@ Bund's VM keeps **two stacks**:
 
 - **The data stack** — where values sit. Most words operate here.
 - **The workbench** — a scratch area for intermediate values. Less
-  commonly used; most beginner code never touches it.
+  commonly used; most beginner code never touches it. In Inkhaven it
+  starts empty for every `Ctrl+Z E` run and every hook (3.22): a value
+  left behind by one script is never consumed by the next.
 
 In this tutorial "the stack" always means the data stack.
 
@@ -224,7 +226,7 @@ step succeeds:
 | `hook.on_delete` | `( uuid -- )` | each id in a deleted subtree |
 | `hook.on_status_promoted` | `( uuid from_status to_status -- )` | 1.2.4+: paragraph status changes (`Ctrl+B R` cycle OR auto-promote on goal hit). Status strings are lowercased (`napkin`, `first`, …, `ready`, `none`). |
 | `hook.on_goal_hit` | `( today_words daily_goal -- )` | 1.2.4+: project-wide `today_words` crosses `goals.daily_words` on the current day. Doesn't re-fire while still above the line — self-resets if the user dips back below. |
-| `hook.on_streak_break` | `( prev_streak_days -- )` | 1.2.4+: writing streak transitions from positive to zero (grace exhausted). Arg is the streak length at the moment of the break. |
+| `hook.on_streak_break` | `( prev_streak_days -- )` | 1.2.4+: writing streak transitions from positive to zero (grace exhausted). Arg is the streak length at the moment of the break. A day counts as missed only once it is over — an unwritten *today* is pending, so the hook fires after a midnight that closed a day with no writing, not at every midnight. |
 | `hook.on_streak_milestone` | `( milestone_days -- )` | 1.3.35+: current streak crosses 7 / 30 / 100 / 365 days upward. Fires once per crossing (the highest milestone newly reached); reopening a project already past a milestone doesn't re-fire. Informative celebration, never blocking. |
 | `hook.on_assemble` | `( uuid slug root_typ_path files_written -- )` | 1.2.4+: successful `Ctrl+B A` Book assembly. `root_typ_path` is the absolute path the user feeds to `typst compile`. |
 | `hook.on_take` | `( uuid slug pdf_dest -- )` | 1.2.4+: PDF copied to launch cwd by `Ctrl+B O` (extra formats may or may not have succeeded; `on_take` fires once the PDF lands). |
@@ -243,6 +245,14 @@ Or — better for anything non-trivial — put it in a Bund Script
 node inside the project tree (`Ctrl+Z N` to create one). Inkhaven
 `bund.eval`s every Script node at startup, after the inline
 bootstrap.
+
+Both the bootstrap and Script nodes run only in a **trusted**
+project: set `scripting.trust_decision: "trust"` or create
+`<project>/.inkhaven/trust` (see CONFIGURATION.md). In an untrusted
+project the hooks are never defined, so a save fires nothing and
+`.inkhaven.log` carries a `scripting.bootstrap NOT run` warning —
+if a hook "does nothing", check the trust decision first;
+`inkhaven doctor` says so in its Scripting section.
 
 A more useful save hook — warn when a paragraph mentions a
 Character name not in the Characters book (sketch):
@@ -662,7 +672,7 @@ and are deliberately *not* exposed. Every word also answers to its short alias
 | `ink.doctor.scan` | `store_read` | `( -- list )` | full project scan `{class, severity, path, detail}` |
 | `ink.backup.last` | `store_read` | `( -- dict \| NODATA )` | last-backup timestamp `{last_at}` |
 | `ink.backup.list` | `fs_read` | `( -- list )` | backup zips, newest first `{name, bytes, modified}` |
-| `ink.words` | `pure` | `( prefix -- list )` | registered `ink.*` words `{word, category}` starting with `prefix` ("" = all) — introspect the surface |
+| `ink.words` | `pure` | `( prefix -- list )` | registered `ink.*` words `{word, category, alias}` starting with `prefix` ("" = all) — introspect the surface; `alias` is the `ink.`-less short name, "" when bundcore or another word owns it (3.22) |
 
 **Opt-in writes (default-denied).** Enable with
 `scripting: { enabled_categories: ["store_write", "fs_write"] }`. Import bundle

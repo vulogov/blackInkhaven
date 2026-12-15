@@ -309,22 +309,37 @@ impl Calendar {
         let day = breakdown.get(self.index_of("day")).copied().unwrap_or(1);
         let hour = breakdown.get(self.index_of("hour")).copied().unwrap_or(0);
 
-        let epoch_token = if year >= 0 {
-            self.cfg.epoch_label.clone()
-        } else {
-            self.cfg.epoch_before_label.clone()
-        };
         // `checked_abs` avoids the i64::MIN overflow (`.abs()` wraps to MIN in
         // release, which would render a negative year magnitude).
         let year_abs = year.checked_abs().unwrap_or(i64::MAX);
+        // 3.22 — a pre-epoch year on a calendar with no before-label (the
+        // gregorian preset, every custom calendar that leaves it empty) used
+        // to render as a bare magnitude: `-1.1.1` → `1.1.1`, and the editor's
+        // edit prompt re-parsed that as year 1. Keep the sign.
+        let year_text = if year < 0 && self.cfg.epoch_before_label.is_empty() {
+            format!("-{year_abs}")
+        } else {
+            year_abs.to_string()
+        };
+        // When the format carries both placeholders each gets its own label
+        // (the other is blank); a single `{epoch_label}` keeps the old
+        // behaviour of showing whichever label applies.
+        let both = self.cfg.display_format.contains("{epoch_before_label}");
+        let (pos_token, neg_token) = if year >= 0 {
+            (self.cfg.epoch_label.as_str(), "")
+        } else if both {
+            ("", self.cfg.epoch_before_label.as_str())
+        } else {
+            (self.cfg.epoch_before_label.as_str(), "")
+        };
 
         // Substitute placeholders, then truncate by precision.
         // We render the full string then strip everything
         // after the precision's slot to keep things simple.
         let mut out = self.cfg.display_format.clone();
-        out = out.replace("{year}", &year_abs.to_string());
-        out = out.replace("{epoch_label}", &epoch_token);
-        out = out.replace("{epoch_before_label}", &epoch_token);
+        out = out.replace("{year}", &year_text);
+        out = out.replace("{epoch_label}", pos_token);
+        out = out.replace("{epoch_before_label}", neg_token);
         out = out.replace("{day}", &day.to_string());
         out = out.replace("{hour}", &format!("{hour:02}"));
         out = out.replace(
@@ -489,73 +504,101 @@ impl Calendar {
             input: s.to_owned(),
             hint: format!("can't parse year segment `{year_str}`"),
         })?;
-        let year = if is_before { -year.abs() } else { year };
+        let year_abs = year.checked_abs().unwrap_or(i64::MAX);
+        let year = if is_before { -year_abs } else { year };
 
         // Walk dotted segments under the year.
-        let mut segments: Vec<&str> =
+        let segments: Vec<&str> =
             body.split('.').map(str::trim).filter(|s| !s.is_empty()).collect();
-        // First segment after the year is the month, then
-        // day, then hour. Each is either numeric or a name
-        // (month-name / season-name at month slot).
-        let mut month: i64 = 1;
-        let mut day: i64 = 1;
-        let mut hour: i64 = 0;
         // Default precision = the top-most defined unit.
         // For sols (only `day`) the input `Sol 5` is a Day
         // statement, not a Year statement.
         let mut precision = self.top_unit_precision();
 
-        if let Some(month_seg) = segments.first().copied() {
-            // Try season name first (so "1A.spring" precision = Season).
-            if let Some(season) = self.season_by_name_prefix(month_seg) {
-                month = season.start_month as i64;
-                day = 1;
-                segments.remove(0);
-                precision = Precision::Season;
-            } else if let Some(month_idx) = self.month_index_by_name(month_seg) {
-                month = month_idx as i64;
-                segments.remove(0);
-                precision = Precision::Month;
-            } else if let Ok(n) = month_seg.parse::<i64>() {
-                month = n;
-                segments.remove(0);
-                precision = Precision::Month;
-            } else {
+        // 3.22 — segments follow the configured unit stack, largest unit
+        // first (`[day, month, year]` → month, then day). The slots used to
+        // be hard-coded as month/day/hour, so a stack without a month
+        // (`[day, year]`, a day-of-year calendar) parsed its day segment as a
+        // month that contributed nothing. Values are checked against the
+        // parent's `per_parent`: `2024.13.1` and `2024.2.0` are errors, not
+        // a silent roll into the next month.
+        let top_idx = self.cfg.units.len().saturating_sub(1);
+        let lower: Vec<usize> = (0..top_idx).rev().collect();
+        let gregorian = self.cfg.preset.trim().eq_ignore_ascii_case("gregorian");
+        let mut values: Vec<(usize, i64)> = Vec::with_capacity(lower.len());
+        let mut hour: Option<i64> = None;
+        for (si, seg) in segments.iter().enumerate() {
+            let Some(&uidx) = lower.get(si) else {
+                // One sub-base segment is the clock hour when the base unit
+                // is a day. It carries precision only (no `hour` unit → no
+                // ticks), as before.
+                let base_is_day = self.cfg.units.first().is_some_and(|u| u.name == "day");
+                if hour.is_none() && si == lower.len() && base_is_day {
+                    let n: i64 = seg.parse().map_err(|_| ParseError {
+                        input: s.to_owned(),
+                        hint: format!("can't parse hour segment `{seg}`"),
+                    })?;
+                    if !(0..24).contains(&n) {
+                        return Err(ParseError {
+                            input: s.to_owned(),
+                            hint: format!("hour {n} is out of range 0..=23"),
+                        });
+                    }
+                    hour = Some(n);
+                    precision = Precision::Hour;
+                    continue;
+                }
                 return Err(ParseError {
                     input: s.to_owned(),
                     hint: format!(
-                        "unknown month/season name `{month_seg}` (try numeric form, e.g. `{year}.3`)"
+                        "trailing segments `{}` not understood",
+                        segments[si..].join(".")
                     ),
                 });
+            };
+            let unit_name = self.cfg.units[uidx].name.as_str();
+            let value: i64 = if unit_name == "month" {
+                // Try season name first (so "1A.spring" precision = Season).
+                if let Some(season) = self.season_by_name_prefix(seg) {
+                    precision = Precision::Season;
+                    season.start_month as i64
+                } else if let Some(month_idx) = self.month_index_by_name(seg) {
+                    precision = Precision::Month;
+                    month_idx as i64
+                } else if let Ok(n) = seg.parse::<i64>() {
+                    precision = Precision::Month;
+                    n
+                } else {
+                    return Err(ParseError {
+                        input: s.to_owned(),
+                        hint: format!(
+                            "unknown month/season name `{seg}` (try numeric form, e.g. `{year}.3`)"
+                        ),
+                    });
+                }
+            } else {
+                let n: i64 = seg.parse().map_err(|_| ParseError {
+                    input: s.to_owned(),
+                    hint: format!("can't parse {unit_name} segment `{seg}`"),
+                })?;
+                precision = precision_for_unit(unit_name);
+                n
+            };
+            // How many of this unit make one of the unit above it.
+            let per = self.cfg.units[uidx + 1].per_parent as i64;
+            // The gregorian preset approximates every month at 30 days;
+            // real dates run to the 31st, which keeps rolling over as before.
+            let max = if gregorian && uidx == 0 { per.max(31) } else { per };
+            if value < 1 || (per > 0 && value > max) {
+                return Err(ParseError {
+                    input: s.to_owned(),
+                    hint: format!("{unit_name} {value} is out of range 1..={max}"),
+                });
             }
-        }
-        if let Some(day_seg) = segments.first().copied() {
-            let n: i64 = day_seg.parse().map_err(|_| ParseError {
-                input: s.to_owned(),
-                hint: format!("can't parse day segment `{day_seg}`"),
-            })?;
-            day = n;
-            segments.remove(0);
-            // Day overrides Season precision (user got specific).
-            precision = Precision::Day;
-        }
-        if let Some(hour_seg) = segments.first().copied() {
-            let n: i64 = hour_seg.parse().map_err(|_| ParseError {
-                input: s.to_owned(),
-                hint: format!("can't parse hour segment `{hour_seg}`"),
-            })?;
-            hour = n;
-            segments.remove(0);
-            precision = Precision::Hour;
-        }
-        if !segments.is_empty() {
-            return Err(ParseError {
-                input: s.to_owned(),
-                hint: format!("trailing segments `{}` not understood", segments.join(".")),
-            });
+            values.push((uidx, value));
         }
 
-        let ticks = self.compose(year, month, day, hour)?;
+        let ticks = self.compose(year, &values, hour)?;
         Ok((TimelinePoint(ticks), precision))
     }
 
@@ -607,22 +650,19 @@ impl Calendar {
         }
     }
 
+    /// `top_value` is the value of the TOP unit of the stack (the year for a
+    /// full calendar; the day for sols). `lower` carries `(unit index,
+    /// 1-based value)` for the units below it; `hour` is the optional clock
+    /// hour, which only contributes ticks when an `hour` unit exists.
     fn compose(
         &self,
-        year: i64,
-        month: i64,
-        day: i64,
-        hour: i64,
+        top_value: i64,
+        lower: &[(usize, i64)],
+        hour: Option<i64>,
     ) -> Result<i64, ParseError> {
-        // The "year" value is actually the value at the TOP
-        // of the unit stack. For sols (only `day` defined)
-        // the user's input `Sol 5` maps to a day value of 5,
-        // not a year value of 5 with no smaller units.
-        // Walk the stack top→bottom and place inputs.
         let top_idx = self.cfg.units.len().saturating_sub(1);
         let top_ticks = self.ticks_per.get(top_idx).copied().unwrap_or(1);
 
-        let top_value = year;
         if top_value == 0 {
             return Err(ParseError {
                 input: format!("{top_value}"),
@@ -630,29 +670,40 @@ impl Calendar {
                     .into(),
             });
         }
-        // Below-the-top inputs (month / day / hour) only
-        // matter when those units exist in the stack.
-        let ticks_per_month = self.ticks_per("month").unwrap_or(0);
-        let ticks_per_day = self.ticks_per("day").unwrap_or(0);
-        let ticks_per_hour = self.ticks_per("hour").unwrap_or(0);
-        let m0 = (month - 1).max(0);
-        let d0 = (day - 1).max(0);
-        let h0 = hour.max(0);
-        let within = ticks_per_month.saturating_mul(m0)
-            + ticks_per_day.saturating_mul(d0)
-            + ticks_per_hour.saturating_mul(h0);
+        // Every step saturates: absurd segment values from a text field must
+        // not overflow (debug panic / release wrap) — they were already
+        // range-checked, this is belt and braces.
+        let mut within: i64 = 0;
+        for &(idx, value) in lower {
+            let per = self.ticks_per.get(idx).copied().unwrap_or(0);
+            within = within.saturating_add(per.saturating_mul((value - 1).max(0)));
+        }
+        if let Some(h) = hour {
+            let per_hour = self.ticks_per("hour").unwrap_or(0);
+            within = within.saturating_add(per_hour.saturating_mul(h.max(0)));
+        }
 
         if top_value > 0 {
-            // M10 — saturating_add: a large year × a multi-unit calendar
-            // (big `ticks_per`) could otherwise overflow the plain `+`
-            // (debug panic / release wrap to a wrong tick).
             Ok(top_ticks.saturating_mul(top_value - 1).saturating_add(within))
         } else {
             // Negative top: ticks fall in
             // [-top_ticks*|n|, -top_ticks*(|n|-1) )
-            let base = -(top_ticks.saturating_mul(top_value.abs()));
+            let magnitude = top_value.checked_abs().unwrap_or(i64::MAX);
+            let base = top_ticks.saturating_mul(magnitude).saturating_neg();
             Ok(base.saturating_add(within))
         }
+    }
+}
+
+/// The precision a segment for `unit` states. Unknown custom names count
+/// as day-fine statements.
+fn precision_for_unit(unit: &str) -> Precision {
+    match unit {
+        "hour" => Precision::Hour,
+        "week" => Precision::Week,
+        "month" => Precision::Month,
+        "year" => Precision::Year,
+        _ => Precision::Day,
     }
 }
 
@@ -1008,6 +1059,74 @@ mod tests {
         let (lo, hi) = c.fuzz_window(p, Precision::Year);
         assert_eq!(hi.0 - lo.0, 360); // 12 months * 30 days
         assert!(p.0 >= lo.0 && p.0 < hi.0);
+    }
+
+    #[test]
+    fn negative_years_keep_their_sign_without_a_before_label() {
+        // 3.22 — gregorian has no epoch labels: `-1.1.1` used to format as
+        // `1.1.1` and re-parse as year 1 (the editor's edit prompt does
+        // exactly that round trip).
+        let c = gregorian();
+        let (p, prec) = c.parse("-1.1.1").unwrap();
+        assert_eq!(p, TimelinePoint(-360));
+        let s = c.format(p, prec);
+        assert_eq!(s, "-1.1.1");
+        assert_eq!(c.parse(&s).unwrap().0, p);
+    }
+
+    #[test]
+    fn segments_follow_the_unit_stack() {
+        // A day-of-year calendar: `[day, year]`, no month unit.
+        let c = Calendar::from_config(CalendarConfig {
+            preset: "custom".into(),
+            base_unit: "day".into(),
+            units: vec![
+                UnitDef { name: "day".into(), per_parent: 0, names: vec![] },
+                UnitDef { name: "year".into(), per_parent: 365, names: vec![] },
+            ],
+            ..Default::default()
+        });
+        let (p, prec) = c.parse("1.100").unwrap();
+        assert_eq!(p, TimelinePoint(99));
+        assert_eq!(prec, Precision::Day);
+        assert_eq!(c.format(p, prec), "1.100");
+        assert_eq!(c.parse(&c.format(p, prec)).unwrap().0, p);
+        // Too many segments for the stack is an error, not silence.
+        assert!(c.parse("1.100.5.3").is_err());
+    }
+
+    #[test]
+    fn out_of_range_segments_are_refused() {
+        let c = custom_aerin();
+        assert!(c.parse("1A.13.1").unwrap_err().hint.contains("month 13"));
+        assert!(c.parse("1A.2.31").unwrap_err().hint.contains("day 31"));
+        assert!(c.parse("1A.0.1").is_err());
+        assert!(c.parse("1A.-3.-7").is_err());
+        // The gregorian preset approximates 30-day months but real dates
+        // reach the 31st; that still parses (and rolls over, as before).
+        let g = gregorian();
+        assert_eq!(g.parse("2024.1.31").unwrap().0, g.parse("2024.2.1").unwrap().0);
+        assert!(g.parse("2024.13.1").is_err());
+        assert!(g.parse("2024.1.32").is_err());
+        // Absurd values from a text field neither panic nor overflow.
+        assert!(g.parse("1.9223372036854775807.9223372036854775807").is_err());
+        assert!(g.parse("-9223372036854775808.1.1").is_ok());
+    }
+
+    #[test]
+    fn two_epoch_placeholders_get_their_own_label() {
+        let mut cfg = CalendarConfig {
+            preset: "custom".into(),
+            epoch_label: "A".into(),
+            epoch_before_label: "BA".into(),
+            display_format: "{year}{epoch_label}{epoch_before_label}.{month}.{day}".into(),
+            ..Default::default()
+        };
+        cfg.units = custom_aerin().cfg.units.clone();
+        let c = Calendar::from_config(cfg);
+        assert_eq!(c.format(TimelinePoint(0), Precision::Day), "1A.1.1");
+        assert_eq!(c.format(TimelinePoint(-360), Precision::Day), "1BA.1.1");
+        assert_eq!(c.parse("1BA.1.1").unwrap().0, TimelinePoint(-360));
     }
 
     #[test]

@@ -86,7 +86,7 @@ pub fn run(
     );
 
     // ── gather chapters ───────────────────────────────
-    let chapter_texts = collect_chapter_texts(&store, &h, &book)?;
+    let chapter_texts = collect_chapter_texts(&store, &h, &cfg, &book)?;
     if chapter_texts.is_empty() {
         return Err(Error::Store(format!(
             "audiobook: `{}` has no chapters with prose to read",
@@ -206,15 +206,18 @@ fn fmt_duration(secs: f64) -> String {
 fn collect_chapter_texts(
     store: &Store,
     h: &Hierarchy,
+    cfg: &Config,
     book: &Node,
 ) -> Result<Vec<(String, String)>> {
+    // 3.22 — a `jinja` paragraph is read aloud as rendered, not as its source.
+    let renderer = crate::assemble::ExportRenderer::new(store.layout(), h);
     let mut out = Vec::new();
     for chapter in h.children_of(Some(book.id)) {
-        if chapter.kind != NodeKind::Chapter {
+        if chapter.kind != NodeKind::Chapter || crate::cli::book_walk::is_timeline_chapter(chapter) {
             continue;
         }
         let mut prose = String::new();
-        append_branch_prose(store, h, chapter, &mut prose)?;
+        append_branch_prose(store, h, cfg, &renderer, chapter, &mut prose)?;
         let prose = prose.trim().to_string();
         if !prose.is_empty() {
             out.push((crate::cli::epub::clean_title(&chapter.title), prose));
@@ -238,11 +241,15 @@ fn collect_chapter_texts(
 fn append_branch_prose(
     store: &Store,
     h: &Hierarchy,
+    cfg: &Config,
+    renderer: &crate::assemble::ExportRenderer,
     branch: &Node,
     prose: &mut String,
 ) -> Result<()> {
     for child in h.children_of(Some(branch.id)) {
         match child.kind {
+            // 3.22 — timeline events are never read aloud.
+            NodeKind::Paragraph if child.event.is_some() => {}
             NodeKind::Paragraph => {
                 let bytes = store
                     .get_content(child.id)
@@ -254,6 +261,7 @@ fn append_branch_prose(
                     })?
                     .unwrap_or_default();
                 let raw = String::from_utf8_lossy(&bytes);
+                let raw = renderer.render(store.layout(), h, cfg, child, &raw)?;
                 let plain = audiobook::typst_to_plain(&raw);
                 if !plain.trim().is_empty() {
                     if !prose.is_empty() {
@@ -263,7 +271,7 @@ fn append_branch_prose(
                 }
             }
             NodeKind::Subchapter => {
-                append_branch_prose(store, h, child, prose)?;
+                append_branch_prose(store, h, cfg, renderer, child, prose)?;
             }
             _ => {}
         }

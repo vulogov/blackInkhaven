@@ -1636,7 +1636,7 @@ impl super::App {
                     // (the trigger has been
                     // consumed; user re-types
                     // explicitly).
-                    match crate::scripting::eval(program) {
+                    match self.scripting_eval(program) {
                         Ok(output) => match output.top {
                             Some(v) => crate::scripting::format_value(&v),
                             None => output.stdout,

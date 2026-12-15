@@ -56,6 +56,26 @@ fn defined_slugs(h: &Hierarchy) -> Vec<String> {
         .collect()
 }
 
+/// 3.22 — snippet slugs defined more than once (`(slug, [paths])`). Slugs are
+/// only unique among siblings, but the sidecar is flat (`snippets/<slug>.typ`),
+/// so two snippets with one slug under different chapters cannot both be
+/// included — the assembler refuses to build until one is renamed.
+fn duplicate_slugs(h: &Hierarchy) -> Vec<(String, Vec<String>)> {
+    let Some(book) = h
+        .iter()
+        .find(|n| n.kind == NodeKind::Book && n.system_tag.as_deref() == Some(SYSTEM_TAG_SNIPPETS))
+    else {
+        return Vec::new();
+    };
+    let mut by_slug: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for n in h.collect_subtree(book.id).into_iter().filter_map(|id| h.get(id)) {
+        if n.kind == NodeKind::Paragraph {
+            by_slug.entry(n.slug.clone()).or_default().push(h.slug_path(n));
+        }
+    }
+    by_slug.into_iter().filter(|(_, paths)| paths.len() > 1).collect()
+}
+
 /// Every `#include` snippet reference across user books, with its location.
 struct Reference {
     path: String,
@@ -166,6 +186,7 @@ fn check(project: &Path, book: Option<&str>, json: bool) -> Result<()> {
     } else {
         Vec::new()
     };
+    let duplicates = duplicate_slugs(&h);
 
     if json {
         let mut s = String::from("{\n  \"missing\": [");
@@ -193,11 +214,28 @@ fn check(project: &Path, book: Option<&str>, json: bool) -> Result<()> {
         if !orphaned.is_empty() {
             s.push_str("\n  ");
         }
+        s.push_str("],\n  \"duplicates\": [");
+        for (i, (slug, paths)) in duplicates.iter().enumerate() {
+            if i > 0 {
+                s.push(',');
+            }
+            let paths: Vec<String> = paths.iter().map(|p| json_str(p)).collect();
+            s.push_str(&format!("\n    {{ \"slug\": {}, \"paths\": [{}] }}", json_str(slug), paths.join(", ")));
+        }
+        if !duplicates.is_empty() {
+            s.push_str("\n  ");
+        }
         s.push_str("]\n}");
         println!("{s}");
-    } else if missing.is_empty() && orphaned.is_empty() {
-        println!("snippets check: OK — every #include resolves; no orphans.");
+    } else if missing.is_empty() && orphaned.is_empty() && duplicates.is_empty() {
+        println!("snippets check: OK — every #include resolves; no orphans; no duplicate slugs.");
     } else {
+        if !duplicates.is_empty() {
+            println!("snippets check: {} duplicate slug(s) — the assembler refuses to build until one is renamed:", duplicates.len());
+            for (slug, paths) in &duplicates {
+                println!("  {slug}: {}", paths.join(", "));
+            }
+        }
         if !missing.is_empty() {
             println!("snippets check: {} missing reference(s):", missing.len());
             for r in &missing {
@@ -214,8 +252,9 @@ fn check(project: &Path, book: Option<&str>, json: bool) -> Result<()> {
         }
     }
 
-    // Missing references are errors (exit 1); orphans are warnings (exit 0).
-    if missing.is_empty() {
+    // Missing references and duplicate slugs are errors (exit 1); orphans are
+    // warnings (exit 0).
+    if missing.is_empty() && duplicates.is_empty() {
         Ok(())
     } else {
         std::process::exit(1);

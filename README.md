@@ -27,39 +27,43 @@ one HJSON line away.
 
 ![Inkhaven screenshot](screen.png)
 
-## Latest release · 3.21.0 — Every Answer Checked
+## Latest release · 3.22.0 — Every Save Counted
 
-3.21.0 turns the verification track from the keys to the answers: the vector
-search, the AI chat, the three companion TUIs and the Bund words the
-documentation names are each probed against what they promise, and one
-feature lands — an optional `base_url` per LLM provider. No new dependency,
-no new store, warning-free in everything touched:
+3.22.0 closes the verification track by probing what the editor keeps: the
+writing streak, every export, the lifecycle hooks, the doctor and every
+mutating CLI command. The streak had read 0 for months, jinja paragraphs
+shipped as template source, Scrivener 3 imports landed empty — all fixed, with
+a stability pass behind them. No new dependency, no new store:
 
-- **Search finds the nearest neighbour** — HNSW missed it (the `:meta`
-  vectors saturate the graph), so a project under 20 000 vectors is searched
-  exactly; Facts, Book RAG, Help and similar-paragraph searches are scoped
-  inside the vector walk instead of post-filtering a global pool; a changed
-  embedding width is refused and `reindex` rebuilds the index.
-- **The chat does what the reference says** — `t` prepends below the
-  heading, Book is a sticky scope, cancel disarms the waiting flow, `Esc`
-  keeps a finished reply, the `/` picker closes and `/name extra words`
-  sends directly, the fullscreen history pins by wrapped rows.
-- **Any OpenAI-compatible host** — `providers.<name>.base_url` routes a
-  provider's model to vLLM, LM Studio, OpenRouter, Together or a gateway
-  with the key from `api_key_env`.
-- **The companions answer every key** — `inkhaven research`, `linguistic`
-  and `worldbuilder` are probed through every pane, overlay and map tool;
-  `Enter` folds a chapter, error turns are no longer remembered or replayed,
-  `Esc` does not quit, and `inkhaven linguistic` is documented at last.
-- **Every documented Bund word exists** and every `ink.*` word answers to
-  its short alias — two default-suite tests; six stale words fixed, 133
-  aliases registered.
+- **The streak counts** — a float division binned every writing day as a
+  DOUBLE the reader dropped; midnight is noticed with the editor open, an
+  unwritten today is pending rather than missed, history begins at the first
+  baseline, and a multi-select status cycle reaches the ledger and the hook.
+- **Exports are what the build shows** — `jinja` paragraphs render in every
+  export; `#image`, `#include`, `#set` and the other Typst directives never
+  reach an EPUB, DOCX or audiobook reader; the Timeline chapter stays out;
+  duplicate snippet slugs, bad bibliography keys and colliding HTML assets
+  refuse or rename instead of silently overwriting;
+  `inkhaven epub --paragraph-headings` keeps the scene titles.
+- **Hooks see the editor** — every hook fire enters the App guard so
+  `ink.editor.*` works inside a lambda, the workbench is drained after each
+  eval, and a hook touching the store no longer deadlocks the TUI;
+  `inkhaven doctor` says when the trust decision keeps hooks from running.
+- **Four more doctor sections and four small commands** — project scan,
+  Scripting, AI providers and Progress in the plain doctor;
+  `inkhaven event set`, `inkhaven snapshots prune`, `inkhaven ai --resolve`
+  (where a request would go, without sending one) and a startup notice when
+  the default provider's key is unset.
+- **Stability pass** — image nodes import again (EISDIR), `delete_subtree`
+  stays inside `books/`, failed embeds and reorders roll back, replace-all
+  cannot loop, Scrivener 3 packages are found, timeline years keep their
+  sign, 33 footers clamp on tiny terminals. Eleven new ignored probes.
 
-Read the full notes: [`Documentation/RELEASE_NOTES/3.21.0.md`](Documentation/RELEASE_NOTES/3.21.0.md).
-Behaviour changes are listed there under *Upgrade notes* (exact search
-ranking, the embedding-width refusal, `Esc` in the AI pane and in
-`inkhaven linguistic`, `Enter` on a research chapter); existing projects open
-unchanged.
+Read the full notes: [`Documentation/RELEASE_NOTES/3.22.0.md`](Documentation/RELEASE_NOTES/3.22.0.md).
+Behaviour changes are listed there under *Upgrade notes* (the streak value,
+directives dropped from reader exports, a build refusing duplicate snippet
+slugs, the drained workbench, `inkhaven ai` exit status, `?` in the
+companions); existing projects open unchanged.
 
 **Stable baseline · 3.0.0.** 3.0.0 remains the stable, maintained edition — the
 intelligence suite that watches, reads, and remembers itself (SEMNET → GRAPHMIND →

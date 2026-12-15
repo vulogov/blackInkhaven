@@ -834,7 +834,10 @@ impl ResearchApp {
         // Globals (only reached for unconsumed keys outside the text prompt).
         match key.code {
             KeyCode::Char('q') => self.should_quit = true,
-            KeyCode::Char('?') => self.show_hints = !self.show_hints,
+            // 3.22 — `?` opens the quick reference in every companion;
+            // Ctrl+B h stays as the older alias. The hints bar follows
+            // `research.show_keybind_hints`.
+            KeyCode::Char('?') => self.show_help = true,
             _ => {}
         }
     }
@@ -1088,6 +1091,10 @@ impl ResearchApp {
         self.query = TextArea::default();
         self.prompt_history_idx = None;
         self.chat_scroll = 0;
+        // 3.22 — the status line belongs to this submission: a command that
+        // answers in the chat (`/sources`, `/import`, `/stale`…) used to leave
+        // the previous command's status on screen.
+        self.status_message = None;
 
         if let Some(cmd) = super::command::parse(&text) {
             self.dispatch_command(cmd);

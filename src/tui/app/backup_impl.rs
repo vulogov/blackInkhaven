@@ -31,6 +31,14 @@ impl super::App {
         terminal: &mut Terminal<B>,
     ) {
         let layout = ProjectLayout::new(self.store.project_root());
+        // 3.22 — flush and checkpoint first: the archive copies the DuckDB
+        // files and their WALs byte for byte, so un-checkpointed edits were
+        // missing from a manual backup and a checkpoint running on the
+        // background thread could be captured mid-rewrite.
+        if let Err(e) = self.store.sync().and_then(|_| self.store.checkpoint()) {
+            self.status = format!("Backup failed: checkpoint before backup: {e:#}");
+            return;
+        }
         match run_manual_backup(terminal, &layout, &self.cfg) {
             Ok(path) => {
                 self.status = format!("Backup OK · {}", path.display());

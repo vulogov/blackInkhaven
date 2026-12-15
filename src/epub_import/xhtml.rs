@@ -312,11 +312,18 @@ fn heading_level(local: &[u8]) -> usize {
 /// are written separately and aren't escaped.
 fn escape_typst(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
+    // 3.22 — also `[`/`]` (an unmatched `]` is a syntax error, and table
+    // cells are wrapped in `[…]`) and the second `/` of `//` (a line comment
+    // that swallowed the rest of a URL's line).
+    let mut prev = '\0';
     for c in s.chars() {
-        if matches!(c, '\\' | '#' | '*' | '_' | '`' | '$' | '@' | '<' | '>') {
+        if matches!(c, '\\' | '#' | '*' | '_' | '`' | '$' | '@' | '<' | '>' | '[' | ']')
+            || (c == '/' && prev == '/')
+        {
             out.push('\\');
         }
         out.push(c);
+        prev = c;
     }
     out
 }
@@ -428,6 +435,13 @@ fn collect_footnotes(xhtml: &str) -> std::collections::BTreeMap<String, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn urls_and_brackets_are_escaped_for_typst() {
+        let typ = xhtml_to_typst("<p>See https://x.y/z and a ] bracket</p>");
+        assert!(typ.contains("https:/\\/x.y/z"), "{typ}");
+        assert!(typ.contains("a \\] bracket"), "{typ}");
+    }
 
     #[test]
     fn headings_paragraphs_and_inline() {

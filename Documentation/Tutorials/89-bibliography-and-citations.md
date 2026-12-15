@@ -50,7 +50,10 @@ the schema:
 
 The only required field is `key` — a keyless draft is simply skipped at compile
 time. Cite keys follow Typst's grammar: start with a letter, then letters,
-digits, `_ : -` (`smith2024`, `doe:2023b`, `nguyen-1999`).
+digits, `_ : -` (`smith2024`, `doe:2023b`, `nguyen-1999`). An entry whose key
+breaks that grammar (`Smith 2020`, a comma, a brace) or repeats an earlier
+entry's key is left out of `sources.bib` instead of breaking the whole
+bibliography; `inkhaven sources check` names each one.
 
 ## 2. Adding entries
 
@@ -115,6 +118,9 @@ sources check: 1 undefined citation key(s) of 3 (scope: all entries):
 
 Define them in the Sources book (or fix the @key spelling).
 ```
+
+The same report lists Sources entries the bibliography will skip — an invalid
+or duplicate key — by title, and exits non-zero for those too.
 
 Add `--json` for a machine-readable report, `--book-name` to scope to one book.
 

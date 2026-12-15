@@ -105,7 +105,7 @@ pub fn run(
                     "note: EPUB uses the full-book exporter — --status / --tag / --profile / --blind don't apply here."
                 );
             }
-            crate::cli::epub::run(project, book_name, output, None, None)
+            crate::cli::epub::run(project, book_name, output, None, None, false)
         }
         ExportFormat::Html => {
             // `--eject-templates <dir>` scaffolds the bundled defaults and exits.
@@ -311,7 +311,8 @@ const STATUS_LADDER: &[&str] = &[
 fn write_typst(combined: &str, output: Option<&Path>) -> Result<()> {
     match output {
         Some(path) => {
-            std::fs::write(path, combined.as_bytes()).map_err(Error::Io)?;
+            std::fs::write(path, combined.as_bytes())
+                .map_err(|e| Error::Store(format!("write {}: {e}", path.display())))?;
             eprintln!("wrote {} bytes to {}", combined.len(), path.display());
         }
         None => {
@@ -336,7 +337,8 @@ fn write_pdf(combined: &str, output: Option<&Path>) -> Result<()> {
     // Write the intermediate .typ alongside the requested PDF so the user can
     // inspect / re-compile manually if something is off.
     let typ_path: PathBuf = output.with_extension("typ");
-    std::fs::write(&typ_path, combined.as_bytes()).map_err(Error::Io)?;
+    std::fs::write(&typ_path, combined.as_bytes())
+        .map_err(|e| Error::Store(format!("write {}: {e}", typ_path.display())))?;
 
     let status = Command::new("typst")
         .arg("compile")

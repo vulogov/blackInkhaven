@@ -27,7 +27,7 @@ use crate::store::Store;
 /// Walk the hierarchy and total words per **user** book (system books are
 /// inkhaven internals, never manuscript content). Mirrors the TUI's
 /// `compute_word_totals_now` so the CLI and the modal agree to the word.
-fn live_totals(layout: &ProjectLayout, h: &Hierarchy) -> LiveTotals {
+pub(crate) fn live_totals(layout: &ProjectLayout, h: &Hierarchy) -> LiveTotals {
     let mut per_book: HashMap<Uuid, i64> = HashMap::new();
     let mut book_titles: HashMap<Uuid, String> = HashMap::new();
     let mut book_slugs: HashMap<Uuid, String> = HashMap::new();

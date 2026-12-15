@@ -76,6 +76,10 @@ pub fn run(
         (parent, position)
     };
 
+    if let Some(p) = parent {
+        super::delete::refuse_inside_help(&hierarchy, p)?;
+    }
+
     let node = store.create_node(
         &cfg,
         &hierarchy,

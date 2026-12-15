@@ -105,6 +105,7 @@ mod tests {
 
     fn item(kind: &str, title: &str) -> BinderItem {
         BinderItem {
+            raw_id: String::new(),
             uuid: Uuid::nil(),
             kind: kind.into(),
             title: title.into(),

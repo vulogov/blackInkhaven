@@ -224,6 +224,8 @@ pub(crate) struct WorldbuilderApp {
     pub(super) should_quit: bool,
     pub(super) status: String,
     pub(super) show_hints: bool,
+    /// 3.22 — the `?` quick-reference overlay; any key closes it.
+    pub(super) show_help: bool,
     pub(super) theme: Theme,
 }
 
@@ -314,6 +316,7 @@ impl WorldbuilderApp {
             should_quit: false,
             status: initial_status,
             show_hints: true,
+            show_help: false,
             theme,
         };
         app.refresh_plausibility();
@@ -391,6 +394,11 @@ impl WorldbuilderApp {
         // Universal quit.
         if ctrl && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('q')) {
             self.should_quit = true;
+            return;
+        }
+        // 3.22 — the quick-reference overlay swallows the key that closes it.
+        if self.show_help {
+            self.show_help = false;
             return;
         }
         // MAPED-P2 — a landmark name-entry prompt swallows all input.
@@ -1943,8 +1951,9 @@ impl WorldbuilderApp {
     /// was consumed.
     fn common_pane_key(&mut self, key: KeyEvent) -> bool {
         match key.code {
+            // 3.22 — `?` opens the quick reference in every companion.
             KeyCode::Char('?') => {
-                self.show_hints = !self.show_hints;
+                self.show_help = true;
                 true
             }
             KeyCode::Char('q') => {
@@ -2042,8 +2051,12 @@ impl WorldbuilderApp {
             }
             KeyCode::Char('F') if is_facts => {
                 self.facts_filter_world = !self.facts_filter_world;
+                self.rebuild_facts_tree();
+                let shown = self.facts_tree.rows().iter().filter(|r| {
+                    self.hierarchy.get(r.id).is_some_and(|n| n.kind == crate::store::NodeKind::Paragraph)
+                }).count();
                 self.status = if self.facts_filter_world {
-                    "filter: fact:world only".into()
+                    format!("filter: fact:world only — {shown} fact(s) shown · F to clear")
                 } else {
                     "filter off".into()
                 };
@@ -2054,6 +2067,17 @@ impl WorldbuilderApp {
                 self.reject_or_stub_edit(is_facts);
             }
             _ => {}
+        }
+    }
+
+    /// Rebuild the Facts tree rows, honouring the `F` filter (3.22): with it
+    /// on, only `fact:world`-tagged facts and the branches that hold them.
+    pub(super) fn rebuild_facts_tree(&mut self) {
+        if self.facts_filter_world {
+            let keep = |n: &crate::store::node::Node| n.tags.iter().any(|t| t == FACT_WORLD_TAG);
+            self.facts_tree.rebuild_filtered(&self.hierarchy, &keep);
+        } else {
+            self.facts_tree.rebuild(&self.hierarchy);
         }
     }
 
@@ -2411,7 +2435,7 @@ impl WorldbuilderApp {
     fn reload_hierarchy(&mut self) {
         if let Ok(h) = Hierarchy::load(&self.store) {
             self.hierarchy = h;
-            self.facts_tree.rebuild(&self.hierarchy);
+            self.rebuild_facts_tree();
             self.world_tree.rebuild(&self.hierarchy);
         }
     }
