@@ -651,6 +651,157 @@ fn research_probe() {
         reset(&mut app);
         out.push("[CONFIRM] Tab fields · title is one line · Ctrl+S inserts · Esc discards · empty body refused".into());
 
+        // ── 3.23 GUARDS: /clear + second query + /fact while a stream is live ─
+        // Hold a stream open by hand: a receiver whose sender we keep alive, fed
+        // to a `streaming` turn exactly as `start_query` would wire it.
+        reset(&mut app);
+        let (tx_hold, rx_hold) = mpsc::unbounded_channel::<StreamMsg>();
+        let mut held = ChatTurn::new("held question".into());
+        held.streaming = true;
+        app.chat_history.push(held);
+        app.streaming_turn = Some(app.chat_history.len() - 1);
+        app.stream_rx = Some(rx_hold);
+        let n = app.chat_history.len();
+        type_text(&mut app, "/clear");
+        press(&mut app, &[k(KeyCode::Enter)]);
+        let st = app.status_message.clone().unwrap_or_default();
+        if app.chat_history.len() != n || !st.contains("before /clear") {
+            problems.push(format!("[CLEAR] /clear during a stream: turns {n}→{} · {st:?}", app.chat_history.len()));
+        }
+        type_text(&mut app, "another question");
+        press(&mut app, &[k(KeyCode::Enter)]);
+        let st = app.status_message.clone().unwrap_or_default();
+        if app.chat_history.len() != n || !st.contains("still streaming") {
+            problems.push(format!("[STREAM] second query during a stream: turns {n}→{} · {st:?}", app.chat_history.len()));
+        }
+        for cmd in ["/fact \"x\"", "/diff", "/verify"] {
+            type_text(&mut app, cmd);
+            press(&mut app, &[k(KeyCode::Enter)]);
+            let st = app.status_message.clone().unwrap_or_default();
+            if app.chat_history.len() != n || app.extracting.is_some() || !st.contains("wait for the answer") {
+                problems.push(format!("[STREAM] {cmd} on a streaming turn: turns {n}→{} · {st:?}", app.chat_history.len()));
+            }
+        }
+        if app.stream_rx.is_none() || !app.chat_history.last().is_some_and(|t| t.streaming) {
+            problems.push("[STREAM] the held stream was dropped by a refused command".into());
+        }
+        drop(tx_hold);
+        app.stream_rx = None;
+        app.streaming_turn = None;
+        app.chat_history.pop();
+        out.push(format!("[GUARDS] /clear · query · /fact /diff /verify refused while streaming → {st:?}"));
+
+        // ── 3.23 — ↓ on fresh text leaves it intact ───────────────────────
+        reset(&mut app);
+        app.draft_backup = "stale draft".into();
+        type_text(&mut app, "fresh text");
+        press(&mut app, &[k(KeyCode::Down)]);
+        if app.query_text() != "fresh text" || app.prompt_history_idx.is_some() {
+            problems.push(format!("[HISTORY] ↓ on fresh text → {:?} idx {:?}", app.query_text(), app.prompt_history_idx));
+        }
+        // A cursor past a shrunken history drops the cursor and keeps the text.
+        app.prompt_history_idx = Some(app.prompt_history.len() + 3);
+        press(&mut app, &[k(KeyCode::Down)]);
+        if app.query_text() != "fresh text" || app.prompt_history_idx.is_some() {
+            problems.push(format!("[HISTORY] ↓ past a shrunken history → {:?} idx {:?}", app.query_text(), app.prompt_history_idx));
+        }
+        out.push("[HISTORY] ↓ with no recall in progress keeps the typed text".into());
+
+        // ── 3.23 — /save onto an existing thread name is refused ──────────
+        let now = chrono::Utc::now().to_rfc3339();
+        ResearchThread::new("occupied", now).save(&app.layout).expect("seed thread");
+        let my_slug = app.thread.name.clone();
+        let my_display = app.thread.display_name.clone();
+        run(&mut app, "/save occupied");
+        let st = app.status_message.clone().unwrap_or_default();
+        let occupied = ResearchThread::load(&app.layout, "occupied");
+        if app.thread.name != my_slug
+            || app.thread.display_name != my_display
+            || !st.contains("already exists")
+            || occupied.as_ref().map(|t| t.turns.len()) != Some(0)
+            || ResearchThread::load(&app.layout, &my_slug).is_none()
+        {
+            problems.push(format!(
+                "[SAVE] /save occupied: thread `{}` ({}) · occupied turns {:?} · {st:?}",
+                app.thread.name,
+                app.thread.display_name,
+                occupied.as_ref().map(|t| t.turns.len())
+            ));
+        }
+        // Saving under our own current name is still a plain save.
+        run(&mut app, &format!("/save {my_display}"));
+        if !app.status_message.as_deref().unwrap_or("").starts_with("saved as") {
+            problems.push(format!("[SAVE] /save <own name> → {:?}", app.status_message));
+        }
+        out.push(format!("[SAVE] onto `occupied` refused → {st:?}"));
+
+        // ── 3.23 — /stale parses strictly ─────────────────────────────────
+        for bad in ["/stale abc", "/stale 0", "/stale -5"] {
+            let n = app.chat_history.len();
+            run(&mut app, bad);
+            if app.chat_history.len() != n || !app.status_message.as_deref().unwrap_or("").starts_with("usage: /stale") {
+                problems.push(format!("[STALE] {bad} → +{} turn(s) · {:?}", app.chat_history.len() - n, app.status_message));
+            }
+        }
+        let n = app.chat_history.len();
+        run(&mut app, "/stale 30");
+        if app.chat_history.len() != n + 1 || !last_response(&app).contains("30 days") {
+            problems.push(format!("[STALE] /stale 30 → +{} turn(s) · {:?}", app.chat_history.len() - n, last_response(&app).chars().take(60).collect::<String>()));
+        }
+        out.push("[STALE] abc / 0 / -5 → usage · 30 → report".into());
+
+        // ── 3.23 — an explicit `→ path` must resolve inside the target book ─
+        reset(&mut app);
+        app.chat_history.push(ChatTurn::with_response("when did it freeze".into(), "The harbor froze in January 1821.".into()));
+        let before = app.chat_history.len();
+        let facts_before = app.hierarchy.iter().count();
+        run(&mut app, "/fact \"x\" → no/such/path");
+        let st = app.status_message.clone().unwrap_or_default();
+        if app.extracting.is_some() || app.confirmation.is_some() || !st.contains("no node at") || app.chat_history.len() != before {
+            problems.push(format!("[TARGET] /fact → no/such/path: extracting={} confirmation={} turns {before}→{} · {st:?}", app.extracting.is_some(), app.confirmation.is_some(), app.chat_history.len()));
+        }
+        run(&mut app, "/fact \"x\" → notes");
+        let st2 = app.status_message.clone().unwrap_or_default();
+        if app.extracting.is_some() || app.confirmation.is_some() || !st2.contains("outside the Facts book") || app.chat_history.len() != before {
+            problems.push(format!("[TARGET] /fact → notes (another book): extracting={} · {st2:?}", app.extracting.is_some()));
+        }
+        if app.hierarchy.iter().count() != facts_before {
+            problems.push("[TARGET] a refused path inserted a node".into());
+        }
+        // A case-insensitive path inside Facts is accepted (the extraction then
+        // runs against the closed port and fails like any other stream).
+        run(&mut app, "/fact \"x\" → Facts/Harbor");
+        let st3 = app.status_message.clone().unwrap_or_default();
+        if st3.contains("no node at") || st3.contains("outside") {
+            problems.push(format!("[TARGET] /fact → Facts/Harbor should resolve case-insensitively · {st3:?}"));
+        }
+        let _ = settle(&mut app);
+        reset(&mut app);
+        out.push(format!("[TARGET] no/such/path → {st:?} · notes → {st2:?} · Facts/Harbor → {:?}", st3.chars().take(50).collect::<String>()));
+
+        // ── 3.23 — the confirmation overlay draws over an empty chat ──────
+        reset(&mut app);
+        app.chat_history.clear();
+        confirmation(&mut app, "First action", "A /promote before any query.");
+        let shown = frame(&app, 120, 40).unwrap();
+        if !shown.contains("Confirm insertion") || !shown.contains("First action") {
+            problems.push("[CONFIRM] overlay not visible over an empty chat at 120x40".into());
+        }
+        render_all(&app, "empty-chat-confirm", &mut problems);
+        press(&mut app, &[k(KeyCode::Esc)]);
+        if app.confirmation.is_some() || app.focus != Focus::QueryPrompt {
+            problems.push("[CONFIRM] Esc on the empty-chat overlay did not discard".into());
+        }
+        // Modal clamping: peek / review / help at every size, incl. 8x3 and 20x6.
+        select(&mut app, facts[0]);
+        press(&mut app, &[k(KeyCode::Enter)]);
+        render_all(&app, "peek-clamp", &mut problems);
+        reset(&mut app);
+        app.show_help = true;
+        render_all(&app, "help-clamp", &mut problems);
+        reset(&mut app);
+        out.push("[CONFIRM] overlay visible on an empty chat · Esc works · modals clamp at every size".into());
+
         // ── PERSISTENCE ───────────────────────────────────────────────────
         let on_disk = ResearchThread::load(&app.layout, &app.thread.name);
         out.push(format!(
