@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Proposed (track) |
+| **Status** | **Shipped** — formalized and tracked phase by phase in [`RESRCH-4_RFC.md`](RESRCH-4_RFC.md); every phase landed by 1.5.6 |
 | **Builds on** | RESRCH-3 / R3-C (`/calc` + the `calc.*` Bund words, shipped 1.5.2) · WORLD-4/5/6 (the **World** system book) |
 | **Theme** | Turn `/calc` from a *unit/constant calculator* into a *computational research instrument*: (1) a deeper scientific word library (advanced math, astronomy, planetology, climate, geography, economy) and (2) **reader words that pull a project's own World-book facts into the computation** — so a `/calc` is grounded in *this* world, not generic constants. Every result stays deterministic, `origin=computed`, gate-bypassed. |
 

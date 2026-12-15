@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | **R3-A / R3-B / R3-E shipped 1.5.5** · R3-C `/calc` + R3-D folder import brought forward (1.5.2) · R3-C `/world` display + R3-D Zotero/folder-watch open |
+| **Status** | **Complete.** R3-A / R3-B / R3-E shipped 1.5.5 · R3-C `/calc` + R3-D folder import brought forward (1.5.2) · R3-C `/world` display shipped 1.5.6 · R3-D BibTeX / CSL-JSON import via `/import` and folder-watch via `inkhaven research --sync <folder>` shipped (the `research sync` sidecar). *Reconciled 2026-12-15 (3.23.0-dev): only a direct `zotero.sqlite` read remains deferred, by design — export BibTeX or CSL-JSON from Zotero and `/import` it.* |
 | **Builds on** | RESRCH-2 (`/web`, `/import`, provenance, the source-retrieval pipeline) |
 | **Theme** | Where RESRCH-2 added retrieval *mechanisms* (web, documents), RESRCH-3 adds **authoritative, verifiable sources** — each with a dedicated `/` command, an origin tag, and a place on the trust ladder |
 

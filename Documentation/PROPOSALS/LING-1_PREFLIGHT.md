@@ -1,5 +1,9 @@
 # LING-1 — Pre-Flight & Implementation Plan (working)
 
+> **Checklist reconciled 2026-12-15 (3.23.0-dev).** Gates A–C are closed against the code as it
+> stands; the two boxes still open are deferred on purpose (noted inline). The wave plan in §4
+> and the test targets in §5 are kept as the historical sequencing record.
+
 Companion to RFC LING-1 (The Inkhaven Linguistic Layer). Grounded in a three-scout
 verification of the actual codebase (ConLang primitives; TUI/Inner-family/para/Output;
 Bund/CLI/store/config). This is the plan to (a) close 1.6, (b) harden/generalize the
@@ -82,7 +86,9 @@ kinds + glyph. · Config nested `#[serde(default)]` sub-structs. · `include_str
       fix holds). 7 ignored tests reviewed — all intentional (heavy Typst/PDF fidelity gates,
       network-ONNX fixtures, manual docx inspection); none broken. *`cargo-audit` binary not
       installed — optional `cargo install cargo-audit` for a CVE sweep.*
-- [ ] Triage the 1.6 backlog (Output-pane free-text search + fullscreen) → ship or defer.
+- [x] Triage the 1.6 backlog (Output-pane free-text search + fullscreen) → **both shipped**:
+      the Output pane has a live text filter (`output_filter.text_query`, typed in the pane,
+      Enter confirms / Esc clears) and `Ctrl+Z f` fullscreens the right pane (THOUGHTS-1).
 
 *Gate-A result: suite 2464 → **2466** (net +2 policy tests), 0 failed, clean build, no
 warnings, no attribution. Committed on `1.6.23-dev` (GPG-signed).*
@@ -105,22 +111,28 @@ warnings, no attribution. Committed on `1.6.23-dev` (GPG-signed).*
       first time any paradigm generates (also drives gloss/reverse/translate). Fixed with a
       `MAX_STEM_SEGMENTS` (256) cap + adversarial test; also made the `poem` meter arithmetic
       saturating. Committed. *(No HIGH panic surface existed — the suite was in good shape.)*
-- [ ] *(optional, deferred)* Give INNER-GROUND-1 a small source registry — additive; do it
-      with the Language source at L-P0.
+- [ ] *(optional, deferred — still deferred)* Give INNER-GROUND-1 a small source registry —
+      additive; `src/inner_grounding.rs` keeps the single localized preamble. Revisit only
+      if a second grounding source actually appears.
 
 *Gate-B result: suite 2466 → **2470** (+4: 3 shell, 1 DoS cap), 0 failed, **zero warnings
 tree-wide** (bin + tests), no attribution. Four GPG-signed commits on `1.6.23-dev`. Companion
 TUI shell + system-tag-parameterised tree + hardened ConLang core are ready for L-P0.*
 
 ### Gate C — architecture decisions (amend the RFC)
-- [ ] **Reframe net-new pieces as new, not reuse**; re-estimate L-P5/L-P6b upward.
-- [ ] **Persistence decision:** `conlang_usage` doesn't exist. For the first cut, compute
+- [x] **Reframe net-new pieces as new, not reuse**; re-estimate L-P5/L-P6b upward. *(Done in
+      practice: the waves below were built as new engine work on the 1.7.x cadence.)*
+- [x] **Persistence decision:** `conlang_usage` doesn't exist. For the first cut, compute
       usage from the manuscript on the fly (lexicon-overlay scan exists) or scope
-      `/zipf`,`/ttr` to IGT + generated corpus. Don't block on a new usage table.
-- [ ] **Feature matrix = separate IPA-keyed lookup table**, not a `Phoneme` change.
+      `/zipf`,`/ttr` to IGT + generated corpus. Don't block on a new usage table. *(Shipped
+      that way: the Zipf / type–token metrics run over the language's stored interlinear
+      texts — no usage table was added.)*
+- [x] **Feature matrix = separate IPA-keyed lookup table**, not a `Phoneme` change. *(Shipped:
+      `src/conlang/features.rs` over `assets/linguistic/features.tsv`; `Phoneme` unchanged.)*
 - [ ] **Fix invented bindings/glyphs:** `→ L` collides with "view ledger" — pick a free
       letter; `✎` is Inner Editor's — pick distinct Linguist glyphs; `Ctrl+B ]` picker
-      doesn't exist — reuse the `i`-in-Tree structural picker.
+      doesn't exist — reuse the `i`-in-Tree structural picker. *(Moot until L-P10 Inner
+      Linguist is built — no chord or glyph has been registered; decide then.)*
 - [x] **Split `cli/language.rs`** (9.3 k-line flat match) into a directory module before
       +40 arms. `language.rs` → `language/mod.rs` (run dispatch + genuinely-shared core:
       the `load_*` loaders, hjson/format helpers, `pronounce`, AI-prompt/seed consts) +
@@ -134,11 +146,15 @@ TUI shell + system-tag-parameterised tree + hardened ConLang core are ready for 
       regression from two early cuts that started at the `fn` line — orphaning `export`/
       `import_foreign` docs — was caught and repaired; a dangling-doc sweep confirms none
       remain.)*
-- [ ] **Add `inkhaven assemble`** as a thin verb over `assemble_book`.
-- [ ] **Module naming:** `src/linguistic/` new, wrapping `src/conlang/` primitives.
-- [ ] **Rebase test baseline** 2395 → 2464; target ≈ 2834.
-- [ ] Bundle static data via `include_str!` of `assets/linguistic/*` data files — **not**
-      giant `static` Rust literals (compile-time).
+- [x] **Add `inkhaven assemble`** as a thin verb over `assemble_book`. *(Already existed as
+      `inkhaven build <book> [--compile]` since 1.2.6 — the same flow as `Ctrl+B B`; no second
+      verb added.)*
+- [x] **Module naming:** `src/linguistic/` new, wrapping `src/conlang/` primitives. *(Shipped:
+      `src/linguistic/{mod,app}.rs` + probe.)*
+- [x] **Rebase test baseline** 2395 → 2464; target ≈ 2834. *(Long since passed — the default
+      suite stands at 3340 on 3.23.0-dev; §5 is historical.)*
+- [x] Bundle static data via `include_str!` of `assets/linguistic/*` data files — **not**
+      giant `static` Rust literals (compile-time). *(Shipped: `include_str!` of `features.tsv`.)*
 
 ---
 
