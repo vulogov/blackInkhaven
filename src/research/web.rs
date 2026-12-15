@@ -116,6 +116,12 @@ pub(crate) async fn read_body_truncated(
     max_bytes: usize,
 ) -> anyhow::Result<String> {
     use futures_util::StreamExt;
+    // The declared charset (if any) decides how a non-UTF-8 body is decoded.
+    let charset = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(charset_of_content_type);
     let mut stream = resp.bytes_stream();
     let mut buf: Vec<u8> = Vec::new();
     while let Some(chunk) = stream.next().await {
@@ -130,7 +136,55 @@ pub(crate) async fn read_body_truncated(
             break; // hit the cap — stop reading
         }
     }
-    Ok(String::from_utf8_lossy(&buf).into_owned())
+    Ok(decode_text_body(&buf, charset.as_deref()))
+}
+
+/// The `charset=` parameter of a `Content-Type` header value, lower-cased
+/// and unquoted (`text/plain; charset="ISO-8859-1"` → `iso-8859-1`).
+pub(crate) fn charset_of_content_type(value: &str) -> Option<String> {
+    value
+        .split(';')
+        .skip(1)
+        .map(|p| p.trim())
+        .find_map(|p| {
+            let (k, v) = p.split_once('=')?;
+            if k.trim().eq_ignore_ascii_case("charset") {
+                let v = v.trim().trim_matches('"').trim().to_ascii_lowercase();
+                (!v.is_empty()).then_some(v)
+            } else {
+                None
+            }
+        })
+}
+
+/// Decode a plain-text body to a `String`.
+///
+/// Valid UTF-8 (which covers plain ASCII) is taken as is. Otherwise the
+/// declared `charset` is honoured, then a Project Gutenberg
+/// `Character set encoding: …` header line in the first 4 KiB, and finally
+/// windows-1252 (a superset of Latin-1, the usual case for an undeclared
+/// 8-bit edition). The old behaviour — reading every body lossily as UTF-8 —
+/// turned each accented letter of a Latin-1 edition into `U+FFFD`.
+pub(crate) fn decode_text_body(bytes: &[u8], charset: Option<&str>) -> String {
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return s.to_owned();
+    }
+    let declared = charset
+        .and_then(|c| encoding_rs::Encoding::for_label(c.as_bytes()))
+        .filter(|e| *e != encoding_rs::UTF_8);
+    let sniffed = || {
+        let head = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]);
+        head.lines().find_map(|l| {
+            let (_, rest) = l.split_once("Character set encoding:")?;
+            encoding_rs::Encoding::for_label(rest.trim().as_bytes())
+        })
+    };
+    let enc = declared
+        .or_else(sniffed)
+        .filter(|e| *e != encoding_rs::UTF_8)
+        .unwrap_or(encoding_rs::WINDOWS_1252);
+    let (text, _, _) = enc.decode(bytes);
+    text.into_owned()
 }
 
 /// Whether a body that was supposed to be plain text is really an HTML page
@@ -260,5 +314,46 @@ mod tests {
         // An `<html` mention deep in the body (past the first 512 chars) is prose.
         let prose = format!("{}<html>", "w".repeat(600));
         assert!(!looks_like_html(&prose));
+    }
+
+    #[test]
+    fn charset_parameter_is_extracted_case_insensitively_and_unquoted() {
+        assert_eq!(charset_of_content_type("text/plain; charset=utf-8").as_deref(), Some("utf-8"));
+        assert_eq!(
+            charset_of_content_type("text/plain; Charset=\"ISO-8859-1\"").as_deref(),
+            Some("iso-8859-1")
+        );
+        assert_eq!(charset_of_content_type("text/plain").as_deref(), None);
+        assert_eq!(charset_of_content_type("text/plain; charset=").as_deref(), None);
+    }
+
+    #[test]
+    fn utf8_bodies_pass_through_untouched() {
+        let body = "Café — Война и мир".as_bytes();
+        assert_eq!(decode_text_body(body, None), "Café — Война и мир");
+        // A wrong charset declaration cannot damage valid UTF-8.
+        assert_eq!(decode_text_body(body, Some("iso-8859-1")), "Café — Война и мир");
+    }
+
+    #[test]
+    fn latin1_body_decodes_by_declared_charset() {
+        // `Café` in Latin-1: the é is the single byte 0xE9 (invalid UTF-8).
+        let body = b"Caf\xe9";
+        assert_eq!(decode_text_body(body, Some("iso-8859-1")), "Café");
+        // Undeclared: windows-1252 is the fallback, which agrees on 0xE9.
+        assert_eq!(decode_text_body(body, None), "Café");
+        // The old lossy read is what we are replacing.
+        assert_eq!(String::from_utf8_lossy(body), "Caf\u{FFFD}");
+    }
+
+    #[test]
+    fn gutenberg_header_line_names_the_charset_when_the_server_does_not() {
+        // A KOI8-R edition: `мир` is cd c9 d2 in KOI8-R, `ÍÉÒ` in windows-1252.
+        let mut body = b"Title: Test\nCharacter set encoding: KOI8-R\n\n".to_vec();
+        body.extend_from_slice(&[0xcd, 0xc9, 0xd2]);
+        assert_eq!(decode_text_body(&body, None), "Title: Test\nCharacter set encoding: KOI8-R\n\nмир");
+        // The header's own charset wins over the sniffed line.
+        let latin = b"Character set encoding: KOI8-R\nCaf\xe9";
+        assert_eq!(decode_text_body(latin, Some("windows-1252")), "Character set encoding: KOI8-R\nCafé");
     }
 }

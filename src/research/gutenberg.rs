@@ -308,8 +308,9 @@ fn is_roman_numeral(s: &str) -> bool {
 
 /// The `text/plain` download URL from a Gutendex `formats` map (skips `.zip`),
 /// preferring `charset=utf-8`, then bare `text/plain`, then `us-ascii`, then
-/// any other charset (the body is read as UTF-8, so a Latin-1 edition would
-/// lose its accents — pick it last).
+/// any other charset. An 8-bit edition is decoded by its declared charset
+/// (`web::decode_text_body`), so it is readable either way — the UTF-8 file is
+/// simply the canonical one when several exist.
 fn text_url_of(book: &Json) -> Option<String> {
     let formats = book.get("formats")?.as_object()?;
     formats

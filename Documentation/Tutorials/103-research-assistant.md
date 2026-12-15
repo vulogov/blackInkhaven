@@ -278,12 +278,16 @@ project language; `research.gutenberg.max_chars` bounds how much of a long book 
   when you want a single relevant chapter of a long novel, not the whole thing. Since 3.23 `max_chars`
   caps the *selected* chapter (or the whole book when none is asked for), so chapter 40 of a long novel
   is reachable; the chapter detector no longer mistakes short lines such as `I did.` for a heading, and
-  the UTF-8 plain-text edition is preferred when several exist.
+  the UTF-8 plain-text edition is preferred when several exist. An 8-bit edition (Latin-1, KOI8-R —
+  older PG files, declared in the download's charset or the file's own `Character set encoding:` line)
+  is decoded as such, so its accents survive instead of turning into `�`.
 - **Honest failures.** A download that answers with an HTTP error or an HTML page (a lending-library item
   on archive.org, a missing PG file) is refused with the status — `HTTP 403 (try another match)`,
   `returned an HTML page instead of plain text` — instead of being ingested as the book (3.23). `/archive`
-  escapes Lucene specials, so `Faust: Part One` searches as a phrase. Imported `.txt`/`.md` files with
-  Windows line endings chunk by paragraph, as LF files always did.
+  escapes Lucene specials, so `Faust: Part One` searches as a phrase, and sends the project language as
+  the three-letter code the archive's `language` facet is indexed on (`eng`, `rus`, `fre`, `ger`, `spa`) —
+  the two-letter code matched almost nothing. Imported `.txt`/`.md` files with Windows line endings chunk
+  by paragraph, as LF files always did.
 - **Auto-cited.** Each ingested book is filed as a citation (`@austenpg1342`, note *Project Gutenberg
   #<id>*), so it appears in **`/bibliography`** automatically. Toggle with `research.gutenberg.auto_cite`.
 - **Headless.** **`inkhaven research --gutenberg "<query|PG#>"`** ingests a book from the shell (accepts a

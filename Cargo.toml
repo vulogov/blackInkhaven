@@ -122,6 +122,11 @@ pdf-extract = "0.9"
 # tree transitively via genai; pinned to rustls to avoid a native-TLS / OpenSSL
 # system dep. Only used when `research.web` is configured.
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+# Research adapters — decode a non-UTF-8 plain-text body (a Latin-1 or KOI8-R
+# Project Gutenberg edition, an archive.org OCR file) by its declared charset
+# instead of reading it lossily as UTF-8. Already in the tree transitively
+# (pdf-extract, calamine); this makes the dependency explicit.
+encoding_rs = "0.8"
 # HNSW library backing our owned vector index (src/storage/hnsw_store.rs).
 # We call it directly — load the persisted graph on open, insert incrementally
 # on save — rather than through the abandoned `vecstore` wrapper that rebuilt

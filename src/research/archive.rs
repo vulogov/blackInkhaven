@@ -76,7 +76,8 @@ fn client() -> Result<reqwest::Client> {
 /// Search archive.org for public-domain text items matching `query`, download the
 /// top hit's OCR plain text (capped at `max_chars`), and return it with a few
 /// **alternative** matches (a re-run picker). Owned args → spawnable. When
-/// `language` is non-empty it restricts the search to that language facet.
+/// `language` is non-empty (a project language code such as `en`) it restricts
+/// the search to that language facet.
 pub(super) async fn fetch(
     cfg: ArchiveConfig,
     query: String,
@@ -138,7 +139,7 @@ async fn search_items(
     // (`Faust: Part One` would otherwise be parsed as a field query).
     let mut q = format!("({}) AND mediatype:texts", lucene_escape(query));
     if !language.is_empty() {
-        q.push_str(&format!(" AND language:{}", lucene_escape(language)));
+        q.push_str(&format!(" AND language:{}", lucene_escape(language_facet(language))));
     }
     let params: Vec<(&str, String)> = vec![
         ("q", q),
@@ -167,6 +168,31 @@ async fn search_items(
         .and_then(|d| d.as_array())
         .map(|a| a.iter().filter_map(|d| parse_item(base, d)).collect())
         .unwrap_or_default())
+}
+
+/// The archive.org `language` facet value for a project language code.
+///
+/// The facet is indexed on MARC / ISO 639-2 **bibliographic** codes (`eng`,
+/// `rus`, `fre`, `ger`, `spa`), not the two-letter ISO 639-1 codes the project
+/// config uses. Verified against `advancedsearch.php` on 2026-12-15: a
+/// `faust` search returned 2932 items for `language:eng` and 11 for
+/// `language:en`; `language:ru` returned nothing, `language:rus` 36. Codes the
+/// table does not know pass through unchanged.
+fn language_facet(code: &str) -> &str {
+    match code.trim().to_ascii_lowercase().as_str() {
+        "en" => "eng",
+        "ru" => "rus",
+        "fr" => "fre",
+        "de" => "ger",
+        "es" => "spa",
+        "it" => "ita",
+        "pt" => "por",
+        "nl" => "dut",
+        "pl" => "pol",
+        "la" => "lat",
+        "el" => "gre",
+        _ => code,
+    }
 }
 
 /// Backslash-escape Lucene query-syntax specials (`+ - && || ! ( ) { } [ ] ^ "
@@ -283,6 +309,19 @@ mod tests {
         assert_eq!(e.year, "1901");
         assert_eq!(e.note.as_deref(), Some("Internet Archive: critiqueofpurer00kant"));
         assert!(e.is_valid());
+    }
+
+    #[test]
+    fn language_facet_uses_bibliographic_three_letter_codes() {
+        assert_eq!(language_facet("en"), "eng");
+        assert_eq!(language_facet("ru"), "rus");
+        assert_eq!(language_facet("fr"), "fre");
+        assert_eq!(language_facet("de"), "ger");
+        assert_eq!(language_facet("es"), "spa");
+        assert_eq!(language_facet("EN"), "eng");
+        // Already a facet value, or unknown: passed through.
+        assert_eq!(language_facet("eng"), "eng");
+        assert_eq!(language_facet("xx"), "xx");
     }
 
     #[test]
