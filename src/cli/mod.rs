@@ -1268,6 +1268,17 @@ pub enum Command {
         /// changed since it was cited. Exits.
         #[arg(long, value_name = "DAYS", num_args = 0..=1, default_missing_value = "90")]
         stale: Option<i64>,
+        /// 3.23 RESRCH-LOOP — write a `--batch` questions file from the manuscript:
+        /// one `Is it true that "<sentence>"?` per claim-bearing sentence under a
+        /// book, a `book/chapter`, or `all`, each `→ facts/<book>/<chapter>` so the
+        /// answers file beside the chapter they support. `--output FILE` or stdout.
+        /// Deterministic; exits.
+        #[arg(long, value_name = "BOOK|CHAPTER|all")]
+        questions_from: Option<String>,
+        /// With `--questions-from`: one provider call per chapter rewrites the
+        /// templated lines into real research questions (targets kept).
+        #[arg(long)]
+        rewrite: bool,
     },
 
     /// 1.7 LING-1 — launch the Linguistic companion (`inkhaven linguistic`): a
@@ -7356,6 +7367,8 @@ impl Cli {
                 unsupported,
                 json,
                 stale,
+                questions_from,
+                rewrite,
             } => crate::research::run(
                 &project,
                 crate::research::ResearchInvocation {
@@ -7388,6 +7401,8 @@ impl Cli {
                     unsupported,
                     json,
                     stale,
+                    questions_from,
+                    rewrite,
                 },
             )
             .map_err(Into::into),

@@ -22,6 +22,8 @@ use super::thread::RagMode;
 /// One question's outcome, for the report. Reused by the RESRCH-6 agentic loop.
 pub(crate) struct Outcome {
     pub question: String,
+    /// The `→ path` the line carried (3.23 RESRCH-LOOP C), for the report.
+    pub target: Option<String>,
     pub title: String,
     pub fact: String,
     pub confidence: f64,
@@ -64,14 +66,17 @@ pub(crate) fn run(
     out: Option<&str>,
 ) -> Result<()> {
     let raw = std::fs::read_to_string(path).map_err(|e| anyhow!("read {path}: {e}"))?;
-    let questions: Vec<String> = raw
+    // 3.23 RESRCH-LOOP C — a line may carry `→ facts/<chapter>[/<sub>]`: where
+    // the answer is filed (the shape `--questions-from` emits).
+    let questions: Vec<super::manuscript::QuestionLine> = raw
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(str::to_string)
+        .map(super::manuscript::split_arrow)
+        .filter(|q| !q.question.is_empty())
         .collect();
     if questions.is_empty() {
-        return Err(anyhow!("no questions in {path} (one per line; # comments ignored)"));
+        return Err(anyhow!("no questions in {path} (one per line; # comments ignored; `→ path` optional)"));
     }
 
     let ai = crate::ai::AiClient::from_config(&cfg.llm).map_err(|e| anyhow!("no LLM provider: {e}"))?;
@@ -87,12 +92,32 @@ pub(crate) fn run(
 
     let mut outcomes: Vec<Outcome> = Vec::new();
     let mut inserted = 0usize;
-    for q in &questions {
+    for line in &questions {
+        let q = line.question.as_str();
         eprintln!("· {q}");
-        let outcome = process_one(
+        // Resolve the target before any provider call. On an inserting run a
+        // missing `facts/<chapter>[/<sub>]` is created; a path outside the Facts
+        // book (or deeper) fails this question only, never the run.
+        let target = match line.target.as_deref() {
+            None => None,
+            Some(p) if auto_confirm => {
+                match super::manuscript::ensure_facts_target(store, cfg, &mut hierarchy, p) {
+                    Ok(id) => Some(id),
+                    Err(e) => {
+                        let mut o = skipped(q, format!("target `{p}`: {e}"));
+                        o.target = line.target.clone();
+                        outcomes.push(o);
+                        continue;
+                    }
+                }
+            }
+            Some(p) => super::manuscript::resolve_facts_target(&hierarchy, p).ok(),
+        };
+        let mut outcome = process_one(
             layout, cfg, store, &hierarchy, facts_book, &ai, &model, language, q, auto_confirm,
-            threshold,
+            threshold, target,
         );
+        outcome.target = line.target.clone();
         if outcome.inserted_id.is_some() {
             inserted += 1;
             // Reload after every insert: `create_node` derives the sibling slugs
@@ -145,10 +170,11 @@ pub(crate) fn process_one(
     question: &str,
     auto_confirm: bool,
     threshold: f64,
+    target: Option<uuid::Uuid>,
 ) -> Outcome {
     process_one_tagged(
         layout, cfg, store, hierarchy, facts_book, ai, model, language, question, auto_confirm,
-        threshold, "batch",
+        threshold, "batch", target,
     )
 }
 
@@ -167,6 +193,7 @@ pub(crate) fn process_one_tagged(
     auto_confirm: bool,
     threshold: f64,
     provenance_thread: &str,
+    target: Option<uuid::Uuid>,
 ) -> Outcome {
     // 1. Research the answer, grounded on the Facts corpus (RAG).
     let (rag, _sources) =
@@ -193,6 +220,7 @@ pub(crate) fn process_one_tagged(
     if fact.text.trim().is_empty() {
         return Outcome {
             question: question.to_string(),
+            target: None,
             title: fact.title.clone(),
             fact: String::new(),
             confidence: 0.0,
@@ -209,6 +237,7 @@ pub(crate) fn process_one_tagged(
         Err(e) => {
             return Outcome {
                 question: question.to_string(),
+                target: None,
                 title: fact.title,
                 fact: fact.text,
                 confidence: 0.0,
@@ -225,7 +254,7 @@ pub(crate) fn process_one_tagged(
     } else if confidence < threshold {
         (format!("skipped (confidence {confidence:.2} < {threshold:.2})"), None, false)
     } else if let Some(book_id) = facts_book {
-        match super::insert::insert_paragraph(store, cfg, hierarchy, book_id, None, &fact.title, &fact.text) {
+        match super::insert::insert_paragraph(store, cfg, hierarchy, book_id, target, &fact.title, &fact.text) {
             Ok(new_id) => {
                 let now = chrono::Utc::now().to_rfc3339();
                 let prov_note = super::provenance::Provenance::record(
@@ -248,6 +277,7 @@ pub(crate) fn process_one_tagged(
 
     Outcome {
         question: question.to_string(),
+        target: None,
         title: fact.title,
         fact: fact.text,
         confidence,
@@ -260,6 +290,7 @@ pub(crate) fn process_one_tagged(
 fn skipped(question: &str, reason: String) -> Outcome {
     Outcome {
         question: question.to_string(),
+        target: None,
         title: String::new(),
         fact: String::new(),
         confidence: 0.0,
@@ -316,6 +347,9 @@ fn render_report(outcomes: &[Outcome], auto_confirm: bool, threshold: f64, inser
     ));
     for (i, o) in outcomes.iter().enumerate() {
         s.push_str(&format!("## {}. {}\n\n", i + 1, o.question));
+        if let Some(t) = &o.target {
+            s.push_str(&format!("_→ {t}_\n\n"));
+        }
         if !o.title.is_empty() {
             s.push_str(&format!("**{}**\n\n", o.title));
         }
@@ -336,6 +370,7 @@ mod tests {
     fn outcome(action: &str, failed: bool) -> Outcome {
         Outcome {
             question: "q".into(),
+            target: None,
             title: String::new(),
             fact: String::new(),
             confidence: 0.0,

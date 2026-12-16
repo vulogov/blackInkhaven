@@ -606,7 +606,8 @@ fact/note insertions, pinned nodes, and RAG mode all persist and **resume** exac
 ### Headless batch research (1.5.6)
 
 **`inkhaven research --batch questions.txt`** researches a **question list** non-interactively (one
-question per line; `#` comments ignored). For each question it grounds an answer on your Facts corpus,
+question per line; `#` comments ignored; since 3.23 a line may end in `→ facts/<chapter>[/<sub>]` to
+say where the answer is filed — see §9¾). For each question it grounds an answer on your Facts corpus,
 distils one candidate fact, and scores the model's confidence — then writes a **Markdown report**
 (`--output FILE`, default stdout). By default it only *proposes* (the interactive rule — confirm every
 insertion — still holds). Add **`--auto-confirm`** (and optionally **`--confidence 0.8`**, default 0.7)
@@ -652,6 +653,16 @@ carrying a fingerprint of the paragraph as it was when you cited.
   a sentence that already carries a quantity or a date**. Bare names would flag every paragraph.
   `Mara walked the quay and said nothing` has no claim; `In 1821 the harbor froze for six weeks` has
   two. Each row shows the path, the claim count and the first claim-bearing sentence.
+- **Let the manuscript write the research agenda.** **`/questions [book|book/chapter|all]`** turns
+  every claim-bearing sentence into a `--batch` line — `Is it true that "In 1821 the harbor froze for
+  six weeks"? → facts/harbor-lights/arrival` — and writes the file under `.inkhaven/`; the reply shows
+  the first lines and the exact `inkhaven research --batch …` command to run. The `→` target files each
+  answer beside the chapter it supports; on an `--auto-confirm` run the batch runner creates that
+  chapter (and one subchapter) under the Facts book if it does not exist yet, and says so. A chapter
+  with no claims is *nothing to ask*, not an empty file. From the shell:
+  **`inkhaven research --questions-from <scope> [--output FILE]`**, plus **`--rewrite`** to spend one
+  provider call per chapter turning the templated lines into real questions (numbers, dates and names
+  kept, targets kept; a reply with the wrong line count leaves that chapter templated).
 - **From the shell.** `inkhaven research --cite <paragraph> <fact>` and `--uncite` make and remove
   the link (slug paths or ids; the paragraph must be in a user book, the fact in the Facts book).
   `inkhaven research --used <fact>` and `inkhaven research --unsupported all` print the two reports,

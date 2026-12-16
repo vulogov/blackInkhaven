@@ -1175,6 +1175,7 @@ impl ResearchApp {
             Command::Stale(arg) => self.run_stale(arg.as_deref()),
             Command::Used(arg) => self.run_used(arg.as_deref()),
             Command::Unsupported(arg) => self.run_unsupported(arg.as_deref()),
+            Command::Questions(arg) => self.run_questions(arg.as_deref()),
             Command::DeadSources => self.start_deadlinks(),
             Command::Sources => self.run_sources(),
             Command::Promote { note, path } => self.start_promote(note, path),
@@ -1454,6 +1455,69 @@ impl ResearchApp {
         let body = ms::render_unsupported(&label, &rows);
         let shown = if scope.is_empty() { "/unsupported".to_string() } else { format!("/unsupported {scope}") };
         self.chat_history.push(ChatTurn::with_response(shown, body));
+        self.chat_scroll = 0;
+    }
+
+    /// 3.23 RESRCH-LOOP C — `/questions [scope]`: the manuscript's claim-bearing
+    /// sentences as a `--batch` file under `.inkhaven/`, each line targeted at
+    /// `facts/<book>/<chapter>`. Deterministic; the file is the deliverable.
+    fn run_questions(&mut self, arg: Option<&str>) {
+        use super::manuscript as ms;
+        let scope = arg.map(str::trim).unwrap_or("").to_string();
+        let roots = match ms::resolve_scan_roots(&self.hierarchy, &scope) {
+            Ok(r) => r,
+            Err(e) => {
+                self.status_message = Some(format!("/questions: {e}"));
+                return;
+            }
+        };
+        let ctx = ms::ClaimContext::build(&self.store, &self.layout, &self.hierarchy, &self.cfg);
+        let mut lines = Vec::new();
+        for root in roots {
+            match ms::questions_for(&self.store, &self.layout, &self.hierarchy, &ctx, root) {
+                Ok(l) => lines.extend(l),
+                Err(e) => {
+                    self.status_message = Some(format!("/questions: {e}"));
+                    return;
+                }
+            }
+        }
+        let label = if scope.is_empty() || scope.eq_ignore_ascii_case("all") || scope == "*" {
+            "the manuscript".to_string()
+        } else {
+            format!("`{scope}`")
+        };
+        if lines.is_empty() {
+            self.status_message = Some(format!("/questions: nothing to ask — no checkable claims in {label}"));
+            return;
+        }
+        let slug: String = if scope.is_empty() || scope.eq_ignore_ascii_case("all") || scope == "*" {
+            "all".into()
+        } else {
+            scope.chars().map(|c| if c.is_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect()
+        };
+        let dir = self.layout.root.join(".inkhaven");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join(format!("questions-{slug}.txt"));
+        if let Err(e) = std::fs::write(&path, ms::render_questions_file(&label, &lines)) {
+            self.status_message = Some(format!("/questions: write {}: {e}", path.display()));
+            return;
+        }
+        let shown = path.display().to_string();
+        let mut body = format!(
+            "[/questions — {} question{} from {label} → {shown}]\n",
+            lines.len(),
+            if lines.len() == 1 { "" } else { "s" }
+        );
+        for l in lines.iter().take(8) {
+            body.push_str(&format!("· {}  → {}\n", l.question, l.target.as_deref().unwrap_or("")));
+        }
+        if lines.len() > 8 {
+            body.push_str(&format!("· … {} more in the file\n", lines.len() - 8));
+        }
+        body.push_str(&format!("\nRun: inkhaven research --batch {shown} [--auto-confirm --confidence 0.8]"));
+        let cmd = if scope.is_empty() { "/questions".to_string() } else { format!("/questions {scope}") };
+        self.chat_history.push(ChatTurn::with_response(cmd, body));
         self.chat_scroll = 0;
     }
 

@@ -59,6 +59,9 @@ pub(super) enum Command {
     /// `/unsupported [book|book/chapter|all]` — manuscript paragraphs that make
     /// a checkable claim and cite no fact (3.23 RESRCH-LOOP, deterministic).
     Unsupported(Option<String>),
+    /// `/questions [book|book/chapter|all]` — write a `--batch` questions file
+    /// from the manuscript's claims (3.23 RESRCH-LOOP C).
+    Questions(Option<String>),
     /// `/deadsources` — check each `web` URL / `document` file source and report
     /// the ones that no longer resolve (R5-F, dead-source detection).
     DeadSources,
@@ -150,6 +153,7 @@ pub(super) const SPECS: &[CommandSpec] = &[
     CommandSpec { name: "stale", summary: "list aging model/web facts", usage: "/stale [days]" },
     CommandSpec { name: "used", summary: "which paragraphs rest on a fact", usage: "/used [facts/path]" },
     CommandSpec { name: "unsupported", summary: "claims in the manuscript that cite no fact", usage: "/unsupported [book|book/chapter|all]" },
+    CommandSpec { name: "questions", summary: "write a --batch questions file from the manuscript", usage: "/questions [book|book/chapter|all]" },
     CommandSpec { name: "deadsources", summary: "check web/document sources for link rot", usage: "/deadsources" },
     CommandSpec { name: "whatswrong", summary: "explain a flagged fact (AI)", usage: "/whatswrong [facts/path]" },
     CommandSpec { name: "sources", summary: "list each fact's provenance", usage: "/sources" },
@@ -288,6 +292,7 @@ pub(super) fn parse(input: &str) -> Option<Command> {
         "stale" => Command::Stale(if rest.is_empty() { None } else { Some(rest.to_string()) }),
         "used" => Command::Used(if rest.is_empty() { None } else { Some(rest.to_string()) }),
         "unsupported" => Command::Unsupported(if rest.is_empty() { None } else { Some(rest.to_string()) }),
+        "questions" => Command::Questions(if rest.is_empty() { None } else { Some(rest.to_string()) }),
         "deadsources" | "deadlinks" => Command::DeadSources,
         "sources" => Command::Sources,
         "import" => Command::Import(if rest.is_empty() { None } else { Some(rest.to_string()) }),

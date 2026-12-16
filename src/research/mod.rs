@@ -203,6 +203,9 @@ pub(crate) struct ResearchInvocation {
     pub json: bool,
     /// 3.23 RESRCH-LOOP (LOOP-D) — `--stale [DAYS]`: both halves of `/stale`.
     pub stale: Option<i64>,
+    /// 3.23 RESRCH-LOOP (LOOP-C) — `--questions-from <scope>` (+ `--rewrite`, `-o`).
+    pub questions_from: Option<String>,
+    pub rewrite: bool,
 }
 
 /// Launch the Research Assistant, or run a non-interactive thread operation.
@@ -266,6 +269,10 @@ pub(crate) fn run(project: &Path, inv: ResearchInvocation) -> Result<()> {
     if let Some(fact) = inv.used.as_deref() {
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
         return manuscript::used_cli(&layout, &store, fact, inv.json);
+    }
+    if let Some(scope) = inv.questions_from.as_deref() {
+        let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
+        return manuscript::questions_cli(&layout, &cfg, &store, scope, inv.out.as_deref(), inv.rewrite);
     }
     if let Some(days) = inv.stale {
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;

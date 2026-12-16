@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | **LOOP-A + LOOP-B + LOOP-D built 2026-12-16 (3.23.0-dev)** · decisions D1–D4 confirmed 2026-12-16 (edge-only Enter, quantity/date/name-with-quantity-or-date heuristics, flag-never-delete staleness); D4 corrected in implementation: every `Ctrl+V` letter is taken (`b` is the bookmark toggle), so the chord is **`Ctrl+V =`** · LOOP-C/E/F open |
+| **Status** | **LOOP-A + LOOP-B + LOOP-C + LOOP-D built 2026-12-16 (3.23.0-dev)** · decisions D1–D4 confirmed 2026-12-16 (edge-only Enter, quantity/date/name-with-quantity-or-date heuristics, flag-never-delete staleness); D4 corrected in implementation: every `Ctrl+V` letter is taken (`b` is the bookmark toggle), so the chord is **`Ctrl+V =`** · LOOP-E/F open |
 | **Builds on** | RESRCH-1..5 + UX + Undisputed (the Facts corpus, provenance, the trust ladder, `/stale`, `/promote`), SOURCING (`Ctrl+V @` cite picker, `@key` tokens), SCHOLAR P4 (`Ctrl+V ?` Confront), SEMNET (the edge store), TIMELINE-1/2, CONTINUITY (quantity extraction), WORLD fact-check (declared places) |
 | **Theme** | Every research track so far moves facts **into** the corpus and keeps them healthy there. The manuscript is still on the other side of a wall: the only bridge is Confront, which grades one open paragraph against the corpus and forgets the result when the pane is dismissed. RESRCH-LOOP makes the link between a paragraph and the facts behind it a **first-class, stored, two-way** thing — so the editor can cite a fact, the corpus can say where a fact is used, the manuscript can generate its own research agenda, a fact can go stale because the prose changed, a dated fact can become a Timeline event, and the facts about a character or place can be read in one place. |
 | **New runtime crates** | **none** · **no network** · one phase (LOOP-C) uses the LLM optionally |
@@ -108,7 +108,15 @@ year and calendar-date pass and uses the lexicon only for spelled-out durations 
 - Tests: detector unit tests per language (reuse the continuity lexicons); an `unsupported`
   fixture book with three claim paragraphs, one cited; the doctor line.
 
-### LOOP-C — Questions from the manuscript
+### LOOP-C — Questions from the manuscript — **✅ built 3.23.0-dev**
+`manuscript::questions_for` / `render_questions_file` / `split_arrow`; `/questions` writes
+`.inkhaven/questions-<scope>.txt`; `--questions-from [-o] [--rewrite]`. The batch runner parses the
+`→` suffix with the same quote-aware rule as `/fact`; on an `--auto-confirm` run a missing
+`facts/<chapter>[/<sub>]` is created (`ensure_facts_target`, chapter then subchapter, announced on
+stderr) and a path outside the Facts book or deeper fails that question only. Without
+`--auto-confirm` the target is recorded in the report and nothing is created. One deviation from
+the plan: the strict resolver is not reused verbatim — creating the missing chapter is the useful
+behaviour for a generated agenda, and it is explicit and logged.
 - `inkhaven research --questions-from <book | book/chapter> [-o questions.txt]` turns the LOOP-B
   claim list into a **batch file**: one question per line, each suffixed with the existing
   `→ Facts/<Book>/<Chapter>` target so the answers file themselves next to the chapter they

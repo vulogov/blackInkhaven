@@ -137,7 +137,7 @@ pub(crate) fn run(
             eprintln!("· {q}");
             let o = process_one_tagged(
                 layout, cfg, store, &hierarchy, facts_book, &ai, &model, language, q,
-                /* auto_confirm */ true, CONFIDENCE_THRESHOLD, "agentic",
+                /* auto_confirm */ true, CONFIDENCE_THRESHOLD, "agentic", None,
             );
             if o.inserted_id.is_some() {
                 emitted += 1;

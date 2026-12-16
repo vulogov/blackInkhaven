@@ -900,6 +900,289 @@ pub(crate) fn resolve_scan_roots(h: &Hierarchy, arg: &str) -> std::result::Resul
     Ok(vec![id])
 }
 
+// ───────────────────────── questions from the manuscript (LOOP-C) ─────────────────────────
+
+/// One line of a batch questions file: the question and its optional `→ path`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct QuestionLine {
+    pub question: String,
+    pub target: Option<String>,
+}
+
+/// Split a batch line at the first `→` / `->` outside double quotes (the same
+/// rule `/fact "…" → path` uses). An arrow inside the quoted question is text.
+pub(crate) fn split_arrow(line: &str) -> QuestionLine {
+    let mut in_quote = false;
+    let mut cut: Option<(usize, usize)> = None;
+    for (i, c) in line.char_indices() {
+        match c {
+            '"' => in_quote = !in_quote,
+            '→' if !in_quote => {
+                cut = Some((i, '→'.len_utf8()));
+                break;
+            }
+            '-' if !in_quote && line[i + 1..].starts_with('>') => {
+                cut = Some((i, 2));
+                break;
+            }
+            _ => {}
+        }
+    }
+    match cut {
+        None => QuestionLine { question: line.trim().to_string(), target: None },
+        Some((i, w)) => {
+            let tail = line[i + w..].trim();
+            QuestionLine {
+                question: line[..i].trim().to_string(),
+                target: (!tail.is_empty()).then(|| tail.trim_matches('/').to_string()),
+            }
+        }
+    }
+}
+
+/// The claim-bearing sentences of a body, in order, deduplicated.
+fn claim_sentences(text: &str, ctx: &ClaimContext) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for c in claims_in(text, ctx) {
+        if matches!(c.kind, ClaimKind::Quantity | ClaimKind::Date) && seen.insert(c.sentence.clone()) {
+            out.push(c.sentence);
+        }
+    }
+    out
+}
+
+/// The questions a scan root (user book or chapter) raises: one per
+/// claim-bearing sentence, `Is it true that "<sentence>"?`, each targeted at
+/// `facts/<book-slug>/<chapter-slug>` so the batch runner files the answer
+/// beside the chapter it supports (`facts/<book-slug>` for a paragraph directly
+/// under the book). Deterministic.
+pub(crate) fn questions_for(
+    store: &Store,
+    layout: &ProjectLayout,
+    h: &Hierarchy,
+    ctx: &ClaimContext,
+    root: Uuid,
+) -> Result<Vec<QuestionLine>> {
+    let facts_slug = facts_book(h).and_then(|id| h.get(id)).map(|n| n.slug.clone()).unwrap_or_else(|| "facts".into());
+    let mut out = Vec::new();
+    for id in h.collect_subtree(root) {
+        let Some(node) = h.get(id) else { continue };
+        if node.kind != NodeKind::Paragraph {
+            continue;
+        }
+        let Some(text) = paragraph_text(store, layout, node) else { continue };
+        let sentences = claim_sentences(&text, ctx);
+        if sentences.is_empty() {
+            continue;
+        }
+        let ancestors = h.ancestors(node);
+        let book = ancestors.iter().find(|n| n.kind == NodeKind::Book);
+        let chapter = ancestors.iter().find(|n| n.kind == NodeKind::Chapter);
+        let target = match (book, chapter) {
+            (Some(b), Some(c)) => format!("{facts_slug}/{}/{}", b.slug, c.slug),
+            (Some(b), None) => format!("{facts_slug}/{}", b.slug),
+            _ => facts_slug.clone(),
+        };
+        for s in sentences {
+            let s = s.trim().trim_end_matches(['.', '!', '?']).to_string();
+            out.push(QuestionLine { question: format!("Is it true that \"{s}\"?"), target: Some(target.clone()) });
+        }
+    }
+    Ok(out)
+}
+
+/// The batch file text: a header, then one `question → target` per line.
+pub(crate) fn render_questions_file(scope: &str, lines: &[QuestionLine]) -> String {
+    let mut s = format!(
+        "# Research questions from {scope} — generated {} by inkhaven research --questions-from\n\
+         # One question per line. `→ facts/<book>/<chapter>` files the answer beside the chapter it supports\n\
+         # (the chapter is created under the Facts book on an --auto-confirm run if it does not exist).\n\
+         # Run: inkhaven research --batch <this file> [--auto-confirm --confidence 0.8]\n\n",
+        chrono::Utc::now().format("%Y-%m-%d")
+    );
+    for l in lines {
+        match &l.target {
+            Some(t) => s.push_str(&format!("{} → {t}\n", l.question)),
+            None => s.push_str(&format!("{}\n", l.question)),
+        }
+    }
+    s
+}
+
+/// Resolve a `→ path` that must lie inside the Facts book (any node kind: the
+/// book, a chapter, a subchapter, or a paragraph to insert after).
+pub(crate) fn resolve_facts_target(h: &Hierarchy, path: &str) -> std::result::Result<Uuid, String> {
+    let id = resolve_node(h, path, Some(SYSTEM_TAG_FACTS))?;
+    if !is_fact(h, id) {
+        return Err(format!("`{path}` is not in the Facts book"));
+    }
+    Ok(id)
+}
+
+fn humanize(slug: &str) -> String {
+    let mut out = String::new();
+    for (i, w) in slug.split(['-', '_']).filter(|w| !w.is_empty()).enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        let mut cs = w.chars();
+        if let Some(f) = cs.next() {
+            out.extend(f.to_uppercase());
+            out.push_str(cs.as_str());
+        }
+    }
+    out
+}
+
+/// Resolve a `→ path`, creating the missing chapter (and one subchapter) under
+/// the Facts book when the path is `facts/<a>[/<b>]` — the shape
+/// `--questions-from` emits. Anything deeper, or outside the Facts book, is an
+/// error. Reloads `h` after each creation and announces it on stderr.
+pub(crate) fn ensure_facts_target(store: &Store, cfg: &Config, h: &mut Hierarchy, path: &str) -> Result<Uuid> {
+    if let Ok(id) = resolve_facts_target(h, path) {
+        return Ok(id);
+    }
+    let facts_id = facts_book(h).ok_or_else(|| anyhow!("no Facts book"))?;
+    let facts_slug = h.get(facts_id).map(|n| n.slug.to_lowercase()).unwrap_or_else(|| "facts".into());
+    let segs: Vec<&str> = path.trim().trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
+    let rest: Vec<&str> = match segs.first() {
+        Some(first) if first.eq_ignore_ascii_case(&facts_slug) => segs[1..].to_vec(),
+        _ => segs.clone(),
+    };
+    if rest.is_empty() || rest.len() > 2 {
+        return Err(anyhow!("`{path}` must be facts/<chapter>[/<subchapter>] to be created"));
+    }
+    let mut cur = facts_id;
+    for (depth, seg) in rest.iter().enumerate() {
+        let want = seg.to_lowercase();
+        let existing = h
+            .children_of(Some(cur))
+            .into_iter()
+            .find(|n| n.slug.to_lowercase() == want && n.kind != NodeKind::Paragraph)
+            .map(|n| n.id);
+        cur = match existing {
+            Some(id) => id,
+            None => {
+                let parent = h.get(cur).cloned().ok_or_else(|| anyhow!("parent vanished"))?;
+                let kind = if depth == 0 { NodeKind::Chapter } else { NodeKind::Subchapter };
+                let node = store.create_node(
+                    cfg,
+                    h,
+                    kind,
+                    &humanize(seg),
+                    Some(&parent),
+                    Some(seg),
+                    crate::store::InsertPosition::End,
+                )?;
+                *h = Hierarchy::load(store)?;
+                eprintln!("· created {}", h.get(node.id).map(|n| h.slug_path(n)).unwrap_or_default());
+                node.id
+            }
+        };
+    }
+    Ok(cur)
+}
+
+/// `--rewrite`: one provider call per target group turns the templated lines
+/// into real research questions. Lines keep their `→` target; a reply whose
+/// count does not match the group leaves that group as it was. Returns how many
+/// lines were rewritten.
+pub(crate) fn rewrite_questions(
+    ai: &crate::ai::AiClient,
+    model: &str,
+    language: &str,
+    lines: &mut [QuestionLine],
+) -> Result<usize> {
+    use std::collections::BTreeMap;
+    let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (i, l) in lines.iter().enumerate() {
+        groups.entry(l.target.clone().unwrap_or_default()).or_default().push(i);
+    }
+    let mut rewritten = 0usize;
+    for (_, idxs) in groups {
+        let numbered: String = idxs
+            .iter()
+            .enumerate()
+            .map(|(n, i)| format!("{}. {}\n", n + 1, lines[*i].question))
+            .collect();
+        let system = format!(
+            "You turn flat claim checks from a manuscript into precise research questions a fact-checker \
+             could answer from sources. Keep every number, date and name. One question per input line, \
+             same order, same count, numbered exactly like the input (`1.`, `2.`, …), nothing else. \
+             Write in {language}."
+        );
+        let reply = crate::ai::stream::collect_blocking(ai.client.clone(), model.to_string(), Some(system), numbered)
+            .map_err(|e| anyhow!("rewrite: {e}"))?;
+        let mut parsed: Vec<String> = Vec::new();
+        for raw in reply.lines() {
+            let t = raw.trim();
+            if t.is_empty() {
+                continue;
+            }
+            let body = t
+                .split_once(|c: char| c == '.' || c == ')')
+                .filter(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+                .map(|(_, rest)| rest.trim())
+                .unwrap_or(t);
+            parsed.push(body.to_string());
+        }
+        if parsed.len() != idxs.len() {
+            eprintln!("! rewrite returned {} line(s) for {} question(s); group kept as templated", parsed.len(), idxs.len());
+            continue;
+        }
+        for (i, q) in idxs.iter().zip(parsed) {
+            if !q.is_empty() {
+                lines[*i].question = q;
+                rewritten += 1;
+            }
+        }
+    }
+    Ok(rewritten)
+}
+
+/// `inkhaven research --questions-from <scope> [-o FILE] [--rewrite]`.
+pub(crate) fn questions_cli(
+    layout: &ProjectLayout,
+    cfg: &Config,
+    store: &Store,
+    scope: &str,
+    out: Option<&str>,
+    rewrite: bool,
+) -> Result<()> {
+    let h = open(layout, store)?;
+    let roots = resolve_scan_roots(&h, scope).map_err(|e| anyhow!("{e}"))?;
+    let ctx = ClaimContext::build(store, layout, &h, cfg);
+    let mut lines = Vec::new();
+    for root in roots {
+        lines.extend(questions_for(store, layout, &h, &ctx, root)?);
+    }
+    let label = if scope.trim().is_empty() || scope.eq_ignore_ascii_case("all") || scope == "*" {
+        "the manuscript".to_string()
+    } else {
+        format!("`{scope}`")
+    };
+    if lines.is_empty() {
+        return Err(anyhow!("nothing to ask: no checkable claims in {label} (a number, a date, or a known name beside one)"));
+    }
+    if rewrite {
+        let ai = crate::ai::AiClient::from_config(&cfg.llm).map_err(|e| anyhow!("no LLM provider: {e}"))?;
+        let (model, _env) = ai.resolve_provider(&cfg.llm, None).map_err(|e| anyhow!("provider: {e}"))?;
+        let (lang, _note) = crate::prose::resolve_prose_language(None, &cfg.language);
+        let n = rewrite_questions(&ai, &model, super::extract::language_name(&lang), &mut lines)?;
+        eprintln!("rewrote {n} of {} question(s)", lines.len());
+    }
+    let text = render_questions_file(&label, &lines);
+    match out {
+        Some(p) => {
+            std::fs::write(p, &text).map_err(|e| anyhow!("write {p}: {e}"))?;
+            eprintln!("{} question(s) → {p} · run: inkhaven research --batch {p}", lines.len());
+        }
+        None => print!("{text}"),
+    }
+    Ok(())
+}
+
 // ───────────────────────── rendering ─────────────────────────
 
 /// The `/used` report body.
@@ -1140,6 +1423,33 @@ mod tests {
         let s = render_stale_report(90, &aging, &changed);
         assert!(s.contains("1 fact(s) older than 90") && s.contains("120d  [model]  facts/x"));
         assert!(s.contains("1 citation predates the text it supports") && s.contains("2026-12-16  novel/one/freeze → facts/harbor/freeze"));
+    }
+
+    #[test]
+    fn split_arrow_respects_quotes_and_both_arrows() {
+        let l = split_arrow("Is it true that \"the harbor froze\"? → facts/novel/one");
+        assert_eq!(l, QuestionLine { question: "Is it true that \"the harbor froze\"?".into(), target: Some("facts/novel/one".into()) });
+        let l = split_arrow("Was \"a → b\" ever written? -> facts/x/");
+        assert_eq!(l.question, "Was \"a → b\" ever written?");
+        assert_eq!(l.target.as_deref(), Some("facts/x"));
+        assert_eq!(split_arrow("plain question"), QuestionLine { question: "plain question".into(), target: None });
+        assert_eq!(split_arrow("dangling →").target, None);
+    }
+
+    #[test]
+    fn questions_file_shape_and_humanize() {
+        let lines = vec![
+            QuestionLine { question: "Is it true that \"x\"?".into(), target: Some("facts/novel/one".into()) },
+            QuestionLine { question: "Free?".into(), target: None },
+        ];
+        let s = render_questions_file("`novel`", &lines);
+        assert!(s.starts_with("# Research questions from `novel`"));
+        assert!(s.contains("Is it true that \"x\"? → facts/novel/one\nFree?\n"));
+        // Every non-comment line round-trips through split_arrow.
+        let back: Vec<QuestionLine> = s.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()).map(split_arrow).collect();
+        assert_eq!(back, lines);
+        assert_eq!(humanize("harbor-lights"), "Harbor Lights");
+        assert_eq!(humanize("one"), "One");
     }
 
     #[test]
