@@ -1263,6 +1263,11 @@ pub enum Command {
         /// Machine-readable output for `--used` / `--unsupported`.
         #[arg(long)]
         json: bool,
+        /// 3.23 RESRCH-LOOP — the `/stale` report from the shell: `model` / `web`
+        /// facts older than DAYS (default 90) and citations whose paragraph
+        /// changed since it was cited. Exits.
+        #[arg(long, value_name = "DAYS", num_args = 0..=1, default_missing_value = "90")]
+        stale: Option<i64>,
     },
 
     /// 1.7 LING-1 — launch the Linguistic companion (`inkhaven linguistic`): a
@@ -7350,6 +7355,7 @@ impl Cli {
                 used,
                 unsupported,
                 json,
+                stale,
             } => crate::research::run(
                 &project,
                 crate::research::ResearchInvocation {
@@ -7381,6 +7387,7 @@ impl Cli {
                     used,
                     unsupported,
                     json,
+                    stale,
                 },
             )
             .map_err(Into::into),

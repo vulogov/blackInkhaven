@@ -16,7 +16,10 @@
 //!
 //! The fingerprint is the same hash the editor's Confront pass uses
 //! (`tui::app::content_fingerprint`): CRLF / CR normalised, split on `\n`, each
-//! line hashed in order. LOOP-D will compare it on save; here it is only recorded.
+//! line hashed in order. LOOP-D compares it on every save: a paragraph whose text
+//! moved away from the fingerprint it was cited with gets `attrs.stale_since` on
+//! the edge (never deleted — decision D3), one `research_stale` Output row, a
+//! second section in `/stale`, and the headless `--stale`. Re-citing clears it.
 //!
 //! No LLM, no network. The claim detector is a deliberately plain heuristic
 //! (decision D2 of the track): a quantity (a token that starts with a digit, or
@@ -42,6 +45,9 @@ use crate::store::{Store, SYSTEM_TAG_FACTS, SYSTEM_TAG_SOURCES};
 pub(crate) const VIA_PICKER: &str = "picker";
 /// `attrs.via` for a link made from the shell (`inkhaven research --cite`).
 pub(crate) const VIA_CLI: &str = "cli";
+/// `attrs.stale_since` — RFC 3339, set when the citing paragraph's text no longer
+/// matches the fingerprint it was cited with (LOOP-D).
+pub(crate) const STALE_SINCE: &str = "stale_since";
 
 // ───────────────────────── fingerprint ─────────────────────────
 
@@ -81,6 +87,8 @@ pub(crate) struct CitedFact {
     pub edge: Uuid,
     pub fingerprint: Option<u64>,
     pub via: String,
+    /// Set when the paragraph changed after citing (LOOP-D).
+    pub stale_since: Option<String>,
 }
 
 /// One paragraph that cites a fact.
@@ -168,9 +176,208 @@ pub(crate) fn cited_facts(store: &Store, h: &Hierarchy, paragraph: Uuid) -> Resu
             edge: e.id,
             fingerprint: fingerprint_of_attrs(&e.attrs),
             via: e.attrs.get("via").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            stale_since: e.attrs.get(STALE_SINCE).and_then(|v| v.as_str()).map(str::to_string),
         });
     }
     Ok(out)
+}
+
+// ───────────────────────── staleness (LOOP-D) ─────────────────────────
+
+/// What a save does to one citation, given the fingerprint it was made with,
+/// the paragraph's fingerprint now, and whether it is already flagged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StaleTransition {
+    /// Text unchanged and unflagged, or changed and already flagged, or no
+    /// fingerprint was recorded (a link from before 3.23).
+    Keep,
+    /// Text changed since citing: set `stale_since`.
+    MarkStale,
+    /// Text is back to what it was cited with: drop `stale_since`.
+    Clear,
+}
+
+pub(crate) fn stale_transition(stored: Option<u64>, current: u64, already_stale: bool) -> StaleTransition {
+    match stored {
+        None => StaleTransition::Keep,
+        Some(s) if s == current => {
+            if already_stale {
+                StaleTransition::Clear
+            } else {
+                StaleTransition::Keep
+            }
+        }
+        Some(_) => {
+            if already_stale {
+                StaleTransition::Keep
+            } else {
+                StaleTransition::MarkStale
+            }
+        }
+    }
+}
+
+/// Re-write an edge with new attrs (the store has no in-place update). The
+/// endpoints, kind and origin are kept; the id changes.
+fn replace_edge_attrs(store: &Store, old: &Edge, attrs: serde_json::Value) -> Result<()> {
+    store.delete_edge(old.id)?;
+    let fresh = Edge::new(old.src.clone(), old.kind, old.dst.clone(), old.origin).with_attrs(attrs);
+    store.add_edge(&fresh)?;
+    Ok(())
+}
+
+/// After a save of `paragraph` whose text now hashes to `current`: flag the
+/// citations the text drifted from, un-flag the ones it came back to. Returns
+/// the facts that became stale on this save (for the one Output row). Decision
+/// D3: a citation is never deleted here.
+pub(crate) fn mark_stale(store: &Store, h: &Hierarchy, paragraph: Uuid, current: u64) -> Result<Vec<CitedFact>> {
+    let book = facts_book(h);
+    let mut newly = Vec::new();
+    for e in store.edges_out(paragraph, &[EdgeKind::Cites])? {
+        let EndpointRef::Node(fact) = e.dst else { continue };
+        if !under_book(h, book, fact) {
+            continue;
+        }
+        let stored = fingerprint_of_attrs(&e.attrs);
+        let already = e.attrs.get(STALE_SINCE).is_some();
+        match stale_transition(stored, current, already) {
+            StaleTransition::Keep => {}
+            StaleTransition::MarkStale => {
+                let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+                let mut attrs = e.attrs.clone();
+                attrs[STALE_SINCE] = serde_json::Value::String(now.clone());
+                replace_edge_attrs(store, &e, attrs)?;
+                newly.push(CitedFact {
+                    fact,
+                    edge: e.id,
+                    fingerprint: stored,
+                    via: e.attrs.get("via").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    stale_since: Some(now),
+                });
+            }
+            StaleTransition::Clear => {
+                let mut attrs = e.attrs.clone();
+                if let Some(o) = attrs.as_object_mut() {
+                    o.remove(STALE_SINCE);
+                }
+                replace_edge_attrs(store, &e, attrs)?;
+            }
+        }
+    }
+    Ok(newly)
+}
+
+/// A citation whose paragraph changed after it was made.
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct StaleLink {
+    pub paragraph: String,
+    pub path: String,
+    pub first_line: String,
+    pub fact: String,
+    pub fact_path: String,
+    pub fact_line: String,
+    pub stale_since: String,
+}
+
+/// Every flagged citation in the project, newest flag first.
+pub(crate) fn stale_links(store: &Store, layout: &ProjectLayout, h: &Hierarchy) -> Result<Vec<StaleLink>> {
+    let book = facts_book(h);
+    let mut rows = Vec::new();
+    for e in store.edges_of_kind(EdgeKind::Cites)? {
+        let (EndpointRef::Node(para), EndpointRef::Node(fact)) = (&e.src, &e.dst) else { continue };
+        if !under_book(h, book, *fact) {
+            continue;
+        }
+        let Some(since) = e.attrs.get(STALE_SINCE).and_then(|v| v.as_str()) else { continue };
+        let (Some(pn), Some(fnode)) = (h.get(*para), h.get(*fact)) else { continue };
+        rows.push(StaleLink {
+            paragraph: para.to_string(),
+            path: h.slug_path(pn),
+            first_line: first_line(&paragraph_text(store, layout, pn).unwrap_or_default()),
+            fact: fact.to_string(),
+            fact_path: h.slug_path(fnode),
+            fact_line: first_line(&paragraph_text(store, layout, fnode).unwrap_or_default()),
+            stale_since: since.to_string(),
+        });
+    }
+    rows.sort_by(|a, b| b.stale_since.cmp(&a.stale_since).then_with(|| a.path.cmp(&b.path)));
+    Ok(rows)
+}
+
+/// A `model` / `web` fact older than the `/stale` threshold.
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct AgingFact {
+    pub age_days: i64,
+    pub location: String,
+    pub origin: String,
+}
+
+/// The age-based half of `/stale` (RESRCH-5 R5-F), shared by the TUI and the shell.
+pub(crate) fn aging_facts(prov: &super::provenance::Provenance, h: &Hierarchy, days: i64) -> Vec<AgingFact> {
+    let now = chrono::Utc::now();
+    let mut rows: Vec<AgingFact> = Vec::new();
+    for (id, rec) in &prov.facts {
+        if !matches!(rec.origin.as_str(), "model" | "web") {
+            continue;
+        }
+        let Ok(ts) = chrono::DateTime::parse_from_rfc3339(&rec.created_at) else { continue };
+        let age = (now - ts.with_timezone(&chrono::Utc)).num_days();
+        if age <= days {
+            continue;
+        }
+        let location = Uuid::parse_str(id)
+            .ok()
+            .and_then(|u| h.get(u))
+            .map(|n| h.slug_path(n))
+            .unwrap_or_else(|| id.clone());
+        rows.push(AgingFact { age_days: age, location, origin: rec.origin.clone() });
+    }
+    rows.sort_by(|a, b| b.age_days.cmp(&a.age_days));
+    rows
+}
+
+/// Both halves of `/stale`: aging facts, then citations whose paragraph changed.
+pub(crate) fn render_stale_report(days: i64, aging: &[AgingFact], changed: &[StaleLink]) -> String {
+    let mut s = if aging.is_empty() {
+        format!("No model/web facts older than {days} days — the corpus is fresh.\n")
+    } else {
+        let mut s = format!("[/stale — {} fact(s) older than {days} days · re-verify or /upgrade]\n", aging.len());
+        for a in aging {
+            s.push_str(&format!("· {}d  [{}]  {}\n", a.age_days, a.origin, a.location));
+        }
+        s
+    };
+    s.push('\n');
+    if changed.is_empty() {
+        s.push_str("No cited paragraph has changed since it was cited.\n");
+    } else {
+        s.push_str(&format!(
+            "[changed paragraphs — {} citation{} predate{} the text {} support{} · re-cite (Ctrl+V @ → Tab) or re-run Confront]\n",
+            changed.len(),
+            if changed.len() == 1 { "" } else { "s" },
+            if changed.len() == 1 { "s" } else { "" },
+            if changed.len() == 1 { "it" } else { "they" },
+            if changed.len() == 1 { "s" } else { "" },
+        ));
+        for r in changed {
+            let day: String = r.stale_since.chars().take(10).collect();
+            s.push_str(&format!("· {day}  {} → {}  — {}\n", r.path, r.fact_path, r.first_line));
+        }
+    }
+    s
+}
+
+/// `inkhaven research --stale [DAYS]`.
+pub(crate) fn stale_cli(layout: &ProjectLayout, store: &Store, days: i64) -> Result<()> {
+    if days < 1 {
+        return Err(anyhow!("--stale takes a positive number of days"));
+    }
+    let h = open(layout, store)?;
+    let prov = super::provenance::Provenance::load(layout);
+    let aging = aging_facts(&prov, &h, days);
+    let changed = stale_links(store, layout, &h)?;
+    print!("{}", render_stale_report(days, &aging, &changed));
+    Ok(())
 }
 
 /// Whether `id` is a node inside the Facts book.
@@ -907,6 +1114,32 @@ mod tests {
     fn sentence_split_keeps_dotted_numbers_whole() {
         let s = split_claim_sentences("The census of 1847.3.12 counted 3.5 souls. Then rain! Why? End");
         assert_eq!(s, vec!["The census of 1847.3.12 counted 3.5 souls.", "Then rain!", "Why?", "End"]);
+    }
+
+    #[test]
+    fn stale_transitions_follow_the_fingerprint() {
+        use StaleTransition::*;
+        assert_eq!(stale_transition(None, 1, false), Keep);
+        assert_eq!(stale_transition(None, 1, true), Keep);
+        assert_eq!(stale_transition(Some(1), 1, false), Keep);
+        assert_eq!(stale_transition(Some(1), 2, false), MarkStale);
+        assert_eq!(stale_transition(Some(1), 2, true), Keep);
+        assert_eq!(stale_transition(Some(1), 1, true), Clear);
+    }
+
+    #[test]
+    fn stale_report_has_both_halves() {
+        let s = render_stale_report(90, &[], &[]);
+        assert!(s.contains("corpus is fresh") && s.contains("No cited paragraph has changed"));
+        let aging = vec![AgingFact { age_days: 120, location: "facts/x".into(), origin: "model".into() }];
+        let changed = vec![StaleLink {
+            paragraph: "p".into(), path: "novel/one/freeze".into(), first_line: "In 1822…".into(),
+            fact: "f".into(), fact_path: "facts/harbor/freeze".into(), fact_line: "The harbor…".into(),
+            stale_since: "2026-12-16T10:00:00Z".into(),
+        }];
+        let s = render_stale_report(90, &aging, &changed);
+        assert!(s.contains("1 fact(s) older than 90") && s.contains("120d  [model]  facts/x"));
+        assert!(s.contains("1 citation predates the text it supports") && s.contains("2026-12-16  novel/one/freeze → facts/harbor/freeze"));
     }
 
     #[test]

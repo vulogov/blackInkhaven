@@ -8754,6 +8754,48 @@ pub(super) enum BgJobKind {
 /// One at a time.
 /// WORLD-4 — a cheap fingerprint of an open paragraph (id + content hash) so the
 /// debounced fact-checker can tell "the prose changed" from "the cursor moved".
+/// 3.23 RESRCH-LOOP (LOOP-D) — after a save, compare the paragraph's fingerprint
+/// with the one each cited fact was recorded with; flag the drifted links and
+/// emit one `research_stale` row for the paragraph. Returns the status line
+/// when something was flagged. A free function so both save paths can call it
+/// while they hold the opened document.
+fn note_cites_after_save(
+    store: &crate::store::Store,
+    hierarchy: &crate::store::hierarchy::Hierarchy,
+    paragraph: Uuid,
+    lines: &[String],
+) -> Option<String> {
+    use crate::pane::output::{active, emit, kinds, ActionId, Lifetime, Message, Severity};
+    use crate::research::manuscript as ms;
+    let fp = ms::fingerprint_lines(lines.iter().map(|s| s.as_str()));
+    let newly = ms::mark_stale(store, hierarchy, paragraph, fp).ok()?;
+    if newly.is_empty() {
+        return None;
+    }
+    if let Some(s) = active() {
+        if let Ok(msgs) = s.by_kind(kinds::RESEARCH_STALE) {
+            for m in msgs.iter().filter(|m| m.source_paragraph_id == Some(paragraph)) {
+                let _ = s.dismiss(m.id);
+            }
+        }
+    }
+    let n = newly.len();
+    let text = format!(
+        "{n} cited fact{} predate{} this text — re-cite (Ctrl+V @ → Tab) or re-run Confront (Ctrl+V ?)",
+        if n == 1 { "" } else { "s" },
+        if n == 1 { "s" } else { "" }
+    );
+    let meta = serde_json::json!({
+        "text": text,
+        "stale_facts": newly.iter().map(|c| c.fact.to_string()).collect::<Vec<_>>(),
+    });
+    let msg = Message::new(kinds::RESEARCH_STALE, Severity::Info, Lifetime::UntilActedOn, meta)
+        .with_source_paragraph(paragraph)
+        .with_actions(vec![ActionId::Primary, ActionId::Dismiss, ActionId::Pin]);
+    let _ = emit(&msg);
+    Some(text)
+}
+
 fn content_fingerprint(doc: &OpenedDoc) -> (Uuid, u64) {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -11854,8 +11896,13 @@ impl App {
                 .for_node(&c.fact.to_string())
                 .map(|r| r.origin.clone())
                 .unwrap_or_else(|| "manual".to_string());
+            let stale = c
+                .stale_since
+                .as_deref()
+                .map(|s| format!(" · stale since {}", s.chars().take(10).collect::<String>()))
+                .unwrap_or_default();
             let meta = serde_json::json!({
-                "text": format!("◆ {text} · [{origin}] {path}"),
+                "text": format!("◆ {text} · [{origin}] {path}{stale}"),
                 "target_paragraph": c.fact.to_string(),
                 "cited_paragraph": para_s,
                 "edge_id": c.edge.to_string(),

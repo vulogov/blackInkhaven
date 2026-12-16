@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | **LOOP-A + LOOP-B built 2026-12-16 (3.23.0-dev)** · decisions D1–D4 confirmed 2026-12-16 (edge-only Enter, quantity/date/name-with-quantity-or-date heuristics, flag-never-delete staleness); D4 corrected in implementation: every `Ctrl+V` letter is taken (`b` is the bookmark toggle), so the chord is **`Ctrl+V =`** · LOOP-C/D/E/F open |
+| **Status** | **LOOP-A + LOOP-B + LOOP-D built 2026-12-16 (3.23.0-dev)** · decisions D1–D4 confirmed 2026-12-16 (edge-only Enter, quantity/date/name-with-quantity-or-date heuristics, flag-never-delete staleness); D4 corrected in implementation: every `Ctrl+V` letter is taken (`b` is the bookmark toggle), so the chord is **`Ctrl+V =`** · LOOP-C/E/F open |
 | **Builds on** | RESRCH-1..5 + UX + Undisputed (the Facts corpus, provenance, the trust ladder, `/stale`, `/promote`), SOURCING (`Ctrl+V @` cite picker, `@key` tokens), SCHOLAR P4 (`Ctrl+V ?` Confront), SEMNET (the edge store), TIMELINE-1/2, CONTINUITY (quantity extraction), WORLD fact-check (declared places) |
 | **Theme** | Every research track so far moves facts **into** the corpus and keeps them healthy there. The manuscript is still on the other side of a wall: the only bridge is Confront, which grades one open paragraph against the corpus and forgets the result when the pane is dismissed. RESRCH-LOOP makes the link between a paragraph and the facts behind it a **first-class, stored, two-way** thing — so the editor can cite a fact, the corpus can say where a fact is used, the manuscript can generate its own research agenda, a fact can go stale because the prose changed, a dated fact can become a Timeline event, and the facts about a character or place can be read in one place. |
 | **New runtime crates** | **none** · **no network** · one phase (LOOP-C) uses the LLM optionally |
@@ -122,7 +122,13 @@ year and calendar-date pass and uses the lexicon only for spelled-out durations 
 - Tests: file shape; `→` parsed by batch; a chapter with no claims yields an explicit "nothing
   to ask" instead of an empty file.
 
-### LOOP-D — Facts go stale because the prose changed
+### LOOP-D — Facts go stale because the prose changed — **✅ built 3.23.0-dev**
+`manuscript::mark_stale` runs from both editor save paths (`save_current`, `save_doc`): the
+fingerprint comparison sets or clears `attrs.stale_since` by re-writing the edge (the store has
+no in-place attr update); one `research_stale` Output row per paragraph; `/stale` and the new
+`--stale [DAYS]` share `render_stale_report`; `Ctrl+V =` rows carry *stale since*; doctor counts
+the flagged links. Not built: the CLI-edit path — there is no `inkhaven paragraph replace`, so
+nothing outside the editor rewrites prose today.
 - On every TUI save of a paragraph with outgoing `Cites` edges, compare `content_fingerprint`
   with each edge's stored one. On mismatch set `attrs.stale_since = <rfc3339>` (do **not** delete
   the edge — the author may have only fixed a typo) and emit one Output message, kind

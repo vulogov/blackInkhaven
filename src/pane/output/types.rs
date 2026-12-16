@@ -82,6 +82,10 @@ pub mod kinds {
     /// is in `metadata.cited_paragraph`, not `source_paragraph_id`, so the jump
     /// goes to the evidence, not back to the prose.
     pub const FACTS_BEHIND: &str = "facts_behind";
+    /// RESRCH-LOOP (3.23, LOOP-D) — on save, the paragraph's text no longer
+    /// matches the fingerprint some of its cited facts were recorded with. One
+    /// Info row per paragraph, anchored to it; the links are flagged, not cut.
+    pub const RESEARCH_STALE: &str = "research_stale";
     /// LOCI (1.6.19+) — a `Ctrl+V c` locus-lint finding: an `@key[locus]` in the
     /// open paragraph whose reference does not match its source's scheme.
     /// Deterministic; anchored to the paragraph; always a Warning.

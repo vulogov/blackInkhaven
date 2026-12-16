@@ -330,6 +330,10 @@ impl super::App {
         // doesn't try to rescue stale content.
         crate::crash::context().clear_mirror(&doc.rel_path);
         doc.saved_lines = doc.textarea.lines().to_vec();
+        // 3.23 RESRCH-LOOP (LOOP-D) — flag cited facts the text drifted from.
+        if let Some(note) = super::note_cites_after_save(&self.store, &self.hierarchy, doc.id, &doc.saved_lines) {
+            self.status = note;
+        }
         // 1.2.7+ — restamp loaded_mtime so the external-
         // change watcher doesn't see our OWN save as a
         // "file changed under us" event.
@@ -923,6 +927,10 @@ impl super::App {
         doc.saved_lines = doc.textarea.lines().to_vec();
         doc.correction_baseline = None;
         doc.last_activity = std::time::Instant::now();
+        // 3.23 RESRCH-LOOP (LOOP-D) — flag cited facts the text drifted from.
+        if let Some(note) = super::note_cites_after_save(&self.store, &self.hierarchy, doc.id, &doc.saved_lines) {
+            self.status = note;
+        }
         // Restamp loaded_mtime so `tick_external_change_check` on the
         // next loop iteration doesn't mistake our OWN save for an
         // external file edit and trigger a clean-reload (which would

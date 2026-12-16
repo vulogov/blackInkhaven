@@ -1473,34 +1473,12 @@ impl ResearchApp {
                 }
             },
         };
-        let now = chrono::Utc::now();
-        let mut rows: Vec<(i64, String, String)> = Vec::new();
-        for (id, rec) in &self.fact_provenance.facts {
-            if !matches!(rec.origin.as_str(), "model" | "web") {
-                continue;
-            }
-            let Ok(ts) = chrono::DateTime::parse_from_rfc3339(&rec.created_at) else { continue };
-            let age = (now - ts.with_timezone(&chrono::Utc)).num_days();
-            if age <= days {
-                continue;
-            }
-            let loc = uuid::Uuid::parse_str(id)
-                .ok()
-                .and_then(|u| self.hierarchy.get(u))
-                .map(|n| self.hierarchy.slug_path(n))
-                .unwrap_or_else(|| id.clone());
-            rows.push((age, loc, rec.origin.clone()));
-        }
-        rows.sort_by(|a, b| b.0.cmp(&a.0));
-        let body = if rows.is_empty() {
-            format!("No model/web facts older than {days} days — the corpus is fresh.")
-        } else {
-            let mut s = format!("[/stale — {} fact(s) older than {days} days · re-verify or /upgrade]\n", rows.len());
-            for (age, loc, origin) in &rows {
-                s.push_str(&format!("· {age}d  [{origin}]  {loc}\n"));
-            }
-            s
-        };
+        // 3.23 RESRCH-LOOP (LOOP-D) — two halves: aging model/web facts, then
+        // citations whose paragraph changed after it was cited.
+        use super::manuscript as ms;
+        let aging = ms::aging_facts(&self.fact_provenance, &self.hierarchy, days);
+        let changed = ms::stale_links(&self.store, &self.layout, &self.hierarchy).unwrap_or_default();
+        let body = ms::render_stale_report(days, &aging, &changed);
         self.chat_history.push(ChatTurn::with_response(format!("/stale {days}"), body));
         self.chat_scroll = 0;
     }

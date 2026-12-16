@@ -660,9 +660,14 @@ carrying a fingerprint of the paragraph as it was when you cited.
 - **Bund.** `ink.research.used ( fact -- list )` and `ink.research.unsupported ( scope -- list )`
   return the same rows as dicts, read-only like the rest of the family.
 
-A citation is never deleted for you. Editing the paragraph leaves the link in place; a later cut
-(LOOP-D) will compare the stored fingerprint on save and flag, not remove, the facts the text has
-drifted away from.
+**A citation is never deleted for you — but it can go stale.** Every link remembers a fingerprint
+of the paragraph as it was when you cited. On each save the editor compares: if the text has moved
+away from that fingerprint, the link is **flagged** (never cut), one Info row lands in the Output
+pane — *N cited facts predate this text* — and `Ctrl+V =` shows *stale since <date>* on the affected
+rows. `/stale [days]` now has two halves: the aging `model` / `web` facts it always listed, and the
+**changed paragraphs** whose citations predate the text they support. Clear a flag by re-citing the
+fact (`Ctrl+V @` → Tab → Enter), which also refreshes the fingerprint, or by putting the text back.
+From the shell: `inkhaven research --stale [days]`; `inkhaven doctor` counts the flagged links.
 
 ---
 

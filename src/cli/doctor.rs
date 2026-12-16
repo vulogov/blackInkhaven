@@ -690,6 +690,12 @@ pub fn report(project: &Path) -> Result<String> {
                                 })
                                 .unwrap_or(0);
                             kv(out, "paragraph → fact links", &links.to_string());
+                            let changed = ms::stale_links(&store, &layout, &h).map(|v| v.len()).unwrap_or(0);
+                            kv(
+                                out,
+                                "  … whose paragraph changed",
+                                &format!("{changed}{}", if changed > 0 { "  (inkhaven research --stale)" } else { "" }),
+                            );
                             let ctx = ms::ClaimContext::build(&store, &layout, &h, cfg);
                             let mut with_claims = 0usize;
                             let mut unsupported = 0usize;
