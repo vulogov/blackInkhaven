@@ -1043,10 +1043,72 @@ fn research_probe() {
                 Err(e) if e.to_string().contains("nothing to ask") => {}
                 other => problems.push(format!("[QUESTIONS] questions_cli on a quiet chapter → {other:?}")),
             }
+            // ── LOOP-E: a dated fact becomes a Timeline event ────────────────
+            reset(&mut app);
+            match ms::promote_to_event(&app.cfg, &app.store, &app.layout, &app.hierarchy, facts[0], ms::EventOptions::default()) {
+                Err(e) if e.to_string().contains("timeline.enabled") => {}
+                other => problems.push(format!("[EVENT] with the Timeline off → {other:?}")),
+            }
+            app.cfg.timeline.enabled = true;
+            app.cfg.timeline.calendar.preset = "gregorian".into();
+            type_text(&mut app, &format!("/event {fact_path}"));
+            press(&mut app, &[k(KeyCode::Enter)]);
+            let r = last_response(&app);
+            if !r.contains("[/event") || !r.contains("1821") || !r.contains("Harbor Lights") {
+                problems.push(format!("[EVENT] /event on a dated fact → {r:?} · {:?}", app.status_message));
+            }
+            let ev_edges = app.store.edges_in(facts[0], &[crate::storage::edge_store::EdgeKind::SourcedFrom]).unwrap_or_default();
+            let ev_node = ev_edges.first().and_then(|e| match &e.src {
+                crate::storage::edge_store::EndpointRef::Node(id) => app.hierarchy.get(*id).cloned(),
+                _ => None,
+            });
+            match &ev_node {
+                Some(n) if n.event.as_ref().is_some_and(|e| e.track.is_none()) && app.hierarchy.slug_path(n).starts_with("harbor-lights/") => {}
+                other => problems.push(format!("[EVENT] event node → {:?}", other.as_ref().map(|n| (app.hierarchy.slug_path(n), n.event.clone())))),
+            }
+            type_text(&mut app, &format!("/used {fact_path}"));
+            press(&mut app, &[k(KeyCode::Enter)]);
+            if !last_response(&app).contains("[event]") {
+                problems.push(format!("[EVENT] /used does not list the event → {:?}", last_response(&app)));
+            }
+            // No date in the fact → refused; `--start` rescues it; `--track` lands.
+            let quay = path_of(&app, facts[1]);
+            let n = app.chat_history.len();
+            type_text(&mut app, &format!("/event {quay}"));
+            press(&mut app, &[k(KeyCode::Enter)]);
+            let st = app.status_message.clone().unwrap_or_default();
+            if app.chat_history.len() != n || !st.contains("no date") {
+                problems.push(format!("[EVENT] undated fact → turns {n}→{} · {st:?}", app.chat_history.len()));
+            }
+            type_text(&mut app, &format!("/event {quay} --start 1822.3 --track quarry"));
+            press(&mut app, &[k(KeyCode::Enter)]);
+            let r = last_response(&app);
+            let tracked = app
+                .store
+                .edges_in(facts[1], &[crate::storage::edge_store::EdgeKind::SourcedFrom])
+                .unwrap_or_default()
+                .first()
+                .and_then(|e| match &e.src {
+                    crate::storage::edge_store::EndpointRef::Node(id) => app.hierarchy.get(*id).cloned(),
+                    _ => None,
+                })
+                .and_then(|n| n.event.and_then(|e| e.track));
+            if !r.contains("1822") || tracked.as_deref() != Some("quarry") {
+                problems.push(format!("[EVENT] --start/--track → {r:?} · track {tracked:?}"));
+            }
+            if let Err(e) = ms::event_cli(&app.layout, &app.cfg, &app.store, &path_of(&app, facts[2]), ms::EventOptions::default()) {
+                problems.push(format!("[EVENT] event_cli → {e}"));
+            }
+            if ms::event_cli(&app.layout, &app.cfg, &app.store, &path_of(&app, p_quiet), ms::EventOptions::default()).is_ok() {
+                problems.push("[EVENT] a manuscript paragraph was accepted as a fact".into());
+            }
+            app.cfg.timeline.enabled = false;
+            app.reload_hierarchy();
             render_all(&app, "loop", &mut problems);
             out.push(format!(
                 "[LOOP] /unsupported 2→1→ · cite/re-cite/uncite · /used · refusals · headless mirrors · `{fact_path}`"
             ));
+            out.push("[EVENT] off → refused · dated fact → event + evidence edge · /used lists it · undated refused · --start/--track · headless".into());
             out.push("[QUESTIONS] 2 lines → facts/harbor-lights/arrival · /questions file · quiet chapter refused · target created once, refused outside Facts".into());
             out.push("[STALE] edit flags the link (once) · /stale changed section · revert clears · re-cite clears + refreshes".into());
         }
