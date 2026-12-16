@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | **LOOP-A + LOOP-B + LOOP-C + LOOP-D built 2026-12-16 (3.23.0-dev)** · decisions D1–D4 confirmed 2026-12-16 (edge-only Enter, quantity/date/name-with-quantity-or-date heuristics, flag-never-delete staleness); D4 corrected in implementation: every `Ctrl+V` letter is taken (`b` is the bookmark toggle), so the chord is **`Ctrl+V =`** · LOOP-E/F open |
+| **Status** | **LOOP-A + LOOP-B + LOOP-C + LOOP-D + LOOP-E built 2026-12-16 (3.23.0-dev)** · decisions D1–D4 confirmed 2026-12-16 (edge-only Enter, quantity/date/name-with-quantity-or-date heuristics, flag-never-delete staleness); D4 corrected in implementation: every `Ctrl+V` letter is taken (`b` is the bookmark toggle), so the chord is **`Ctrl+V =`** · LOOP-F open |
 | **Builds on** | RESRCH-1..5 + UX + Undisputed (the Facts corpus, provenance, the trust ladder, `/stale`, `/promote`), SOURCING (`Ctrl+V @` cite picker, `@key` tokens), SCHOLAR P4 (`Ctrl+V ?` Confront), SEMNET (the edge store), TIMELINE-1/2, CONTINUITY (quantity extraction), WORLD fact-check (declared places) |
 | **Theme** | Every research track so far moves facts **into** the corpus and keeps them healthy there. The manuscript is still on the other side of a wall: the only bridge is Confront, which grades one open paragraph against the corpus and forgets the result when the pane is dismissed. RESRCH-LOOP makes the link between a paragraph and the facts behind it a **first-class, stored, two-way** thing — so the editor can cite a fact, the corpus can say where a fact is used, the manuscript can generate its own research agenda, a fact can go stale because the prose changed, a dated fact can become a Timeline event, and the facts about a character or place can be read in one place. |
 | **New runtime crates** | **none** · **no network** · one phase (LOOP-C) uses the LLM optionally |
@@ -152,7 +152,13 @@ nothing outside the editor rewrites prose today.
 - Tests: save without change → nothing; save with change → `stale_since` set, one message, no
   duplicate on the next save; re-cite clears it.
 
-### LOOP-E — A dated fact becomes a Timeline event
+### LOOP-E — A dated fact becomes a Timeline event — **✅ built 3.23.0-dev**
+`cli::event::add_event` is the refactored shared path (`inkhaven event add` prints over it);
+`manuscript::promote_to_event` reads `first_date_token` (year or dotted date, first wins) or
+`--start`, creates the event in the user book's Timeline chapter (`--book` when there are several),
+records `event → fact` as `SourcedFrom` / `Promoted`, and `users_of` lists promoted events as
+`[event] <title>`. `/event`, `--event --book --track --start`. Refusals: Timeline off, undated fact,
+non-fact reference.
 - `/event <fact path | id> [--track <name>]` in the research TUI (and `inkhaven research --event`
   headless): parse the fact's body with the project `Calendar` (first date-shaped span wins;
   `--start` overrides), create the event paragraph through the same path `inkhaven event add`

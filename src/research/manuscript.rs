@@ -399,15 +399,24 @@ pub(crate) fn users_of(
     fact: Uuid,
 ) -> Result<Vec<UserRow>> {
     let mut rows = Vec::new();
-    for e in store.edges_in(fact, &[EdgeKind::Cites])? {
+    for e in store.edges_in(fact, &[EdgeKind::Cites, EdgeKind::SourcedFrom])? {
         let EndpointRef::Node(para) = e.src else { continue };
         let Some(node) = h.get(para) else { continue };
+        // A `SourcedFrom` user is a Timeline event promoted from this fact (LOOP-E).
+        let is_event = e.kind == EdgeKind::SourcedFrom;
+        if is_event && e.origin != EdgeOrigin::Promoted {
+            continue;
+        }
         let text = paragraph_text(store, layout, node).unwrap_or_default();
         rows.push(UserRow {
             paragraph: para.to_string(),
             path: h.slug_path(node),
-            first_line: first_line(&text),
-            via: e.attrs.get("via").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            first_line: if is_event { format!("[event] {}", node.title) } else { first_line(&text) },
+            via: if is_event {
+                "event".to_string()
+            } else {
+                e.attrs.get("via").and_then(|v| v.as_str()).unwrap_or("").to_string()
+            },
         });
     }
     rows.sort_by(|a, b| a.path.cmp(&b.path));
@@ -1183,6 +1192,151 @@ pub(crate) fn questions_cli(
     Ok(())
 }
 
+// ───────────────────────── a dated fact becomes a Timeline event (LOOP-E) ─────────────────────────
+
+/// Options for `/event` / `--event`.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct EventOptions<'a> {
+    /// The user book whose Timeline chapter receives the event (the one user
+    /// book when `None`).
+    pub book: Option<&'a str>,
+    /// Story track label.
+    pub track: Option<&'a str>,
+    /// Explicit start date; otherwise the first date-shaped token of the fact.
+    pub start: Option<&'a str>,
+}
+
+/// What `promote_to_event` made.
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct PromotedEvent {
+    pub event: String,
+    pub fact: String,
+    pub fact_path: String,
+    pub title: String,
+    pub book: String,
+    pub start: String,
+    pub precision: String,
+    pub date_token: String,
+}
+
+/// The first date-shaped token of a fact body, in the dotted form the calendar
+/// reads: a four-digit year (`1821`, `1820s` → `1820`) or `1847.3.12` /
+/// `12/03/1847` → `12.03.1847`.
+pub(crate) fn first_date_token(text: &str) -> Option<String> {
+    for raw in prose_of(text).split_whitespace() {
+        let tok = strip_token(raw);
+        if tok.is_empty() {
+            continue;
+        }
+        if is_year(tok) {
+            return Some(tok.trim_end_matches('s').to_string());
+        }
+        if is_calendar_date(tok) {
+            return Some(tok.chars().map(|c| if matches!(c, '-' | '/') { '.' } else { c }).collect());
+        }
+    }
+    None
+}
+
+/// Create a Timeline event from a fact through the `inkhaven event add` path
+/// and record `event → fact` as a `SourcedFrom` edge (origin `Promoted`), so
+/// the event's evidence is on the graph and `/used` lists the event among the
+/// fact's users. Refuses when the Timeline is off or no date can be read.
+pub(crate) fn promote_to_event(
+    cfg: &Config,
+    store: &Store,
+    layout: &ProjectLayout,
+    h: &Hierarchy,
+    fact: Uuid,
+    opts: EventOptions<'_>,
+) -> Result<PromotedEvent> {
+    if !cfg.timeline.enabled {
+        return Err(anyhow!("the Timeline is off — set `timeline.enabled: true` in inkhaven.hjson first"));
+    }
+    let node = h.get(fact).ok_or_else(|| anyhow!("no such fact"))?;
+    if !is_fact(h, fact) || node.kind != NodeKind::Paragraph {
+        return Err(anyhow!("`{}` is not a fact paragraph", h.slug_path(node)));
+    }
+    let text = paragraph_text(store, layout, node).unwrap_or_default();
+    let start = match opts.start.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => s.to_string(),
+        None => first_date_token(&text)
+            .ok_or_else(|| anyhow!("no date in `{}` — pass --start <date>", h.slug_path(node)))?,
+    };
+    let calendar = crate::timeline::Calendar::from_config(cfg.timeline.calendar.clone());
+    let added = crate::cli::event::add_event(
+        cfg, store, &calendar, &node.title, &start, None, None, opts.track, opts.book,
+    )?;
+    let edge = Edge::new(
+        EndpointRef::Node(added.id),
+        EdgeKind::SourcedFrom,
+        EndpointRef::Node(fact),
+        EdgeOrigin::Promoted,
+    )
+    .with_attrs(serde_json::json!({ "via": "research-event", "date": start }));
+    store.add_edge(&edge)?;
+    Ok(PromotedEvent {
+        event: added.id.to_string(),
+        fact: fact.to_string(),
+        fact_path: h.slug_path(node),
+        title: added.title,
+        book: added.book,
+        start: added.start,
+        precision: added.precision,
+        date_token: start,
+    })
+}
+
+/// The `/event` reply.
+pub(crate) fn render_event(p: &PromotedEvent) -> String {
+    format!(
+        "[/event — `{}` → Timeline of `{}` at {} (precision {}) · from `{}` · evidence edge recorded]",
+        p.title, p.book, p.start, p.precision, p.fact_path
+    )
+}
+
+/// Parse `/event <fact> [--book <name>] [--track <name>] [--start <date>]`.
+/// Returns the fact reference (may be empty → the selected fact) and the options.
+pub(crate) fn parse_event_args(raw: &str) -> (String, Option<String>, Option<String>, Option<String>) {
+    let toks: Vec<&str> = raw.split_whitespace().collect();
+    let (mut book, mut track, mut start) = (None, None, None);
+    let mut fact_parts: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < toks.len() {
+        match toks[i] {
+            "--book" | "--track" | "--start" if i + 1 < toks.len() => {
+                let v = Some(toks[i + 1].to_string());
+                match toks[i] {
+                    "--book" => book = v,
+                    "--track" => track = v,
+                    _ => start = v,
+                }
+                i += 2;
+            }
+            t => {
+                fact_parts.push(t);
+                i += 1;
+            }
+        }
+    }
+    (fact_parts.join(" "), book, track, start)
+}
+
+/// `inkhaven research --event <fact> [--book] [--track] [--start]`.
+pub(crate) fn event_cli(
+    layout: &ProjectLayout,
+    cfg: &Config,
+    store: &Store,
+    fact: &str,
+    opts: EventOptions<'_>,
+) -> Result<()> {
+    let h = open(layout, store)?;
+    let fact_id = resolve_fact(&h, fact).map_err(|e| anyhow!("{e}"))?;
+    let p = promote_to_event(cfg, store, layout, &h, fact_id, opts)?;
+    println!("{}", render_event(&p));
+    Ok(())
+}
+
 // ───────────────────────── rendering ─────────────────────────
 
 /// The `/used` report body.
@@ -1450,6 +1604,29 @@ mod tests {
         assert_eq!(back, lines);
         assert_eq!(humanize("harbor-lights"), "Harbor Lights");
         assert_eq!(humanize("one"), "One");
+    }
+
+    #[test]
+    fn first_date_token_prefers_order_and_dots_the_shape() {
+        assert_eq!(first_date_token("The harbor froze in January 1821 and 40 ships waited.").as_deref(), Some("1821"));
+        assert_eq!(first_date_token("Counted on 12/03/1847, again in 1850.").as_deref(), Some("12.03.1847"));
+        assert_eq!(first_date_token("In the 1820s.").as_deref(), Some("1820"));
+        assert_eq!(first_date_token("Grey basalt, quarried north of the town."), None);
+        assert_eq!(first_date_token("// 1821 in a comment\n= 1822 heading"), None);
+    }
+
+    #[test]
+    fn event_args_parse_options_anywhere() {
+        let (f, b, t, s) = parse_event_args("facts/harbor/freeze --track ledger --start 1822.3");
+        assert_eq!((f.as_str(), b, t.as_deref(), s.as_deref()), ("facts/harbor/freeze", None, Some("ledger"), Some("1822.3")));
+        // Options may lead; values are single tokens (book names with spaces
+        // go through the slug: `--book harbor-lights`).
+        let (f, b, _, _) = parse_event_args("--book harbor-lights harbor freeze");
+        assert_eq!(f, "harbor freeze");
+        assert_eq!(b.as_deref(), Some("harbor-lights"));
+        let (f, _, _, s) = parse_event_args("--start");
+        assert_eq!((f.as_str(), s), ("--start", None));
+        assert_eq!(parse_event_args("").0, "");
     }
 
     #[test]

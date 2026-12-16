@@ -1176,6 +1176,7 @@ impl ResearchApp {
             Command::Used(arg) => self.run_used(arg.as_deref()),
             Command::Unsupported(arg) => self.run_unsupported(arg.as_deref()),
             Command::Questions(arg) => self.run_questions(arg.as_deref()),
+            Command::Event(raw) => self.run_event(&raw),
             Command::DeadSources => self.start_deadlinks(),
             Command::Sources => self.run_sources(),
             Command::Promote { note, path } => self.start_promote(note, path),
@@ -1456,6 +1457,46 @@ impl ResearchApp {
         let shown = if scope.is_empty() { "/unsupported".to_string() } else { format!("/unsupported {scope}") };
         self.chat_history.push(ChatTurn::with_response(shown, body));
         self.chat_scroll = 0;
+    }
+
+    /// 3.23 RESRCH-LOOP E — `/event [fact] [--book] [--track] [--start]`: the
+    /// fact's first date (or `--start`) becomes a Timeline event in the user
+    /// book, through the same path as `inkhaven event add`, with an evidence
+    /// edge back to the fact. Bare → the fact selected in the tree.
+    fn run_event(&mut self, raw: &str) {
+        use super::manuscript as ms;
+        let (fact_ref, book, track, start) = ms::parse_event_args(raw);
+        let fact = if fact_ref.is_empty() {
+            match self.facts_tree.selected().filter(|id| {
+                self.hierarchy.get(*id).is_some_and(|n| n.kind == crate::store::node::NodeKind::Paragraph)
+            }) {
+                Some(id) => id,
+                None => {
+                    self.status_message =
+                        Some("usage: /event <facts/path> [--book name] [--track name] [--start date] (or select a fact)".to_string());
+                    return;
+                }
+            }
+        } else {
+            match ms::resolve_fact(&self.hierarchy, &fact_ref) {
+                Ok(id) => id,
+                Err(e) => {
+                    self.status_message = Some(e);
+                    return;
+                }
+            }
+        };
+        let opts = ms::EventOptions { book: book.as_deref(), track: track.as_deref(), start: start.as_deref() };
+        match ms::promote_to_event(&self.cfg, &self.store, &self.layout, &self.hierarchy, fact, opts) {
+            Ok(p) => {
+                self.reload_hierarchy();
+                let shown = if raw.trim().is_empty() { "/event".to_string() } else { format!("/event {}", raw.trim()) };
+                self.chat_history.push(ChatTurn::with_response(shown, ms::render_event(&p)));
+                self.chat_scroll = 0;
+                self.status_message = Some(format!("event `{}` at {} · open the Timeline in the editor to see it", p.title, p.start));
+            }
+            Err(e) => self.status_message = Some(format!("/event: {e}")),
+        }
     }
 
     /// 3.23 RESRCH-LOOP C — `/questions [scope]`: the manuscript's claim-bearing

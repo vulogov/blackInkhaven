@@ -206,6 +206,11 @@ pub(crate) struct ResearchInvocation {
     /// 3.23 RESRCH-LOOP (LOOP-C) — `--questions-from <scope>` (+ `--rewrite`, `-o`).
     pub questions_from: Option<String>,
     pub rewrite: bool,
+    /// 3.23 RESRCH-LOOP (LOOP-E) — `--event <fact>` with `--book`, `--track`, `--start`.
+    pub event: Option<String>,
+    pub book: Option<String>,
+    pub track: Option<String>,
+    pub start: Option<String>,
 }
 
 /// Launch the Research Assistant, or run a non-interactive thread operation.
@@ -269,6 +274,15 @@ pub(crate) fn run(project: &Path, inv: ResearchInvocation) -> Result<()> {
     if let Some(fact) = inv.used.as_deref() {
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
         return manuscript::used_cli(&layout, &store, fact, inv.json);
+    }
+    if let Some(fact) = inv.event.as_deref() {
+        let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
+        let opts = manuscript::EventOptions {
+            book: inv.book.as_deref(),
+            track: inv.track.as_deref(),
+            start: inv.start.as_deref(),
+        };
+        return manuscript::event_cli(&layout, &cfg, &store, fact, opts);
     }
     if let Some(scope) = inv.questions_from.as_deref() {
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;

@@ -1279,6 +1279,21 @@ pub enum Command {
         /// templated lines into real research questions (targets kept).
         #[arg(long)]
         rewrite: bool,
+        /// 3.23 RESRCH-LOOP — a dated fact becomes a Timeline event in the user
+        /// book (through the `inkhaven event add` path) with an evidence edge back
+        /// to the fact. Needs `timeline.enabled`. Exits.
+        #[arg(long, value_name = "FACT")]
+        event: Option<String>,
+        /// With `--event`: the user book whose Timeline receives the event (the one
+        /// user book when omitted).
+        #[arg(long, value_name = "BOOK")]
+        book: Option<String>,
+        /// With `--event`: the story track label.
+        #[arg(long, value_name = "NAME")]
+        track: Option<String>,
+        /// With `--event`: the start date, overriding the first date in the fact.
+        #[arg(long, value_name = "DATE")]
+        start: Option<String>,
     },
 
     /// 1.7 LING-1 — launch the Linguistic companion (`inkhaven linguistic`): a
@@ -7369,6 +7384,10 @@ impl Cli {
                 stale,
                 questions_from,
                 rewrite,
+                event,
+                book,
+                track,
+                start,
             } => crate::research::run(
                 &project,
                 crate::research::ResearchInvocation {
@@ -7403,6 +7422,10 @@ impl Cli {
                     stale,
                     questions_from,
                     rewrite,
+                    event,
+                    book,
+                    track,
+                    start,
                 },
             )
             .map_err(Into::into),

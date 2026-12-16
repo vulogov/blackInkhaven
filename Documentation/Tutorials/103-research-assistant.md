@@ -663,6 +663,13 @@ carrying a fingerprint of the paragraph as it was when you cited.
   **`inkhaven research --questions-from <scope> [--output FILE]`**, plus **`--rewrite`** to spend one
   provider call per chapter turning the templated lines into real questions (numbers, dates and names
   kept, targets kept; a reply with the wrong line count leaves that chapter templated).
+- **A dated fact becomes a Timeline event.** **`/event [facts/path] [--book name] [--track name]
+  [--start date]`** reads the first date in the fact (a year, or a dotted date; `--start` overrides) and
+  creates the event in the user book's Timeline chapter through the same path as `inkhaven event add`,
+  then records an evidence edge from the event back to the fact — so the event inspector knows where
+  it came from and `/used` lists the event among the fact's users (`[event] <title>`). Needs
+  `timeline.enabled: true`; a fact with no readable date is refused, never guessed. From the shell:
+  **`inkhaven research --event <fact> [--book B] [--track T] [--start D]`**.
 - **From the shell.** `inkhaven research --cite <paragraph> <fact>` and `--uncite` make and remove
   the link (slug paths or ids; the paragraph must be in a user book, the fact in the Facts book).
   `inkhaven research --used <fact>` and `inkhaven research --unsupported all` print the two reports,
