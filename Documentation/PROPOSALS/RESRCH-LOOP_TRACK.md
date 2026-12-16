@@ -74,9 +74,9 @@ the message metadata so the author can press one key to turn "agrees" into a `Ci
   provenance names an auto-cited source (`detail` carries the `@key` RESRCH-3 adapters file), also
   inserts that `@key` at the cursor — the fact gives the paragraph its bibliography entry for free.
   Without a source key nothing is typed; the link is the deliverable. *(Decision D1.)*
-- The editor's existing facts chip (`editor.show_facts_chip`) shows `◆ n` for the open paragraph's
-  cited facts; `Ctrl+V ◆` (free chord, to confirm) lists them in the Output pane as `Info`
-  messages with a `jump to fact` action.
+- The editor's facts chip (`editor.show_facts_chip`, today `⚑N` = the Facts-book total) gains a
+  per-paragraph part, `⚑N ◆n`, for the open paragraph's cited facts; `Ctrl+V b` ("behind" —
+  free, see D4) lists them in the Output pane as `Info` messages with a `jump to fact` action.
 - Headless: `inkhaven research --cite <paragraph-path> <fact-path>` and `--uncite`.
 - Tests: picker toggle + ranking (unit, like the Sources picker tests); edge written once and
   idempotent; fingerprint stored; `@key` inserted only when present. Probe step in `flows_probe`.
@@ -172,8 +172,8 @@ the message metadata so the author can press one key to turn "agrees" into a `Ci
   Bare names alone (every paragraph mentions a character) would drown the list.
 - **D3 — staleness handling.** Proposed: flag and keep; never auto-delete a citation. The author
   clears it by re-citing or accepting Confront.
-- **D4 — chord for "facts behind this paragraph".** `Ctrl+V ◆` is a placeholder; pick a free key
-  from the `Ctrl+V` table before LOOP-A lands.
+- **D4 — chord for "facts behind this paragraph".** Proposed `Ctrl+V b`. Free lowercase keys in
+  the `Ctrl+V` table today: `a b i k l m n o p r s v`; everything else is taken.
 
 ## Relationship to the other research tracks
 RESRCH-5 (synthesis + upkeep) made the corpus produce output and stay healthy; RESRCH-6 is
