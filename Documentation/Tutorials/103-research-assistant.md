@@ -623,6 +623,49 @@ even when two questions distil to the same title.
 
 ---
 
+## 9¾. Closing the loop with the manuscript (3.23)
+
+Everything above moves facts *into* the Facts book. Since 3.23 a manuscript paragraph can **cite** a
+fact, and the corpus can answer the two questions that matter while you write: *what does this
+paragraph rest on?* and *what have I asserted that rests on nothing?* The link is one stored relation
+(a `Cites` edge from the paragraph to the fact, in the same edge store Confront and `/contradict` use)
+carrying a fingerprint of the paragraph as it was when you cited.
+
+- **Cite from the editor.** In the writing TUI, `Ctrl+V @` opens the cite picker as before; press **Tab**
+  and the list flips to **Facts** — every Facts-book fact, the ones relevant to the paragraph you are
+  writing marked `★` and listed first, each row `◆ first line · [origin] facts/path`. **Enter** records
+  the link. Nothing is typed unless the fact's provenance names an entry in the Sources book (a
+  scholarly fact with a DOI or an OpenAlex / arXiv id), in which case that entry's `@key` lands at the
+  cursor so the bibliography follows the evidence. With no Sources entries at all the picker opens
+  straight on the facts.
+- **See what a paragraph rests on.** `Ctrl+V =` lists the facts behind the open paragraph in the
+  Output pane; **Enter** on a row jumps to the fact. The status-bar facts chip reads `⚑N ◆n` — facts in
+  the book, facts behind this paragraph.
+- **`/used [facts/path]`** in the research assistant lists the manuscript paragraphs that cite a fact
+  (bare, with a fact selected in the tree, it uses that one). Paths are case-insensitive and the
+  `facts/` prefix is optional, like `/fact → path`.
+- **`/unsupported [book|book/chapter|all]`** lists the paragraphs that make a **checkable claim** and
+  cite no fact. The detector is deliberately plain and needs no provider: a *quantity* (a token that
+  starts with a digit — `40`, `1,200`, `3rd`, `40km` — or a spelled-out time or distance such as
+  *six weeks*), a *date* (a four-digit year, alone or anchoring `1847.3.12` / `12/03/1847`), and a
+  *name* the project knows — a Glossary term, a Character, a Place, a declared World place — **only in
+  a sentence that already carries a quantity or a date**. Bare names would flag every paragraph.
+  `Mara walked the quay and said nothing` has no claim; `In 1821 the harbor froze for six weeks` has
+  two. Each row shows the path, the claim count and the first claim-bearing sentence.
+- **From the shell.** `inkhaven research --cite <paragraph> <fact>` and `--uncite` make and remove
+  the link (slug paths or ids; the paragraph must be in a user book, the fact in the Facts book).
+  `inkhaven research --used <fact>` and `inkhaven research --unsupported all` print the two reports,
+  with `--json` for scripts. `inkhaven doctor` gained a *Research* section: facts, paragraph → fact
+  links, paragraphs with claims and how many of those cite nothing.
+- **Bund.** `ink.research.used ( fact -- list )` and `ink.research.unsupported ( scope -- list )`
+  return the same rows as dicts, read-only like the rest of the family.
+
+A citation is never deleted for you. Editing the paragraph leaves the link in place; a later cut
+(LOOP-D) will compare the stored fingerprint on save and flag, not remove, the facts the text has
+drifted away from.
+
+---
+
 ## 10. The Inner family already knows your facts
 
 Because inserted facts live in the real Facts book and the shared vector index, they immediately enrich

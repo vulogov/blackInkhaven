@@ -655,6 +655,67 @@ pub fn report(project: &Path) -> Result<String> {
         }
     }
 
+    // ── Research (3.23 RESRCH-LOOP) ───────────────────────────
+    // The corpus and its link to the prose: how many facts, how many paragraphs
+    // cite one, and how many make a checkable claim and cite none. Deterministic.
+    if layout.is_initialized() {
+        if let Some(cfg) = cfg_opt.as_ref() {
+            section(out, "Research");
+            let opened = Store::open(layout.clone(), cfg)
+                .map_err(|e| e.to_string())
+                .and_then(|s| Hierarchy::load(&s).map(|h| (s, h)).map_err(|e| e.to_string()));
+            match opened {
+                Err(e) => pl!(out, "  research: ERROR {e}"),
+                Ok((store, h)) => {
+                    use crate::research::manuscript as ms;
+                    use crate::storage::edge_store::{EdgeKind, EndpointRef};
+                    match ms::facts_book(&h) {
+                        None => pl!(out, "  Facts book: none yet (`inkhaven research` starts the corpus)"),
+                        Some(book) => {
+                            let facts = h
+                                .collect_subtree(book)
+                                .into_iter()
+                                .filter(|id| h.get(*id).is_some_and(|n| n.kind == NodeKind::Paragraph))
+                                .count();
+                            kv(out, "facts", &facts.to_string());
+                            let links = store
+                                .edges_of_kind(EdgeKind::Cites)
+                                .map(|v| {
+                                    v.iter()
+                                        .filter(|e| {
+                                            matches!(e.src, EndpointRef::Node(_))
+                                                && matches!(e.dst, EndpointRef::Node(d) if ms::is_fact(&h, d))
+                                        })
+                                        .count()
+                                })
+                                .unwrap_or(0);
+                            kv(out, "paragraph → fact links", &links.to_string());
+                            let ctx = ms::ClaimContext::build(&store, &layout, &h, cfg);
+                            let mut with_claims = 0usize;
+                            let mut unsupported = 0usize;
+                            for book in ms::user_books(&h) {
+                                if let Ok(rows) = ms::claim_rows(&store, &layout, &h, &ctx, book) {
+                                    with_claims += rows.len();
+                                    unsupported += rows.iter().filter(|r| r.cited == 0).count();
+                                }
+                            }
+                            kv(out, "paragraphs with claims", &with_claims.to_string());
+                            kv(
+                                out,
+                                "  … citing no fact",
+                                &format!(
+                                    "{unsupported}{}",
+                                    if unsupported > 0 { "  (inkhaven research --unsupported all)" } else { "" }
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+            pl!(out);
+        }
+    }
+
     // ── Notes ─────────────────────────────────────────────────
     section(out, "Notes");
     let mut notes: Vec<String> = Vec::new();

@@ -1,0 +1,969 @@
+//! RESRCH-LOOP (LOOP-A / LOOP-B, 3.23) — the paragraph → fact link.
+//!
+//! Every earlier research track moved facts *into* the Facts book. This module
+//! joins them to the prose: a manuscript paragraph **cites** a fact through one
+//! stored relation in the edge store,
+//!
+//! ```text
+//! Edge { src: Node(paragraph), kind: Cites, dst: Node(fact), origin: Authorial,
+//!        attrs: { "fingerprint": "<hex u64 of the paragraph when cited>", "via": "picker|cli" } }
+//! ```
+//!
+//! and everything else reads it: `/used` (which paragraphs rest on a fact), the
+//! deterministic `/unsupported` scan (paragraphs that make a checkable claim and
+//! cite nothing), the editor's `Ctrl+V =` list and `◆n` chip, the doctor line and
+//! the `ink.research.used` / `ink.research.unsupported` Bund words.
+//!
+//! The fingerprint is the same hash the editor's Confront pass uses
+//! (`tui::app::content_fingerprint`): CRLF / CR normalised, split on `\n`, each
+//! line hashed in order. LOOP-D will compare it on save; here it is only recorded.
+//!
+//! No LLM, no network. The claim detector is a deliberately plain heuristic
+//! (decision D2 of the track): a quantity (a token that starts with a digit, or
+//! a spelled-out time / distance quantity from the continuity lexicon), a date
+//! (a four-digit year, alone or anchoring a dotted `1847.3.12` / `12/03/1847`), and a
+//! project name — glossary term, character, place — **only in a sentence that
+//! already carries a quantity or a date**. Names alone would flag every paragraph.
+
+use std::collections::BTreeSet;
+use std::hash::{Hash, Hasher};
+
+use anyhow::{anyhow, Result};
+use uuid::Uuid;
+
+use crate::project::ProjectLayout;
+use crate::storage::edge_store::{Edge, EdgeKind, EdgeOrigin, EndpointRef};
+use crate::store::hierarchy::Hierarchy;
+use crate::config::Config;
+use crate::store::node::{Node, NodeKind};
+use crate::store::{Store, SYSTEM_TAG_FACTS, SYSTEM_TAG_SOURCES};
+
+/// `attrs.via` for a link made in the editor's cite picker.
+pub(crate) const VIA_PICKER: &str = "picker";
+/// `attrs.via` for a link made from the shell (`inkhaven research --cite`).
+pub(crate) const VIA_CLI: &str = "cli";
+
+// ───────────────────────── fingerprint ─────────────────────────
+
+/// Hash a paragraph body exactly as the editor does: line endings normalised,
+/// split on `\n`, each line hashed in order with the std `DefaultHasher`.
+pub(crate) fn fingerprint_body(body: &str) -> u64 {
+    let normalised = body.replace("\r\n", "\n").replace('\r', "\n");
+    fingerprint_lines(normalised.split('\n'))
+}
+
+/// The editor-side form: hash the buffer's lines (already split).
+pub(crate) fn fingerprint_lines<'a>(lines: impl Iterator<Item = &'a str>) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for line in lines {
+        line.hash(&mut h);
+    }
+    h.finish()
+}
+
+fn fingerprint_hex(fp: u64) -> String {
+    format!("{fp:016x}")
+}
+
+fn fingerprint_of_attrs(attrs: &serde_json::Value) -> Option<u64> {
+    attrs
+        .get("fingerprint")
+        .and_then(|v| v.as_str())
+        .and_then(|s| u64::from_str_radix(s, 16).ok())
+}
+
+// ───────────────────────── the link ─────────────────────────
+
+/// One fact a paragraph cites.
+#[derive(Debug, Clone)]
+pub(crate) struct CitedFact {
+    pub fact: Uuid,
+    pub edge: Uuid,
+    pub fingerprint: Option<u64>,
+    pub via: String,
+}
+
+/// One paragraph that cites a fact.
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct UserRow {
+    pub paragraph: String,
+    pub path: String,
+    pub first_line: String,
+    pub via: String,
+}
+
+/// The Facts system book, if the project has one.
+pub(crate) fn facts_book(h: &Hierarchy) -> Option<Uuid> {
+    h.iter()
+        .find(|n| n.kind == NodeKind::Book && n.system_tag.as_deref() == Some(SYSTEM_TAG_FACTS))
+        .map(|n| n.id)
+}
+
+fn under_book(h: &Hierarchy, book: Option<Uuid>, id: Uuid) -> bool {
+    let Some(book) = book else { return false };
+    let mut cur = h.get(id);
+    while let Some(n) = cur {
+        if n.id == book {
+            return true;
+        }
+        cur = n.parent_id.and_then(|p| h.get(p));
+    }
+    false
+}
+
+/// Record that `paragraph` cites `fact`. Idempotent per (paragraph, fact): an
+/// existing link is replaced so the stored fingerprint is the current one.
+/// Returns `true` when the link is new, `false` when it was refreshed.
+pub(crate) fn cite(
+    store: &Store,
+    paragraph: Uuid,
+    fact: Uuid,
+    fingerprint: u64,
+    via: &str,
+) -> Result<bool> {
+    let existing: Vec<Edge> = store
+        .edges_out(paragraph, &[EdgeKind::Cites])?
+        .into_iter()
+        .filter(|e| matches!(e.dst, EndpointRef::Node(d) if d == fact))
+        .collect();
+    for e in &existing {
+        store.delete_edge(e.id)?;
+    }
+    let edge = Edge::new(
+        EndpointRef::Node(paragraph),
+        EdgeKind::Cites,
+        EndpointRef::Node(fact),
+        EdgeOrigin::Authorial,
+    )
+    .with_attrs(serde_json::json!({ "fingerprint": fingerprint_hex(fingerprint), "via": via }));
+    store.add_edge(&edge)?;
+    Ok(existing.is_empty())
+}
+
+/// Remove the link. Returns `true` when something was removed.
+pub(crate) fn uncite(store: &Store, paragraph: Uuid, fact: Uuid) -> Result<bool> {
+    let existing: Vec<Edge> = store
+        .edges_out(paragraph, &[EdgeKind::Cites])?
+        .into_iter()
+        .filter(|e| matches!(e.dst, EndpointRef::Node(d) if d == fact))
+        .collect();
+    for e in &existing {
+        store.delete_edge(e.id)?;
+    }
+    Ok(!existing.is_empty())
+}
+
+/// The facts `paragraph` cites (only `Cites` edges whose destination is a node
+/// inside the Facts book — snowball's work→work citations are not these).
+pub(crate) fn cited_facts(store: &Store, h: &Hierarchy, paragraph: Uuid) -> Result<Vec<CitedFact>> {
+    let book = facts_book(h);
+    let mut out = Vec::new();
+    for e in store.edges_out(paragraph, &[EdgeKind::Cites])? {
+        let EndpointRef::Node(fact) = e.dst else { continue };
+        if !under_book(h, book, fact) {
+            continue;
+        }
+        out.push(CitedFact {
+            fact,
+            edge: e.id,
+            fingerprint: fingerprint_of_attrs(&e.attrs),
+            via: e.attrs.get("via").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        });
+    }
+    Ok(out)
+}
+
+/// Whether `id` is a node inside the Facts book.
+pub(crate) fn is_fact(h: &Hierarchy, id: Uuid) -> bool {
+    under_book(h, facts_book(h), id)
+}
+
+/// How many facts `paragraph` cites — the `◆n` chip. Never fails (a store
+/// error reads as 0; the chip is decoration).
+pub(crate) fn cited_count(store: &Store, h: &Hierarchy, paragraph: Uuid) -> usize {
+    cited_facts(store, h, paragraph).map(|v| v.len()).unwrap_or(0)
+}
+
+/// The paragraphs that cite `fact`, in manuscript order (slug path).
+pub(crate) fn users_of(
+    store: &Store,
+    layout: &ProjectLayout,
+    h: &Hierarchy,
+    fact: Uuid,
+) -> Result<Vec<UserRow>> {
+    let mut rows = Vec::new();
+    for e in store.edges_in(fact, &[EdgeKind::Cites])? {
+        let EndpointRef::Node(para) = e.src else { continue };
+        let Some(node) = h.get(para) else { continue };
+        let text = paragraph_text(store, layout, node).unwrap_or_default();
+        rows.push(UserRow {
+            paragraph: para.to_string(),
+            path: h.slug_path(node),
+            first_line: first_line(&text),
+            via: e.attrs.get("via").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        });
+    }
+    rows.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(rows)
+}
+
+// ───────────────────────── text access ─────────────────────────
+
+/// A paragraph's prose: the on-disk file first (what the editor shows), the
+/// document store as the fallback (paragraphs some import flows keep only there).
+pub(crate) fn paragraph_text(store: &Store, layout: &ProjectLayout, node: &Node) -> Option<String> {
+    if let Some(rel) = node.file.as_deref() {
+        if let Ok(s) = std::fs::read_to_string(layout.root.join(rel)) {
+            return Some(s);
+        }
+    }
+    match store.get_content(node.id) {
+        Ok(Some(bytes)) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+        _ => None,
+    }
+}
+
+/// The first prose line of a body — skipping a Typst `= Title` heading and blank
+/// lines — capped for a picker row or a report line.
+pub(crate) fn first_line(text: &str) -> String {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with("= ") && !l.starts_with("//"))
+        .unwrap_or("");
+    let mut s: String = line.chars().take(90).collect();
+    if line.chars().count() > 90 {
+        s.push('…');
+    }
+    s
+}
+
+// ───────────────────────── path resolution ─────────────────────────
+
+/// Resolve a node reference typed by the author: a UUID, an exact slug path,
+/// a case-insensitive slug path, or (when `book_tag` names a system book) the
+/// path with the book's own slug prefixed. `Err` carries the reason.
+pub(crate) fn resolve_node(
+    h: &Hierarchy,
+    reference: &str,
+    book_tag: Option<&str>,
+) -> std::result::Result<Uuid, String> {
+    let r = reference.trim().trim_matches('/');
+    if r.is_empty() {
+        return Err("empty path".to_string());
+    }
+    if let Ok(id) = Uuid::parse_str(r) {
+        return h.get(id).map(|n| n.id).ok_or_else(|| format!("no node with id {r}"));
+    }
+    if let Some(n) = h.find_by_path(r) {
+        return Ok(n.id);
+    }
+    let book_slug = book_tag.and_then(|tag| {
+        h.iter()
+            .find(|n| n.kind == NodeKind::Book && n.system_tag.as_deref() == Some(tag))
+            .map(|n| n.slug.clone())
+    });
+    let mut candidates = vec![r.to_lowercase()];
+    if let Some(slug) = &book_slug {
+        let lower = r.to_lowercase();
+        if !lower.starts_with(&format!("{}/", slug.to_lowercase())) {
+            candidates.push(format!("{}/{}", slug.to_lowercase(), lower));
+        }
+    }
+    for n in h.iter() {
+        let p = h.slug_path(n).to_lowercase();
+        if candidates.iter().any(|c| *c == p) {
+            return Ok(n.id);
+        }
+    }
+    Err(match book_tag {
+        Some(tag) => format!("no node at `{reference}` in the {tag} book"),
+        None => format!("no node at `{reference}`"),
+    })
+}
+
+/// Resolve a reference that must be a Facts-book paragraph.
+pub(crate) fn resolve_fact(h: &Hierarchy, reference: &str) -> std::result::Result<Uuid, String> {
+    let id = resolve_node(h, reference, Some(SYSTEM_TAG_FACTS))?;
+    let node = h.get(id).ok_or_else(|| format!("no node at `{reference}`"))?;
+    if node.kind != NodeKind::Paragraph {
+        return Err(format!("`{reference}` is a {:?}, not a fact paragraph", node.kind));
+    }
+    if !under_book(h, facts_book(h), id) {
+        return Err(format!("`{reference}` is not in the Facts book"));
+    }
+    Ok(id)
+}
+
+/// Resolve a reference that must be a paragraph in a user (non-system) book.
+pub(crate) fn resolve_manuscript_paragraph(
+    h: &Hierarchy,
+    reference: &str,
+) -> std::result::Result<Uuid, String> {
+    let id = resolve_node(h, reference, None)?;
+    let node = h.get(id).ok_or_else(|| format!("no node at `{reference}`"))?;
+    if node.kind != NodeKind::Paragraph {
+        return Err(format!("`{reference}` is a {:?}, not a paragraph", node.kind));
+    }
+    if h.under_system_book(id) {
+        return Err(format!("`{reference}` is in a system book, not the manuscript"));
+    }
+    Ok(id)
+}
+
+// ───────────────────────── the source key behind a fact ─────────────────────────
+
+/// What a provenance `detail` lets us match against the Sources book: a DOI
+/// (`doi:10.1000/x`) or a scholarly `source:id` pair, which auto-cite records in
+/// the entry's `note` as `"<source> <id>"`. Wikidata Q-ids, geonames ids and
+/// prose details match nothing — those facts have no bibliography entry.
+pub(crate) fn source_matchers(detail: &str) -> Option<(Option<String>, Option<String>)> {
+    let d = detail.trim();
+    if d.is_empty() {
+        return None;
+    }
+    if let Some(doi) = d.strip_prefix("doi:") {
+        let doi = doi.trim();
+        return (!doi.is_empty()).then(|| (Some(doi.to_lowercase()), None));
+    }
+    let (src, id) = d.split_once(':')?;
+    let (src, id) = (src.trim(), id.trim());
+    if src.is_empty() || id.is_empty() || src.contains(' ') || matches!(src, "http" | "https") {
+        return None;
+    }
+    Some((None, Some(format!("{src} {id}").to_lowercase())))
+}
+
+/// The `@key` of the Sources-book entry a fact's provenance points at, if any.
+pub(crate) fn source_key_for_detail(store: &Store, h: &Hierarchy, detail: &str) -> Option<String> {
+    let (doi, note) = source_matchers(detail)?;
+    let sources = h
+        .iter()
+        .find(|n| n.kind == NodeKind::Book && n.system_tag.as_deref() == Some(SYSTEM_TAG_SOURCES))?;
+    for id in h.collect_subtree(sources.id) {
+        let Some(node) = h.get(id) else { continue };
+        if node.kind != NodeKind::Paragraph {
+            continue;
+        }
+        let Ok(Some(bytes)) = store.get_content(id) else { continue };
+        let Ok(text) = std::str::from_utf8(&bytes) else { continue };
+        let body = if text.trim_start().starts_with("= ") {
+            text.splitn(2, '\n').nth(1).unwrap_or("")
+        } else {
+            text
+        };
+        let Some(e) = crate::sources::BibEntry::from_hjson(body) else { continue };
+        if !e.is_valid() {
+            continue;
+        }
+        let doi_hit = match (&doi, &e.doi) {
+            (Some(want), Some(have)) => have.trim().to_lowercase() == *want,
+            _ => false,
+        };
+        let note_hit = match (&note, &e.note) {
+            (Some(want), Some(have)) => have.trim().to_lowercase() == *want,
+            _ => false,
+        };
+        if doi_hit || note_hit {
+            return Some(e.key.clone());
+        }
+    }
+    None
+}
+
+// ───────────────────────── claims ─────────────────────────
+
+/// What kind of checkable thing a sentence carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ClaimKind {
+    Quantity,
+    Date,
+    Name,
+}
+
+/// One detected claim: the token that triggered it and the sentence it sits in.
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct Claim {
+    pub kind: ClaimKind,
+    pub token: String,
+    pub sentence: String,
+}
+
+/// Everything the detector needs that comes from the project: the names it knows
+/// (lowercased) and the continuity lexicon for spelled-out quantities in the
+/// project language.
+pub(crate) struct ClaimContext {
+    names: Vec<String>,
+    lexicon: Option<crate::continuity::ContinuityLexicon>,
+}
+
+impl ClaimContext {
+    /// Build from the project: glossary surface forms, the Characters and Places
+    /// rosters, and the World definition's declared places.
+    pub(crate) fn build(store: &Store, layout: &ProjectLayout, h: &Hierarchy, cfg: &Config) -> Self {
+        let mut names: BTreeSet<String> = BTreeSet::new();
+        for e in crate::glossary::glossary_entries_from_store(store, h, None) {
+            for f in e.surface_forms() {
+                names.insert(f.to_lowercase());
+            }
+        }
+        for tag in [crate::store::SYSTEM_TAG_CHARACTERS, crate::store::SYSTEM_TAG_PLACES] {
+            for (_, name) in crate::continuity_intel::introduce::roster(h, tag) {
+                names.insert(name.to_lowercase());
+            }
+        }
+        if let Ok(raw) = std::fs::read_to_string(layout.root.join("world.hjson")) {
+            if let Ok(def) = crate::world::types::WorldDefinition::from_hjson(&raw) {
+                for p in crate::world::fact_check::declared_places(&def) {
+                    names.insert(p.name.to_lowercase());
+                }
+            }
+        }
+        // Two-character "names" match inside ordinary words far too often.
+        let names: Vec<String> =
+            names.into_iter().filter(|n| n.trim().chars().count() >= 3).collect();
+        let language = if cfg.language.trim().is_empty() { "english".to_string() } else { cfg.language.clone() };
+        Self { names, lexicon: crate::continuity::built_in_lexicon(&language) }
+    }
+
+    /// A context with only the given names — for tests.
+    #[cfg(test)]
+    pub(crate) fn with_names(names: &[&str]) -> Self {
+        Self {
+            names: names.iter().map(|n| n.to_lowercase()).collect(),
+            lexicon: crate::continuity::built_in_lexicon("english"),
+        }
+    }
+}
+
+/// Trim punctuation off both ends of a whitespace token; inner `.`/`,`/`-`/`/`
+/// stay (`(1,200).` → `1,200`, `1847.3.12,` → `1847.3.12`).
+fn strip_token(tok: &str) -> &str {
+    tok.trim_matches(|c: char| !c.is_alphanumeric())
+}
+
+/// `1847`, `1840s`.
+fn is_year(tok: &str) -> bool {
+    let t = tok.strip_suffix('s').unwrap_or(tok);
+    t.len() == 4 && t.chars().all(|c| c.is_ascii_digit()) && (1000..=2999).contains(&t.parse::<u32>().unwrap_or(0))
+}
+
+/// A date-shaped token: two or three numeric segments joined by `.`, `-` or `/`
+/// with a four-digit year at either end and the other segments at most two
+/// digits (`1847.3.12`, `12/03/1847`). The project calendar is deliberately not
+/// consulted: it reads `3.5` as year 3, month 5, and prose means a decimal.
+/// Invented-calendar dates with era letters (`1A.3.15`) are not detected.
+fn is_calendar_date(tok: &str) -> bool {
+    if !tok.chars().any(|c| c.is_ascii_digit()) || !tok.chars().any(|c| matches!(c, '.' | '-' | '/')) {
+        return false;
+    }
+    if !tok.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '/')) {
+        return false;
+    }
+    let dotted: String = tok.chars().map(|c| if matches!(c, '-' | '/') { '.' } else { c }).collect();
+    let segs: Vec<&str> = dotted.split('.').collect();
+    (2..=3).contains(&segs.len())
+        && segs.iter().all(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()))
+        && (is_year(segs[0]) || is_year(segs[segs.len() - 1]))
+        && segs.iter().filter(|s| !is_year(s)).all(|s| s.len() <= 2)
+}
+
+/// A token that starts with a digit and is not a year or a date: `40`, `3.5`,
+/// `1,200`, `40km`, `3rd`.
+fn is_quantity(tok: &str) -> bool {
+    tok.chars().next().is_some_and(|c| c.is_ascii_digit())
+}
+
+fn contains_word(haystack_lc: &str, needle_lc: &str) -> bool {
+    let mut from = 0;
+    while let Some(pos) = haystack_lc[from..].find(needle_lc) {
+        let start = from + pos;
+        let end = start + needle_lc.len();
+        let before_ok = start == 0 || !haystack_lc[..start].chars().next_back().is_some_and(|c| c.is_alphanumeric());
+        let after_ok = end >= haystack_lc.len() || !haystack_lc[end..].chars().next().is_some_and(|c| c.is_alphanumeric());
+        if before_ok && after_ok {
+            return true;
+        }
+        from = end;
+        if from >= haystack_lc.len() {
+            break;
+        }
+    }
+    false
+}
+
+/// Split prose into sentences at `.`, `!` or `?` followed by whitespace or the
+/// end — so `1847.3.12` and `3.5` stay whole, which `continuity::split_sentences`
+/// (a plain split on the punctuation) would not keep.
+fn split_claim_sentences(prose: &str) -> Vec<String> {
+    let chars: Vec<char> = prose.chars().collect();
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for (i, c) in chars.iter().enumerate() {
+        cur.push(*c);
+        if matches!(c, '.' | '!' | '?') {
+            let next = chars.get(i + 1);
+            if next.is_none_or(|n| n.is_whitespace()) {
+                let s = cur.trim().to_string();
+                if !s.is_empty() {
+                    out.push(s);
+                }
+                cur.clear();
+            }
+        }
+    }
+    let s = cur.trim().to_string();
+    if !s.is_empty() {
+        out.push(s);
+    }
+    out
+}
+
+/// Prose only: drop Typst headings, directives and line comments.
+fn prose_of(text: &str) -> String {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("= ") && !l.starts_with("//") && !l.starts_with('#'))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The checkable claims in a paragraph body (decision D2).
+pub(crate) fn claims_in(text: &str, ctx: &ClaimContext) -> Vec<Claim> {
+    let prose = prose_of(text);
+    if prose.trim().is_empty() {
+        return Vec::new();
+    }
+    let sentences = split_claim_sentences(&prose);
+    let spelled: Vec<crate::continuity::Quantity> = match &ctx.lexicon {
+        Some(lex) => crate::continuity::extract_quantities(&sentences, lex),
+        None => Vec::new(),
+    };
+    let mut out = Vec::new();
+    for (si, sentence) in sentences.iter().enumerate() {
+        let mut seen: BTreeSet<(ClaimKind, String)> = BTreeSet::new();
+        let mut push = |kind: ClaimKind, token: &str, out: &mut Vec<Claim>| {
+            if seen.insert((kind, token.to_lowercase())) {
+                out.push(Claim { kind, token: token.to_string(), sentence: sentence.trim().to_string() });
+            }
+        };
+        for raw in sentence.split_whitespace() {
+            let tok = strip_token(raw);
+            if tok.is_empty() {
+                continue;
+            }
+            if is_year(tok) || is_calendar_date(tok) {
+                push(ClaimKind::Date, tok, &mut out);
+            } else if is_quantity(tok) {
+                push(ClaimKind::Quantity, tok, &mut out);
+            }
+        }
+        for q in spelled.iter().filter(|q| q.sentence == si) {
+            push(ClaimKind::Quantity, q.raw.trim(), &mut out);
+        }
+        let has_anchor = out
+            .iter()
+            .any(|c| c.sentence == sentence.trim() && matches!(c.kind, ClaimKind::Quantity | ClaimKind::Date));
+        if has_anchor {
+            let lc = sentence.to_lowercase();
+            for name in &ctx.names {
+                if contains_word(&lc, name) {
+                    push(ClaimKind::Name, name, &mut out);
+                }
+            }
+        }
+    }
+    out
+}
+
+impl PartialOrd for ClaimKind {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for ClaimKind {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (*self as u8).cmp(&(*other as u8))
+    }
+}
+
+// ───────────────────────── the unsupported scan ─────────────────────────
+
+/// A manuscript paragraph with claims and the facts it cites.
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct ClaimRow {
+    pub paragraph: String,
+    pub path: String,
+    pub claims: usize,
+    pub quantities: usize,
+    pub dates: usize,
+    pub names: usize,
+    pub cited: usize,
+    pub sample: String,
+}
+
+/// The user (non-system, root-level) books.
+pub(crate) fn user_books(h: &Hierarchy) -> Vec<Uuid> {
+    h.iter()
+        .filter(|n| n.kind == NodeKind::Book && n.parent_id.is_none() && n.system_tag.is_none())
+        .map(|n| n.id)
+        .collect()
+}
+
+/// Scan the paragraphs under `root` (a user book or a chapter inside one) and
+/// return every paragraph that carries at least one claim, with its cited-fact
+/// count. The caller filters `cited == 0` for the unsupported list; the doctor
+/// uses the full set for its ratio.
+pub(crate) fn claim_rows(
+    store: &Store,
+    layout: &ProjectLayout,
+    h: &Hierarchy,
+    ctx: &ClaimContext,
+    root: Uuid,
+) -> Result<Vec<ClaimRow>> {
+    let mut rows = Vec::new();
+    for id in h.collect_subtree(root) {
+        let Some(node) = h.get(id) else { continue };
+        if node.kind != NodeKind::Paragraph {
+            continue;
+        }
+        let Some(text) = paragraph_text(store, layout, node) else { continue };
+        let claims = claims_in(&text, ctx);
+        if claims.is_empty() {
+            continue;
+        }
+        let cited = store
+            .edges_out(id, &[EdgeKind::Cites])?
+            .iter()
+            .filter(|e| matches!(e.dst, EndpointRef::Node(d) if under_book(h, facts_book(h), d)))
+            .count();
+        let sample = claims
+            .iter()
+            .find(|c| matches!(c.kind, ClaimKind::Date | ClaimKind::Quantity))
+            .map(|c| c.sentence.clone())
+            .unwrap_or_default();
+        rows.push(ClaimRow {
+            paragraph: id.to_string(),
+            path: h.slug_path(node),
+            claims: claims.len(),
+            quantities: claims.iter().filter(|c| c.kind == ClaimKind::Quantity).count(),
+            dates: claims.iter().filter(|c| c.kind == ClaimKind::Date).count(),
+            names: claims.iter().filter(|c| c.kind == ClaimKind::Name).count(),
+            cited,
+            sample: {
+                let s: String = sample.chars().take(100).collect();
+                if sample.chars().count() > 100 { format!("{s}…") } else { s }
+            },
+        });
+    }
+    Ok(rows)
+}
+
+/// `claim_rows` filtered to the paragraphs that cite nothing.
+pub(crate) fn unsupported(
+    store: &Store,
+    layout: &ProjectLayout,
+    h: &Hierarchy,
+    ctx: &ClaimContext,
+    root: Uuid,
+) -> Result<Vec<ClaimRow>> {
+    Ok(claim_rows(store, layout, h, ctx, root)?.into_iter().filter(|r| r.cited == 0).collect())
+}
+
+/// Resolve the `--unsupported` / `/unsupported` argument: `all` (or empty) means
+/// every user book; otherwise a user book or a chapter path inside one.
+pub(crate) fn resolve_scan_roots(h: &Hierarchy, arg: &str) -> std::result::Result<Vec<Uuid>, String> {
+    let a = arg.trim();
+    if a.is_empty() || a.eq_ignore_ascii_case("all") || a == "*" {
+        let books = user_books(h);
+        if books.is_empty() {
+            return Err("no user books in this project".to_string());
+        }
+        return Ok(books);
+    }
+    let id = resolve_node(h, a, None)?;
+    let node = h.get(id).ok_or_else(|| format!("no node at `{a}`"))?;
+    if node.kind == NodeKind::Paragraph {
+        return Err(format!("`{a}` is a paragraph — name a book or a chapter"));
+    }
+    if h.under_system_book(id) || (node.kind == NodeKind::Book && node.system_tag.is_some()) {
+        return Err(format!("`{a}` is a system book — the scan runs over the manuscript"));
+    }
+    Ok(vec![id])
+}
+
+// ───────────────────────── rendering ─────────────────────────
+
+/// The `/used` report body.
+pub(crate) fn render_used(fact_path: &str, rows: &[UserRow]) -> String {
+    if rows.is_empty() {
+        return format!("[/used — no paragraph cites `{fact_path}` yet · Ctrl+V @ then Tab in the editor]");
+    }
+    let mut s = format!(
+        "[/used — {} paragraph{} rest{} on `{fact_path}`]\n",
+        rows.len(),
+        if rows.len() == 1 { "" } else { "s" },
+        if rows.len() == 1 { "s" } else { "" }
+    );
+    for r in rows {
+        s.push_str(&format!("· {}  — {}\n", r.path, r.first_line));
+    }
+    s
+}
+
+/// The `/unsupported` report body.
+pub(crate) fn render_unsupported(scope: &str, rows: &[ClaimRow]) -> String {
+    if rows.is_empty() {
+        return format!("[/unsupported — every claim in {scope} cites a fact (or there are no checkable claims)]");
+    }
+    let mut s = format!(
+        "[/unsupported — {} paragraph{} in {scope} make{} a claim and cite{} no fact]\n",
+        rows.len(),
+        if rows.len() == 1 { "" } else { "s" },
+        if rows.len() == 1 { "s" } else { "" },
+        if rows.len() == 1 { "s" } else { "" }
+    );
+    for r in rows {
+        s.push_str(&format!(
+            "· {}  {} claim{} · 0 facts  \"{}\"\n",
+            r.path,
+            r.claims,
+            if r.claims == 1 { "" } else { "s" },
+            r.sample
+        ));
+    }
+    s
+}
+
+// ───────────────────────── headless ─────────────────────────
+
+fn open(layout: &ProjectLayout, store: &Store) -> Result<Hierarchy> {
+    let _ = layout;
+    Hierarchy::load(store).map_err(|e| anyhow!("{e}"))
+}
+
+/// `inkhaven research --cite <paragraph> <fact>`.
+pub(crate) fn cite_cli(layout: &ProjectLayout, store: &Store, paragraph: &str, fact: &str) -> Result<()> {
+    let h = open(layout, store)?;
+    let para = resolve_manuscript_paragraph(&h, paragraph).map_err(|e| anyhow!("{e}"))?;
+    let fact_id = resolve_fact(&h, fact).map_err(|e| anyhow!("{e}"))?;
+    let node = h.get(para).ok_or_else(|| anyhow!("paragraph vanished"))?;
+    let text = paragraph_text(store, layout, node).unwrap_or_default();
+    let fresh = cite(store, para, fact_id, fingerprint_body(&text), VIA_CLI)?;
+    let fact_node = h.get(fact_id).ok_or_else(|| anyhow!("fact vanished"))?;
+    eprintln!(
+        "{} {} → {}",
+        if fresh { "cited" } else { "re-cited" },
+        h.slug_path(node),
+        h.slug_path(fact_node)
+    );
+    Ok(())
+}
+
+/// `inkhaven research --uncite <paragraph> <fact>`.
+pub(crate) fn uncite_cli(layout: &ProjectLayout, store: &Store, paragraph: &str, fact: &str) -> Result<()> {
+    let h = open(layout, store)?;
+    let para = resolve_manuscript_paragraph(&h, paragraph).map_err(|e| anyhow!("{e}"))?;
+    let fact_id = resolve_fact(&h, fact).map_err(|e| anyhow!("{e}"))?;
+    if uncite(store, para, fact_id)? {
+        eprintln!("uncited {} → {}", paragraph, fact);
+        Ok(())
+    } else {
+        Err(anyhow!("`{paragraph}` does not cite `{fact}`"))
+    }
+}
+
+/// `inkhaven research --used <fact> [--json]`.
+pub(crate) fn used_cli(layout: &ProjectLayout, store: &Store, fact: &str, json: bool) -> Result<()> {
+    let h = open(layout, store)?;
+    let fact_id = resolve_fact(&h, fact).map_err(|e| anyhow!("{e}"))?;
+    let rows = users_of(store, layout, &h, fact_id)?;
+    let fact_path = h.get(fact_id).map(|n| h.slug_path(n)).unwrap_or_else(|| fact.to_string());
+    if json {
+        println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "fact": fact_path, "users": rows }))?);
+    } else {
+        print!("{}", render_used(&fact_path, &rows));
+        if rows.is_empty() {
+            println!();
+        }
+    }
+    Ok(())
+}
+
+/// `inkhaven research --unsupported <book|book/chapter|all> [--json]`.
+pub(crate) fn unsupported_cli(
+    layout: &ProjectLayout,
+    cfg: &Config,
+    store: &Store,
+    scope: &str,
+    json: bool,
+) -> Result<()> {
+    let h = open(layout, store)?;
+    let roots = resolve_scan_roots(&h, scope).map_err(|e| anyhow!("{e}"))?;
+    let ctx = ClaimContext::build(store, layout, &h, cfg);
+    let mut rows = Vec::new();
+    for root in roots {
+        rows.extend(unsupported(store, layout, &h, &ctx, root)?);
+    }
+    let label = if scope.trim().is_empty() || scope.eq_ignore_ascii_case("all") || scope == "*" {
+        "the manuscript".to_string()
+    } else {
+        format!("`{scope}`")
+    };
+    if json {
+        println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "scope": scope, "unsupported": rows }))?);
+    } else {
+        print!("{}", render_unsupported(&label, &rows));
+        if rows.is_empty() {
+            println!();
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fingerprint_matches_the_editor_line_hash() {
+        // The editor hashes `body_to_lines(body)`: CRLF → LF, split on `\n`.
+        let body = "first line\r\nsecond line\n";
+        let expected = fingerprint_lines(["first line", "second line", ""].into_iter());
+        assert_eq!(fingerprint_body(body), expected);
+        assert_ne!(fingerprint_body("first line\nsecond line\n"), fingerprint_body("first line\nsecond lin\n"));
+        // Round trip through the attrs encoding.
+        let fp = fingerprint_body(body);
+        let attrs = serde_json::json!({ "fingerprint": fingerprint_hex(fp) });
+        assert_eq!(fingerprint_of_attrs(&attrs), Some(fp));
+    }
+
+    #[test]
+    fn source_matchers_read_doi_and_scholarly_ids_only() {
+        assert_eq!(source_matchers("doi:10.1000/ABC"), Some((Some("10.1000/abc".into()), None)));
+        assert_eq!(source_matchers("openalex:W123"), Some((None, Some("openalex w123".into()))));
+        assert_eq!(source_matchers("arxiv:2401.01234"), Some((None, Some("arxiv 2401.01234".into()))));
+        assert_eq!(source_matchers("Q42"), None);
+        assert_eq!(source_matchers(""), None);
+        assert_eq!(source_matchers("https://example.org/x"), None);
+        assert_eq!(source_matchers("corroborated (was model)"), None);
+    }
+
+    #[test]
+    fn first_line_skips_headings_and_caps() {
+        assert_eq!(first_line("= Title\n\nThe harbour held forty ships."), "The harbour held forty ships.");
+        let long = "x".repeat(120);
+        let got = first_line(&long);
+        assert!(got.ends_with('…') && got.chars().count() == 91);
+    }
+
+    #[test]
+    fn claims_find_years_numbers_dates_and_anchored_names() {
+        let ctx = ClaimContext::with_names(&["Harbor", "Mara", "Ok"]);
+        let text = "= Chapter one\nIn 1847 the Harbor held 40 ships. Mara walked home. \
+                    The census of 1847.3.12 counted 1,200 souls in Harbor.";
+        let claims = claims_in(text, &ctx);
+        let kinds = |k: ClaimKind| claims.iter().filter(|c| c.kind == k).map(|c| c.token.clone()).collect::<Vec<_>>();
+        assert_eq!(kinds(ClaimKind::Date), vec!["1847", "1847.3.12"]);
+        assert_eq!(kinds(ClaimKind::Quantity), vec!["40", "1,200"]);
+        // `Harbor` is anchored by a number in both sentences (counted once per
+        // sentence); `Mara` sits in a sentence with no quantity or date; `Ok` is
+        // too short to be a name at all.
+        assert_eq!(kinds(ClaimKind::Name), vec!["harbor", "harbor"]);
+    }
+
+    #[test]
+    fn plain_prose_has_no_claims() {
+        let ctx = ClaimContext::with_names(&["Mara"]);
+        assert!(claims_in("Mara walked home in the rain, thinking of nothing.", &ctx).is_empty());
+        assert!(claims_in("// a comment with 1847\n= Heading 40", &ctx).is_empty());
+        assert!(claims_in("", &ctx).is_empty());
+    }
+
+    #[test]
+    fn spelled_out_distances_count_as_quantities() {
+        let ctx = ClaimContext::with_names(&[]);
+        let claims = claims_in("They rode twenty miles before dusk.", &ctx);
+        assert!(claims.iter().any(|c| c.kind == ClaimKind::Quantity), "{claims:?}");
+    }
+
+    #[test]
+    fn year_and_date_shapes() {
+        assert!(is_year("1847") && is_year("1840s") && !is_year("847") && !is_year("3000") && !is_year("12345"));
+        assert!(is_calendar_date("1847.3.12"));
+        assert!(is_calendar_date("12/03/1847"));
+        assert!(is_calendar_date("1847-03"));
+        assert!(!is_calendar_date("3.5"), "a bare decimal is a quantity, not a date");
+        assert!(!is_calendar_date("1.2.3.4"));
+        assert!(!is_calendar_date("1847.300"));
+        assert!(!is_calendar_date("ships"));
+        assert!(is_quantity("40") && is_quantity("3rd") && is_quantity("40km") && !is_quantity("forty"));
+        assert_eq!(strip_token("(1,200)."), "1,200");
+        assert_eq!(strip_token("«40»"), "40");
+    }
+
+    #[test]
+    fn sentence_split_keeps_dotted_numbers_whole() {
+        let s = split_claim_sentences("The census of 1847.3.12 counted 3.5 souls. Then rain! Why? End");
+        assert_eq!(s, vec!["The census of 1847.3.12 counted 3.5 souls.", "Then rain!", "Why?", "End"]);
+    }
+
+    #[test]
+    fn word_boundaries_for_names() {
+        assert!(contains_word("the harbor held", "harbor"));
+        assert!(!contains_word("the harbormaster held", "harbor"));
+        assert!(contains_word("harbor.", "harbor"));
+        assert!(!contains_word("", "harbor"));
+    }
+
+    #[test]
+    fn render_shapes() {
+        assert!(render_used("facts/x", &[]).contains("no paragraph cites"));
+        let rows = vec![UserRow { paragraph: "p".into(), path: "novel/ch1/p1".into(), first_line: "In 1847…".into(), via: "cli".into() }];
+        let s = render_used("facts/x", &rows);
+        assert!(s.contains("1 paragraph rests on") && s.contains("novel/ch1/p1"));
+        assert!(render_unsupported("`novel`", &[]).contains("every claim"));
+        let rows = vec![ClaimRow { paragraph: "p".into(), path: "novel/ch1/p1".into(), claims: 2, quantities: 1, dates: 1, names: 0, cited: 0, sample: "In 1847 the harbour held 40 ships".into() }];
+        let s = render_unsupported("`novel`", &rows);
+        assert!(s.contains("1 paragraph in `novel` makes a claim") && s.contains("2 claims · 0 facts"));
+    }
+
+    /// Hand-built node (every other field is `#[serde(default)]`).
+    fn node(kind: &str, title: &str, path: &[&str], parent: Option<Uuid>, extra: serde_json::Value) -> Node {
+        let mut raw = serde_json::json!({
+            "id": Uuid::now_v7(), "kind": kind, "title": title, "slug": path.last().unwrap(),
+            "path": path, "parent_id": parent, "order": 0, "file": null,
+            "modified_at": "2026-01-01T00:00:00Z",
+        });
+        if let (Some(dst), Some(src)) = (raw.as_object_mut(), extra.as_object()) {
+            for (k, v) in src {
+                dst.insert(k.clone(), v.clone());
+            }
+        }
+        serde_json::from_value(raw).expect("test node deserialises")
+    }
+
+    #[test]
+    fn resolve_node_accepts_uuid_exact_and_case_insensitive_paths() {
+        let book = node("book", "Novel", &["novel"], None, serde_json::json!({}));
+        let ch = node("chapter", "One", &["novel", "one"], Some(book.id), serde_json::json!({}));
+        let para = node("paragraph", "Harbour", &["novel", "one", "harbour"], Some(ch.id), serde_json::json!({}));
+        let facts = node("book", "Facts", &["facts"], None, serde_json::json!({ "system_tag": SYSTEM_TAG_FACTS }));
+        let fact = node("paragraph", "Ships", &["facts", "ships"], Some(facts.id), serde_json::json!({}));
+        let ids = (para.id, fact.id);
+        let h = Hierarchy::from_nodes_for_test(vec![book, ch, para, facts, fact]);
+        assert_eq!(resolve_node(&h, &ids.0.to_string(), None), Ok(ids.0));
+        assert_eq!(resolve_node(&h, "novel/one/harbour", None), Ok(ids.0));
+        assert_eq!(resolve_node(&h, "Novel/One/Harbour", None), Ok(ids.0));
+        assert_eq!(resolve_manuscript_paragraph(&h, "novel/one/harbour"), Ok(ids.0));
+        assert!(resolve_manuscript_paragraph(&h, "facts/ships").is_err());
+        assert_eq!(resolve_fact(&h, "ships"), Ok(ids.1));
+        assert_eq!(resolve_fact(&h, "Facts/Ships"), Ok(ids.1));
+        assert!(resolve_fact(&h, "novel/one/harbour").is_err());
+        assert!(resolve_node(&h, "nowhere", None).is_err());
+        assert_eq!(resolve_scan_roots(&h, "all").map(|v| v.len()), Ok(1));
+        assert!(resolve_scan_roots(&h, "facts").is_err());
+        assert!(resolve_scan_roots(&h, "novel/one/harbour").is_err());
+    }
+}

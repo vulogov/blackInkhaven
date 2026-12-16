@@ -2066,6 +2066,10 @@ pub(crate) struct App {
     /// allocations) every idle repaint (~5×/sec).
     glossary_counts_cache: (usize, usize, usize),
     facts_count_cache: usize,
+    /// 3.23 RESRCH-LOOP — how many Facts-book facts the open paragraph cites
+    /// (the `◆n` part of the facts chip). Refreshed on paragraph open and after a
+    /// cite; never per frame.
+    cited_count_cache: usize,
     /// 1.8.34 hardening — the banned-synonym (Glossary) style detector, cached so
     /// the editor doesn't rebuild it — a blocking `fs::read_to_string` per Glossary
     /// paragraph — on every repaint when style warnings are on. `None` means
@@ -3905,6 +3909,7 @@ impl App {
             thesaurus_pending: None,
             glossary_counts_cache,
             facts_count_cache,
+            cited_count_cache: 0,
             glossary_detector_cache: None,
             output_expanded: std::collections::HashSet::new(),
             output_filter: crate::pane::output::OutputFilter::default(),
@@ -11740,19 +11745,131 @@ impl App {
             .map(|d| d.textarea.lines().join(" "))
             .unwrap_or_default();
         let entries = self.collect_cite_entries(&context);
-        if entries.is_empty() {
+        // 3.23 RESRCH-LOOP — the Facts list sits behind Tab. With no Sources
+        // entries at all the picker opens straight on the facts (if there are any).
+        let facts = self.collect_fact_entries(&context);
+        if entries.is_empty() && facts.is_empty() {
             self.status =
-                "cite: no citation entries — add them to the Sources book (or `inkhaven sources import`)".into();
+                "cite: no citation entries — add them to the Sources book (or `inkhaven sources import`); no facts yet either (`inkhaven research`)".into();
             return;
         }
+        let start_on_facts = entries.is_empty();
+        let (entries, alt) = if start_on_facts { (facts, entries) } else { (entries, facts) };
         self.modal = Modal::CitePicker {
             input: TextInput::new(),
             entries,
             cursor: 0,
             scroll: 0,
+            facts: start_on_facts,
+            alt,
         };
-        self.status =
-            "cite: ★ = relevant to this paragraph · type to filter · ↑↓ · Enter inserts @key · Esc".into();
+        self.status = if start_on_facts {
+            "cite: Facts — ★ = relevant to this paragraph · ↑↓ · Enter cites the fact · Tab sources · Esc".into()
+        } else {
+            "cite: ★ = relevant to this paragraph · type to filter · ↑↓ · Enter inserts @key · Tab facts · Esc".into()
+        };
+    }
+
+    /// 3.23 RESRCH-LOOP — every Facts-book paragraph as a picker row (`id` = the
+    /// fact, `title` = its first line, `slug_path` = `★ [origin] facts/path`),
+    /// most relevant to `context` first. The Facts half of the `Ctrl+V @` picker.
+    fn collect_fact_entries(&self, context: &str) -> Vec<ScriptPickerEntry> {
+        use crate::research::manuscript as ms;
+        let Some(book) = ms::facts_book(&self.hierarchy) else {
+            return Vec::new();
+        };
+        let terms = crate::sources::context_terms(context);
+        let prov = crate::research::provenance::Provenance::load(&self.layout);
+        let mut scored: Vec<(usize, ScriptPickerEntry)> = Vec::new();
+        for id in self.hierarchy.collect_subtree(book) {
+            let Some(node) = self.hierarchy.get(id) else { continue };
+            if node.kind != NodeKind::Paragraph {
+                continue;
+            }
+            let Some(text) = ms::paragraph_text(&self.store, &self.layout, node) else { continue };
+            let first = ms::first_line(&text);
+            if first.is_empty() {
+                continue;
+            }
+            let score = crate::sources::relevance_score(&text.to_lowercase(), &terms);
+            let origin = prov
+                .for_node(&id.to_string())
+                .map(|r| r.origin.clone())
+                .unwrap_or_else(|| "manual".to_string());
+            let mark = if score > 0 { "★ " } else { "" };
+            scored.push((
+                score,
+                ScriptPickerEntry {
+                    id,
+                    title: first,
+                    slug_path: format!("{mark}[{origin}] {}", self.hierarchy.slug_path(node)),
+                },
+            ));
+        }
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.slug_path.cmp(&b.1.slug_path)));
+        scored.into_iter().map(|(_, e)| e).collect()
+    }
+
+    /// 3.23 RESRCH-LOOP — `Ctrl+V =`: list the facts the open paragraph cites in
+    /// the Output pane (kind `facts_behind`, one Info row per fact, Enter jumps
+    /// to the fact). Previous rows for this paragraph are dismissed first.
+    fn facts_behind_open_paragraph(&mut self) {
+        use crate::pane::output::{active, emit, kinds, ActionId, Lifetime, Message, Severity};
+        use crate::research::manuscript as ms;
+        let Some(para) = self.opened.as_ref().map(|d| d.id) else {
+            self.status = "facts behind: open a paragraph first (Ctrl+V = lists what it cites)".into();
+            return;
+        };
+        let cited = match ms::cited_facts(&self.store, &self.hierarchy, para) {
+            Ok(v) => v,
+            Err(e) => {
+                self.status = format!("facts behind: {e}");
+                return;
+            }
+        };
+        self.cited_count_cache = cited.len();
+        let para_s = para.to_string();
+        if let Some(s) = active() {
+            if let Ok(msgs) = s.by_kind(kinds::FACTS_BEHIND) {
+                for m in msgs.iter().filter(|m| {
+                    m.metadata.get("cited_paragraph").and_then(|v| v.as_str()) == Some(para_s.as_str())
+                }) {
+                    let _ = s.dismiss(m.id);
+                }
+            }
+        }
+        if cited.is_empty() {
+            self.status = "no facts behind this paragraph yet — Ctrl+V @ then Tab to cite one".into();
+            return;
+        }
+        let prov = crate::research::provenance::Provenance::load(&self.layout);
+        for c in &cited {
+            let node = self.hierarchy.get(c.fact);
+            let path = node.map(|n| self.hierarchy.slug_path(n)).unwrap_or_else(|| c.fact.to_string());
+            let text = node
+                .and_then(|n| ms::paragraph_text(&self.store, &self.layout, n))
+                .map(|t| ms::first_line(&t))
+                .unwrap_or_default();
+            let origin = prov
+                .for_node(&c.fact.to_string())
+                .map(|r| r.origin.clone())
+                .unwrap_or_else(|| "manual".to_string());
+            let meta = serde_json::json!({
+                "text": format!("◆ {text} · [{origin}] {path}"),
+                "target_paragraph": c.fact.to_string(),
+                "cited_paragraph": para_s,
+                "edge_id": c.edge.to_string(),
+                "via": c.via,
+            });
+            let msg = Message::new(kinds::FACTS_BEHIND, Severity::Info, Lifetime::UntilActedOn, meta)
+                .with_actions(vec![ActionId::Primary, ActionId::Dismiss, ActionId::Pin]);
+            let _ = emit(&msg);
+        }
+        self.status = format!(
+            "{} fact{} behind this paragraph — Output pane, Enter jumps to the fact",
+            cited.len(),
+            if cited.len() == 1 { "" } else { "s" }
+        );
     }
 
     /// Gather every valid citation entry under the Sources book as picker rows
@@ -11805,16 +11922,27 @@ impl App {
     /// Cite-picker key handling — mirrors the fuzzy paragraph picker, but Enter
     /// inserts `@<key>` into the editor buffer instead of opening a paragraph.
     fn cite_picker_handle_key(&mut self, key: KeyEvent) {
-        let to_insert = {
-            let Modal::CitePicker { input, entries, cursor, scroll } = &mut self.modal
+        enum Pick {
+            Source(String),
+            Fact(uuid::Uuid, String),
+        }
+        let picked = {
+            let Modal::CitePicker { input, entries, cursor, scroll, facts, alt } = &mut self.modal
             else {
                 return;
             };
             let matches = fuzzy_filter_entries(entries, input.as_str());
             let total = matches.len();
             let page: usize = 12;
-            let mut chosen: Option<String> = None;
+            let mut chosen: Option<Pick> = None;
             match key.code {
+                // 3.23 RESRCH-LOOP — Tab flips between the Sources and Facts lists.
+                KeyCode::Tab | KeyCode::BackTab => {
+                    std::mem::swap(entries, alt);
+                    *facts = !*facts;
+                    *cursor = 0;
+                    *scroll = 0;
+                }
                 KeyCode::Up => {
                     if *cursor > 0 {
                         *cursor -= 1;
@@ -11832,7 +11960,11 @@ impl App {
                 KeyCode::Enter => {
                     if let Some(idx) = matches.get(*cursor).copied() {
                         if let Some(e) = entries.get(idx) {
-                            chosen = Some(e.title.clone());
+                            chosen = Some(if *facts {
+                                Pick::Fact(e.id, e.title.clone())
+                            } else {
+                                Pick::Source(e.title.clone())
+                            });
                         }
                     }
                 }
@@ -11850,7 +11982,46 @@ impl App {
             chosen
         };
 
-        if let Some(key_str) = to_insert {
+        // 3.23 RESRCH-LOOP — a fact: record the paragraph → fact link (decision
+        // D1: nothing is typed unless the fact's provenance names a Sources entry,
+        // whose `@key` then lands at the cursor).
+        if let Some(Pick::Fact(fact_id, label)) = &picked {
+            use crate::research::manuscript as ms;
+            self.modal = Modal::None;
+            let Some((para, fp)) = self
+                .opened
+                .as_ref()
+                .map(|d| (d.id, ms::fingerprint_lines(d.textarea.lines().iter().map(|s| s.as_str()))))
+            else {
+                self.status = "cite: the paragraph closed under the picker".into();
+                return;
+            };
+            match ms::cite(&self.store, para, *fact_id, fp, ms::VIA_PICKER) {
+                Err(e) => {
+                    self.status = format!("cite failed: {e}");
+                    return;
+                }
+                Ok(fresh) => {
+                    self.cited_count_cache = ms::cited_count(&self.store, &self.hierarchy, para);
+                    let prov = crate::research::provenance::Provenance::load(&self.layout);
+                    let key = prov
+                        .for_node(&fact_id.to_string())
+                        .and_then(|r| ms::source_key_for_detail(&self.store, &self.hierarchy, &r.detail));
+                    let short: String = label.chars().take(40).collect();
+                    let verb = if fresh { "cited" } else { "re-cited" };
+                    match key {
+                        Some(k) => match self.ink_editor_insert(&format!("@{k}")) {
+                            Ok(()) => self.status = format!("{verb} ◆ {short}… · inserted @{k}"),
+                            Err(e) => self.status = format!("{verb} ◆ {short}… · @{k} not inserted: {e}"),
+                        },
+                        None => self.status = format!("{verb} ◆ {short}… (◆{} behind this paragraph)", self.cited_count_cache),
+                    }
+                }
+            }
+            return;
+        }
+
+        if let Some(Pick::Source(key_str)) = picked {
             self.modal = Modal::None;
             // LOCI affordance — when the cited source has a reference scheme
             // (scripture, or a `scheme:` in its Sources entry), insert `@key[]` and
@@ -14065,6 +14236,7 @@ impl App {
             A::ViewToggleBookmark => self.toggle_bookmark(),
             A::ViewListBookmarks => self.open_bookmark_picker_modal(),
             A::ViewCitePicker => self.open_cite_picker(),
+            A::ViewFactsBehind => self.facts_behind_open_paragraph(),
             A::ViewUniversePicker => self.open_universe_picker(),
             A::ViewXrefPicker => self.open_xref_picker(),
             A::ConfrontParagraph => self.confront_open_paragraph(),
@@ -23377,7 +23549,11 @@ impl App {
         }
         vec![
             Span::styled(
-                format!(" ⚑{n} "),
+                if self.cited_count_cache > 0 {
+                    format!(" ⚑{n} ◆{} ", self.cited_count_cache)
+                } else {
+                    format!(" ⚑{n} ")
+                },
                 Style::default()
                     .bg(Color::DarkGray)
                     .fg(Color::White)

@@ -569,6 +569,11 @@ pub enum Action {
     /// defined citation key and insert `@key` at the editor cursor.
     #[serde(rename = "view.cite_picker")]
     ViewCitePicker,
+    /// Ctrl+V = (3.23 RESRCH-LOOP) — the facts behind the open paragraph:
+    /// every Facts-book fact it cites, listed in the Output pane; Enter on a
+    /// row jumps to the fact.
+    #[serde(rename = "view.facts_behind")]
+    ViewFactsBehind,
     /// Ctrl+V # (1.6.15+ TYPST-UNIVERSE) — package import picker. Fuzzy-find a
     /// Typst Universe package and insert a `#import "@preview/…": *` line.
     #[serde(rename = "view.universe_picker")]
@@ -1154,6 +1159,7 @@ impl Action {
             Action::ViewToggleBookmark => "bookmark".into(),
             Action::ViewListBookmarks => "bookmarks".into(),
             Action::ViewCitePicker => "cite".into(),
+            Action::ViewFactsBehind => "facts behind".into(),
             Action::ViewUniversePicker => "import".into(),
             Action::ViewXrefPicker => "xref".into(),
             Action::ConfrontParagraph => "confront".into(),
@@ -1494,7 +1500,9 @@ impl Action {
             Action::ViewListBookmarks =>
                 "Open the bookmark picker — every bookmarked paragraph in the project. Enter opens; D removes the bookmark.".into(),
             Action::ViewCitePicker =>
-                "Cite picker (1.4.5+ SOURCES-1, Ctrl+V @) — fuzzy-find a citation defined in the Sources book by key / author / title, Enter inserts `@key` at the editor cursor. Empty list → add entries to the Sources book first.".into(),
+                "Cite picker (1.4.5+ SOURCES-1, Ctrl+V @) — fuzzy-find a citation defined in the Sources book by key / author / title, Enter inserts `@key` at the editor cursor. Tab (3.23) switches to the Facts list: Enter there records that this paragraph rests on the fact (and inserts the fact's source `@key` when it has one). Empty list → add entries to the Sources book first.".into(),
+            Action::ViewFactsBehind =>
+                "Facts behind this paragraph (3.23 RESRCH-LOOP, Ctrl+V =) — list every Facts-book fact the open paragraph cites in the Output pane, one Info row each; Enter on a row jumps to the fact. Cite a fact with Ctrl+V @ then Tab. The status-bar chip shows `◆n` for the same count.".into(),
             Action::ViewUniversePicker =>
                 "Typst Universe import picker (1.6.15+, Ctrl+V #) — fuzzy-find a Typst Universe package by name / description and insert a `#import \"@preview/<name>:<version>\": *` line at the editor cursor. The package list is fetched once from a configurable URL (`typst_universe.url`) and cached under `.inkhaven/` (TTL `typst_universe.ttl_hours`, default 24h); sorted by GitHub stars. Ctrl+R inside the modal forces a refresh, ignoring the cache. Handy for pulling in `cetz`, `fletcher`, journal templates, etc.".into(),
             Action::ViewXrefPicker =>
@@ -1951,6 +1959,9 @@ impl KeyBindings {
                 // 1.4.5+ SOURCES-1 — Ctrl+V @ cite picker (insert @key).
                 // Editor-scoped: the pick lands in the open buffer.
                 entry("@", Action::ViewCitePicker, Scope::Editor),
+                // 3.23 RESRCH-LOOP — Ctrl+V = facts behind the open paragraph.
+                // Editor-scoped like the cite chord; `=` reads as "rests on".
+                entry("=", Action::ViewFactsBehind, Scope::Editor),
                 // 1.6.15+ TYPST-UNIVERSE — Ctrl+V # package import picker. `#`
                 // mirrors Typst's import sigil, beside the `@` cite chord. Scope
                 // Any (not Editor): the #import lands in the currently-open
@@ -2647,6 +2658,16 @@ mod tests {
             k.resolve_view_sub(&shift_z, Focus::Editor),
             Some(Action::ViewDeclareTermIntent)
         );
+    }
+
+    #[test]
+    fn view_equals_lists_facts_behind_in_the_editor() {
+        // RESRCH-LOOP — Ctrl+V = is editor-scoped: the list is about the open
+        // paragraph, so it must not resolve from the tree.
+        let k = KeyBindings::defaults();
+        let ev = KeyEvent::new(KeyCode::Char('='), KeyModifiers::NONE);
+        assert_eq!(k.resolve_view_sub(&ev, Focus::Editor), Some(Action::ViewFactsBehind));
+        assert_ne!(k.resolve_view_sub(&ev, Focus::Tree), Some(Action::ViewFactsBehind));
     }
 
     #[test]

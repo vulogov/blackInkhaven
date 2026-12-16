@@ -62,6 +62,7 @@ pub(crate) use app::report_render;
 /// SCHOLAR — the contradiction/relation engine; `pub(crate)` so the manuscript
 /// editor (`Ctrl+V ?` confront) can reuse the graded judge.
 pub(crate) mod contradiction;
+pub(crate) mod manuscript;
 mod scholar_report;
 mod socrates;
 
@@ -193,6 +194,13 @@ pub(crate) struct ResearchInvocation {
     /// SCHOLAR P3 — `--report`: print the persisted, topic-clustered report of the
     /// accumulated contradiction / convergence / relation findings, and exit.
     pub report: bool,
+    /// 3.23 RESRCH-LOOP — `--cite <paragraph> <fact>` / `--uncite <paragraph> <fact>`.
+    pub cite: Option<Vec<String>>,
+    pub uncite: Option<Vec<String>>,
+    /// 3.23 RESRCH-LOOP — `--used <fact>`, `--unsupported <book|chapter|all>`, `--json`.
+    pub used: Option<String>,
+    pub unsupported: Option<String>,
+    pub json: bool,
 }
 
 /// Launch the Research Assistant, or run a non-interactive thread operation.
@@ -241,6 +249,25 @@ pub(crate) fn run(project: &Path, inv: ResearchInvocation) -> Result<()> {
     if inv.converge {
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
         return app::contradict_cli(&layout, &cfg, &store, true);
+    }
+    // 3.23 RESRCH-LOOP — the paragraph → fact link from the shell.
+    if let Some(pair) = inv.cite.as_deref() {
+        let [para, fact] = pair else { anyhow::bail!("--cite takes exactly two values: <paragraph> <fact>") };
+        let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
+        return manuscript::cite_cli(&layout, &store, para, fact);
+    }
+    if let Some(pair) = inv.uncite.as_deref() {
+        let [para, fact] = pair else { anyhow::bail!("--uncite takes exactly two values: <paragraph> <fact>") };
+        let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
+        return manuscript::uncite_cli(&layout, &store, para, fact);
+    }
+    if let Some(fact) = inv.used.as_deref() {
+        let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
+        return manuscript::used_cli(&layout, &store, fact, inv.json);
+    }
+    if let Some(scope) = inv.unsupported.as_deref() {
+        let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
+        return manuscript::unsupported_cli(&layout, &cfg, &store, scope, inv.json);
     }
     if let Some(topic) = inv.socrates.as_deref() {
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;

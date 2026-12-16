@@ -663,6 +663,9 @@ impl super::App {
                 super::super::comments::CommentsFile::new()
             }
         };
+        // 3.23 RESRCH-LOOP — the `◆n` chip: how many facts this paragraph cites.
+        self.cited_count_cache =
+            crate::research::manuscript::cited_count(&self.store, &self.hierarchy, node.id);
         self.opened = Some(OpenedDoc {
             id: node.id,
             title: node.title.clone(),

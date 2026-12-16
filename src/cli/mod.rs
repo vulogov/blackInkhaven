@@ -1243,6 +1243,26 @@ pub enum Command {
         /// accumulated contradiction / convergence / relation findings and exit.
         #[arg(long)]
         report: bool,
+        /// 3.23 RESRCH-LOOP — record that a manuscript paragraph cites a
+        /// Facts-book fact (two slug paths or ids: the paragraph, then the fact)
+        /// and exit. The same link the editor's `Ctrl+V @` picker makes.
+        #[arg(long, num_args = 2, value_names = ["PARAGRAPH", "FACT"])]
+        cite: Option<Vec<String>>,
+        /// 3.23 RESRCH-LOOP — remove a paragraph → fact link and exit.
+        #[arg(long, num_args = 2, value_names = ["PARAGRAPH", "FACT"])]
+        uncite: Option<Vec<String>>,
+        /// 3.23 RESRCH-LOOP — list the manuscript paragraphs that cite a fact
+        /// and exit.
+        #[arg(long, value_name = "FACT")]
+        used: Option<String>,
+        /// 3.23 RESRCH-LOOP — list manuscript paragraphs that make a checkable
+        /// claim (a number, a date, a known name beside one) and cite no fact;
+        /// `all`, a book, or a `book/chapter` path. Deterministic. Exits.
+        #[arg(long, value_name = "BOOK|CHAPTER|all")]
+        unsupported: Option<String>,
+        /// Machine-readable output for `--used` / `--unsupported`.
+        #[arg(long)]
+        json: bool,
     },
 
     /// 1.7 LING-1 — launch the Linguistic companion (`inkhaven linguistic`): a
@@ -7325,6 +7345,11 @@ impl Cli {
                 converge,
                 socrates,
                 report,
+                cite,
+                uncite,
+                used,
+                unsupported,
+                json,
             } => crate::research::run(
                 &project,
                 crate::research::ResearchInvocation {
@@ -7351,6 +7376,11 @@ impl Cli {
                     converge,
                     socrates,
                     report,
+                    cite,
+                    uncite,
+                    used,
+                    unsupported,
+                    json,
                 },
             )
             .map_err(Into::into),

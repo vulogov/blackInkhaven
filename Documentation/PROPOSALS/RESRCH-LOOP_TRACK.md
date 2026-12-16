@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Proposed (track) — 2026-12-15, 3.23.0-dev · **decisions D1–D4 confirmed 2026-12-16** (edge-only Enter, quantity/date/name-with-quantity-or-date heuristics, flag-never-delete staleness, `Ctrl+V b`) |
+| **Status** | **LOOP-A + LOOP-B built 2026-12-16 (3.23.0-dev)** · decisions D1–D4 confirmed 2026-12-16 (edge-only Enter, quantity/date/name-with-quantity-or-date heuristics, flag-never-delete staleness); D4 corrected in implementation: every `Ctrl+V` letter is taken (`b` is the bookmark toggle), so the chord is **`Ctrl+V =`** · LOOP-C/D/E/F open |
 | **Builds on** | RESRCH-1..5 + UX + Undisputed (the Facts corpus, provenance, the trust ladder, `/stale`, `/promote`), SOURCING (`Ctrl+V @` cite picker, `@key` tokens), SCHOLAR P4 (`Ctrl+V ?` Confront), SEMNET (the edge store), TIMELINE-1/2, CONTINUITY (quantity extraction), WORLD fact-check (declared places) |
 | **Theme** | Every research track so far moves facts **into** the corpus and keeps them healthy there. The manuscript is still on the other side of a wall: the only bridge is Confront, which grades one open paragraph against the corpus and forgets the result when the pane is dismissed. RESRCH-LOOP makes the link between a paragraph and the facts behind it a **first-class, stored, two-way** thing — so the editor can cite a fact, the corpus can say where a fact is used, the manuscript can generate its own research agenda, a fact can go stale because the prose changed, a dated fact can become a Timeline event, and the facts about a character or place can be read in one place. |
 | **New runtime crates** | **none** · **no network** · one phase (LOOP-C) uses the LLM optionally |
@@ -65,7 +65,13 @@ the message metadata so the author can press one key to turn "agrees" into a `Ci
 
 ## Phases
 
-### LOOP-A — Cite a fact from the editor
+### LOOP-A — Cite a fact from the editor — **✅ built 3.23.0-dev**
+Built as specified with two corrections from the code: the picker's Facts list is `Tab` inside
+`Ctrl+V @` (opens straight on the facts when the Sources book is empty); provenance `detail` never
+carries an `@key`, so `manuscript::source_key_for_detail` matches the fact's `doi:` or `source:id`
+against the Sources entries' `doi` / `note` fields instead. Chip `⚑N ◆n`, chord `Ctrl+V =`
+(kind `facts_behind`, Enter jumps to the fact), `--cite` / `--uncite`. Module
+`src/research/manuscript.rs`.
 - `Ctrl+V @` gains a second list: **Facts**, toggled with `Tab` inside the picker (Sources is still
   the default; the status line says which list is up). Rows are Facts-book paragraphs ranked by
   `relevance_score` against the open paragraph, marked `◆` when relevant, with the provenance
@@ -81,7 +87,11 @@ the message metadata so the author can press one key to turn "agrees" into a `Ci
 - Tests: picker toggle + ranking (unit, like the Sources picker tests); edge written once and
   idempotent; fingerprint stored; `@key` inserted only when present. Probe step in `flows_probe`.
 
-### LOOP-B — Where a fact is used, and what has nothing behind it
+### LOOP-B — Where a fact is used, and what has nothing behind it — **✅ built 3.23.0-dev**
+`/used`, `/unsupported`, `--used`, `--unsupported` (`--json`), the doctor *Research* section,
+`ink.research.used` / `ink.research.unsupported`. One correction: `continuity::extract_quantities`
+only finds time and distance quantities with a unit, so the detector has its own digit-token,
+year and calendar-date pass and uses the lexicon only for spelled-out durations and distances.
 - `/used <fact path | id>` in the research TUI: incoming `Cites` edges → `Book/Chapter/¶` rows with
   the first line of each paragraph; `Enter` on a row opens the paragraph in the writing TUI's
   usual "jump" sense (status message with the path; the research TUI never edits prose).
@@ -176,8 +186,11 @@ that were weighed.
   Bare names alone (every paragraph mentions a character) would drown the list.
 - **D3 — staleness handling.** ✅ Confirmed: flag and keep; never auto-delete a citation. The author
   clears it by re-citing or accepting Confront.
-- **D4 — chord for "facts behind this paragraph".** ✅ Confirmed `Ctrl+V b`. Free lowercase keys in
-  the `Ctrl+V` table today: `a b i k l m n o p r s v`; everything else is taken.
+- **D4 — chord for "facts behind this paragraph".** Confirmed as `Ctrl+V b`, then **corrected at
+  build time to `Ctrl+V =`**: the free-key list above was wrong — `b` is `view.toggle_bookmark` and
+  every lowercase and `Shift+` letter under `Ctrl+V` is bound (`no_default_binding_is_fully_shadowed`
+  would have failed). Free keys are digits 3–9 and punctuation other than `? @ & #`; `=` reads as
+  "rests on" and sits beside the `@` cite chord.
 
 ## Relationship to the other research tracks
 RESRCH-5 (synthesis + upkeep) made the corpus produce output and stay healthy; RESRCH-6 is

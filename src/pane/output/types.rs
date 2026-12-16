@@ -77,6 +77,11 @@ pub mod kinds {
     /// judged against the research corpus (Facts + Sources). Anchored to the
     /// paragraph; against-relations are Warnings, supporting ones Info.
     pub const CONFRONT: &str = "confront";
+    /// RESRCH-LOOP (3.23) — `Ctrl+V =`: one Info row per fact the open paragraph
+    /// cites. Enter jumps to the fact (`target_paragraph`); the citing paragraph
+    /// is in `metadata.cited_paragraph`, not `source_paragraph_id`, so the jump
+    /// goes to the evidence, not back to the prose.
+    pub const FACTS_BEHIND: &str = "facts_behind";
     /// LOCI (1.6.19+) — a `Ctrl+V c` locus-lint finding: an `@key[locus]` in the
     /// open paragraph whose reference does not match its source's scheme.
     /// Deterministic; anchored to the paragraph; always a Warning.

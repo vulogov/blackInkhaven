@@ -591,6 +591,8 @@ Read/observe wrappers over existing features; writes are default-denied.
 | `ink.research.provenance` | store_read | `( node-id -- dict \| NODATA )` | where a fact came from `{origin, detail, query, thread, created_at, summary}` |
 | `ink.research.sources` | store_read | `( query k -- list )` | source chunks near query `{name, body}` (k clamped ≤ 200) |
 | `ink.research.report` | store_read | `( -- string )` | the persisted SCHOLAR report |
+| `ink.research.used` | store_read | `( fact -- list )` | 3.23 RESRCH-LOOP: manuscript paragraphs that cite a fact (path or id) `{paragraph, path, first_line, via}` |
+| `ink.research.unsupported` | store_read | `( scope -- list )` | 3.23 RESRCH-LOOP: paragraphs under a book / chapter path (or `all`) with a checkable claim and no cited fact `{paragraph, path, claims, quantities, dates, names, sample}` |
 
 **`ink.locorum.*` / `ink.verborum.*` — scholarly indexes**
 

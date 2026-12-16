@@ -1173,6 +1173,8 @@ impl ResearchApp {
             Command::Bibliography => self.run_bibliography(),
             Command::Upgrade(path) => self.start_upgrade(path.as_deref()),
             Command::Stale(arg) => self.run_stale(arg.as_deref()),
+            Command::Used(arg) => self.run_used(arg.as_deref()),
+            Command::Unsupported(arg) => self.run_unsupported(arg.as_deref()),
             Command::DeadSources => self.start_deadlinks(),
             Command::Sources => self.run_sources(),
             Command::Promote { note, path } => self.start_promote(note, path),
@@ -1379,6 +1381,80 @@ impl ResearchApp {
         self.chat_history.push(ChatTurn::with_response("/bibliography".to_string(), body));
         self.chat_scroll = 0;
         self.status_message = Some(format!("{n} citation(s) · y to copy the BibTeX"));
+    }
+
+    /// 3.23 RESRCH-LOOP — `/used [facts/path]`: the manuscript paragraphs that
+    /// cite a fact (incoming `Cites` edges). Bare → the fact selected in the tree.
+    fn run_used(&mut self, arg: Option<&str>) {
+        use super::manuscript as ms;
+        let fact = match arg.map(str::trim).filter(|a| !a.is_empty()) {
+            Some(a) => match ms::resolve_fact(&self.hierarchy, a) {
+                Ok(id) => id,
+                Err(e) => {
+                    self.status_message = Some(e);
+                    return;
+                }
+            },
+            None => match self
+                .facts_tree
+                .selected()
+                .filter(|id| {
+                    self.hierarchy.get(*id).is_some_and(|n| n.kind == crate::store::node::NodeKind::Paragraph)
+                })
+            {
+                Some(id) => id,
+                None => {
+                    self.status_message =
+                        Some("usage: /used <facts/path> (or select a fact in the tree)".to_string());
+                    return;
+                }
+            },
+        };
+        let path = self.hierarchy.get(fact).map(|n| self.hierarchy.slug_path(n)).unwrap_or_default();
+        let body = match ms::users_of(&self.store, &self.layout, &self.hierarchy, fact) {
+            Ok(rows) => ms::render_used(&path, &rows),
+            Err(e) => {
+                self.status_message = Some(format!("/used: {e}"));
+                return;
+            }
+        };
+        self.chat_history.push(ChatTurn::with_response(format!("/used {path}"), body));
+        self.chat_scroll = 0;
+    }
+
+    /// 3.23 RESRCH-LOOP — `/unsupported [book|book/chapter|all]`: manuscript
+    /// paragraphs with a checkable claim (number, date, a known name beside one)
+    /// and no cited fact. Deterministic — no provider, no network.
+    fn run_unsupported(&mut self, arg: Option<&str>) {
+        use super::manuscript as ms;
+        let scope = arg.map(str::trim).unwrap_or("").to_string();
+        let roots = match ms::resolve_scan_roots(&self.hierarchy, &scope) {
+            Ok(r) => r,
+            Err(e) => {
+                self.status_message = Some(format!("/unsupported: {e}"));
+                return;
+            }
+        };
+        let ctx = ms::ClaimContext::build(&self.store, &self.layout, &self.hierarchy, &self.cfg);
+        let mut rows = Vec::new();
+        for root in roots {
+            match ms::unsupported(&self.store, &self.layout, &self.hierarchy, &ctx, root) {
+                Ok(r) => rows.extend(r),
+                Err(e) => {
+                    self.status_message = Some(format!("/unsupported: {e}"));
+                    return;
+                }
+            }
+        }
+        let label = if scope.is_empty() || scope.eq_ignore_ascii_case("all") || scope == "*" {
+            "the manuscript".to_string()
+        } else {
+            format!("`{scope}`")
+        };
+        let body = ms::render_unsupported(&label, &rows);
+        let shown = if scope.is_empty() { "/unsupported".to_string() } else { format!("/unsupported {scope}") };
+        self.chat_history.push(ChatTurn::with_response(shown, body));
+        self.chat_scroll = 0;
     }
 
     /// RESRCH-5 (R5-F) — `/stale [days]`: list `model` / `web` facts older than

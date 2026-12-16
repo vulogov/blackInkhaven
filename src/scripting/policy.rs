@@ -350,6 +350,8 @@ pub const WORD_CATEGORIES: &[(&str, &str)] = &[
     ("ink.research.provenance", category::STORE_READ),
     ("ink.research.sources", category::STORE_READ),
     ("ink.research.report", category::STORE_READ),
+    ("ink.research.used", category::STORE_READ),
+    ("ink.research.unsupported", category::STORE_READ),
     // Index Locorum / Verborum — the scholarly indexes (harvest = disk reads of
     // the same files assembly compiles; no write, no LLM).
     ("ink.locorum.build", category::STORE_READ),
@@ -1340,6 +1342,8 @@ mod tests {
             "ink.research.provenance",
             "ink.research.sources",
             "ink.research.report",
+            "ink.research.used",
+            "ink.research.unsupported",
             "ink.locorum.build",
             "ink.locorum.malformed",
             "ink.locorum.render",
