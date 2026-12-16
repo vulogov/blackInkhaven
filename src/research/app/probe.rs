@@ -920,10 +920,64 @@ fn research_probe() {
             if app.chat_history.len() != n || !app.status_message.clone().unwrap_or_default().contains("usage: /used") {
                 problems.push(format!("[LOOP] bare /used on a chapter → {:?}", app.status_message));
             }
+            // ── LOOP-D: the text drifts from the fingerprint it was cited with ──
+            reset(&mut app);
+            let node = app.hierarchy.get(p_freeze).unwrap().clone();
+            let original = ms::paragraph_text(&app.store, &app.layout, &node).unwrap_or_default();
+            let fp0 = ms::fingerprint_body(&original);
+            ms::cite(&app.store, p_freeze, facts[0], fp0, ms::VIA_PICKER).expect("re-cite for LOOP-D");
+            let edited = "In January 1822 the harbor froze and stayed shut for nine weeks.";
+            let mut n2 = node.clone();
+            app.store.update_paragraph_content(&mut n2, edited.as_bytes()).expect("update content");
+            if let Some(rel) = node.file.as_deref() {
+                std::fs::write(app.layout.root.join(rel), edited).expect("write paragraph file");
+            }
+            let fp1 = ms::fingerprint_body(edited);
+            match ms::mark_stale(&app.store, &app.hierarchy, p_freeze, fp1) {
+                Ok(v) if v.len() == 1 && v[0].fact == facts[0] && v[0].stale_since.is_some() => {}
+                other => problems.push(format!("[STALE] first save after edit → {other:?}")),
+            }
+            match ms::mark_stale(&app.store, &app.hierarchy, p_freeze, fp1) {
+                Ok(v) if v.is_empty() => {}
+                other => problems.push(format!("[STALE] second save must not re-flag → {other:?}")),
+            }
+            let cited = ms::cited_facts(&app.store, &app.hierarchy, p_freeze).unwrap_or_default();
+            if cited.len() != 1 || cited[0].stale_since.is_none() || cited[0].fingerprint != Some(fp0) {
+                problems.push(format!("[STALE] flagged link keeps its original fingerprint → {cited:?}"));
+            }
+            type_text(&mut app, "/stale");
+            press(&mut app, &[k(KeyCode::Enter)]);
+            let r = last_response(&app);
+            if !r.contains("changed paragraphs — 1 citation") || !r.contains(&path_of(&app, p_freeze)) || !r.contains(&fact_path) {
+                problems.push(format!("[STALE] /stale changed section → {r:?}"));
+            }
+            if let Err(e) = ms::stale_cli(&app.layout, &app.store, 90) {
+                problems.push(format!("[STALE] stale_cli → {e}"));
+            }
+            // Reverting the text clears the flag; re-citing clears it too.
+            match ms::mark_stale(&app.store, &app.hierarchy, p_freeze, fp0) {
+                Ok(v) if v.is_empty() => {}
+                other => problems.push(format!("[STALE] revert → {other:?}")),
+            }
+            if ms::cited_facts(&app.store, &app.hierarchy, p_freeze).unwrap_or_default().iter().any(|c| c.stale_since.is_some()) {
+                problems.push("[STALE] revert did not clear the flag".into());
+            }
+            ms::mark_stale(&app.store, &app.hierarchy, p_freeze, fp1).expect("flag again");
+            ms::cite(&app.store, p_freeze, facts[0], fp1, ms::VIA_PICKER).expect("re-cite");
+            let cited = ms::cited_facts(&app.store, &app.hierarchy, p_freeze).unwrap_or_default();
+            if cited.len() != 1 || cited[0].stale_since.is_some() || cited[0].fingerprint != Some(fp1) {
+                problems.push(format!("[STALE] re-cite should clear the flag and refresh the fingerprint → {cited:?}"));
+            }
+            type_text(&mut app, "/stale");
+            press(&mut app, &[k(KeyCode::Enter)]);
+            if !last_response(&app).contains("No cited paragraph has changed") {
+                problems.push(format!("[STALE] /stale after re-cite → {:?}", last_response(&app)));
+            }
             render_all(&app, "loop", &mut problems);
             out.push(format!(
                 "[LOOP] /unsupported 2→1→ · cite/re-cite/uncite · /used · refusals · headless mirrors · `{fact_path}`"
             ));
+            out.push("[STALE] edit flags the link (once) · /stale changed section · revert clears · re-cite clears + refreshes".into());
         }
 
         // ── PERSISTENCE ───────────────────────────────────────────────────
