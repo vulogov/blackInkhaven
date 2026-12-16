@@ -1294,6 +1294,15 @@ pub enum Command {
         /// With `--event`: the start date, overriding the first date in the fact.
         #[arg(long, value_name = "DATE")]
         start: Option<String>,
+        /// 3.23 RESRCH-LOOP — every fact that mentions a glossary term, character,
+        /// place or declared World place, with provenance and the paragraphs that
+        /// rest on it (`--json` for scripts). Indexes the corpus on first use. Exits.
+        #[arg(long, value_name = "NAME")]
+        about: Option<String>,
+        /// 3.23 RESRCH-LOOP — rebuild the fact → name mention index over the whole
+        /// Facts book (after importing a glossary or renaming characters). Exits.
+        #[arg(long)]
+        reindex_mentions: bool,
     },
 
     /// 1.7 LING-1 — launch the Linguistic companion (`inkhaven linguistic`): a
@@ -7388,6 +7397,8 @@ impl Cli {
                 book,
                 track,
                 start,
+                about,
+                reindex_mentions,
             } => crate::research::run(
                 &project,
                 crate::research::ResearchInvocation {
@@ -7426,6 +7437,8 @@ impl Cli {
                     book,
                     track,
                     start,
+                    about,
+                    reindex_mentions,
                 },
             )
             .map_err(Into::into),

@@ -670,6 +670,14 @@ carrying a fingerprint of the paragraph as it was when you cited.
   it came from and `/used` lists the event among the fact's users (`[event] <title>`). Needs
   `timeline.enabled: true`; a fact with no readable date is refused, never guessed. From the shell:
   **`inkhaven research --event <fact> [--book B] [--track T] [--start D]`**.
+- **Everything the corpus knows about a name.** **`/about <name>`** — a Glossary term, a Character, a
+  Place, or a place declared in `world.hjson` — lists every fact that mentions it, each with its origin
+  and age, and under each fact the paragraphs (and promoted events) that rest on it. Mentions are
+  recorded as edges when a fact is inserted, by every path (`/fact`, batch, agentic, `/promote`); the
+  first `/about` on an older corpus indexes it and says so, and
+  **`inkhaven research --reindex-mentions`** rebuilds the index after a glossary import or a renamed
+  character. Whole words only, so *harbormaster* is not *Harbor*. From the shell:
+  **`inkhaven research --about <name>`** (`--json` for scripts).
 - **From the shell.** `inkhaven research --cite <paragraph> <fact>` and `--uncite` make and remove
   the link (slug paths or ids; the paragraph must be in a user book, the fact in the Facts book).
   `inkhaven research --used <fact>` and `inkhaven research --unsupported all` print the two reports,

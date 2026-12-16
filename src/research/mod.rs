@@ -211,6 +211,9 @@ pub(crate) struct ResearchInvocation {
     pub book: Option<String>,
     pub track: Option<String>,
     pub start: Option<String>,
+    /// 3.23 RESRCH-LOOP (LOOP-F) — `--about <name>` (+ `--json`), `--reindex-mentions`.
+    pub about: Option<String>,
+    pub reindex_mentions: bool,
 }
 
 /// Launch the Research Assistant, or run a non-interactive thread operation.
@@ -274,6 +277,14 @@ pub(crate) fn run(project: &Path, inv: ResearchInvocation) -> Result<()> {
     if let Some(fact) = inv.used.as_deref() {
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
         return manuscript::used_cli(&layout, &store, fact, inv.json);
+    }
+    if inv.reindex_mentions {
+        let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
+        return manuscript::reindex_cli(&layout, &store);
+    }
+    if let Some(name) = inv.about.as_deref() {
+        let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
+        return manuscript::about_cli(&layout, &store, name, inv.json);
     }
     if let Some(fact) = inv.event.as_deref() {
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;

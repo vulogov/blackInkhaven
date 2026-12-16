@@ -1177,6 +1177,7 @@ impl ResearchApp {
             Command::Unsupported(arg) => self.run_unsupported(arg.as_deref()),
             Command::Questions(arg) => self.run_questions(arg.as_deref()),
             Command::Event(raw) => self.run_event(&raw),
+            Command::About(name) => self.run_about(&name),
             Command::DeadSources => self.start_deadlinks(),
             Command::Sources => self.run_sources(),
             Command::Promote { note, path } => self.start_promote(note, path),
@@ -1457,6 +1458,32 @@ impl ResearchApp {
         let shown = if scope.is_empty() { "/unsupported".to_string() } else { format!("/unsupported {scope}") };
         self.chat_history.push(ChatTurn::with_response(shown, body));
         self.chat_scroll = 0;
+    }
+
+    /// 3.23 RESRCH-LOOP F — `/about <name>`: the facts that mention a glossary
+    /// term, character, place or declared World place, with provenance and the
+    /// paragraphs and events that rest on each. Indexes the corpus on first use.
+    fn run_about(&mut self, name: &str) {
+        use super::manuscript as ms;
+        if name.trim().is_empty() {
+            self.status_message = Some("usage: /about <name>".to_string());
+            return;
+        }
+        match ms::about(&self.store, &self.layout, &self.hierarchy, name) {
+            Ok(a) => {
+                if a.facts.is_empty() {
+                    self.status_message = Some(format!(
+                        "/about {}: nothing in the corpus mentions it{}",
+                        a.name,
+                        if a.kinds.is_empty() { " (and the project knows no such name)" } else { "" }
+                    ));
+                    return;
+                }
+                self.chat_history.push(ChatTurn::with_response(format!("/about {}", name.trim()), ms::render_about(&a)));
+                self.chat_scroll = 0;
+            }
+            Err(e) => self.status_message = Some(format!("/about: {e}")),
+        }
     }
 
     /// 3.23 RESRCH-LOOP E — `/event [fact] [--book] [--track] [--start]`: the

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | **LOOP-A + LOOP-B + LOOP-C + LOOP-D + LOOP-E built 2026-12-16 (3.23.0-dev)** · decisions D1–D4 confirmed 2026-12-16 (edge-only Enter, quantity/date/name-with-quantity-or-date heuristics, flag-never-delete staleness); D4 corrected in implementation: every `Ctrl+V` letter is taken (`b` is the bookmark toggle), so the chord is **`Ctrl+V =`** · LOOP-F open |
+| **Status** | **Track complete — LOOP-A through LOOP-F built 2026-12-16 (3.23.0-dev)** · decisions D1–D4 confirmed 2026-12-16 (edge-only Enter, quantity/date/name-with-quantity-or-date heuristics, flag-never-delete staleness); D4 corrected in implementation: every `Ctrl+V` letter is taken (`b` is the bookmark toggle), so the chord is **`Ctrl+V =`** |
 | **Builds on** | RESRCH-1..5 + UX + Undisputed (the Facts corpus, provenance, the trust ladder, `/stale`, `/promote`), SOURCING (`Ctrl+V @` cite picker, `@key` tokens), SCHOLAR P4 (`Ctrl+V ?` Confront), SEMNET (the edge store), TIMELINE-1/2, CONTINUITY (quantity extraction), WORLD fact-check (declared places) |
 | **Theme** | Every research track so far moves facts **into** the corpus and keeps them healthy there. The manuscript is still on the other side of a wall: the only bridge is Confront, which grades one open paragraph against the corpus and forgets the result when the pane is dismissed. RESRCH-LOOP makes the link between a paragraph and the facts behind it a **first-class, stored, two-way** thing — so the editor can cite a fact, the corpus can say where a fact is used, the manuscript can generate its own research agenda, a fact can go stale because the prose changed, a dated fact can become a Timeline event, and the facts about a character or place can be read in one place. |
 | **New runtime crates** | **none** · **no network** · one phase (LOOP-C) uses the LLM optionally |
@@ -168,7 +168,14 @@ non-fact reference.
   parseable date is refused with the calendar's own error, never guessed.
 - Tests: gregorian and a preset calendar; precision inferred; refusal paths; the edge.
 
-### LOOP-F — Everything the corpus knows about an entity
+### LOOP-F — Everything the corpus knows about an entity — **✅ built 3.23.0-dev**
+`manuscript::entity_index` (glossary surface forms, Characters and Places rosters, declared World
+places) feeds `index_mentions`, called from `insert::insert_paragraph` for every Facts-book insert
+(so `/fact`, batch, agentic, `/promote` and manual inserts all index); edges are
+`fact → Extern(Declared{kind,label})`, `Mentions`, `Derived`. `/about <name>` and `--about`
+(`--json`) read them and lazily index a corpus with no mention edges yet; `--reindex-mentions`
+rebuilds. Not built: the left-pane `@` tree filter — the facts tree has no filter facility today
+and `/about` answers the same question; revisit with the next UX pass.
 - At fact insertion (every path: `/fact`, batch, agentic, promote), scan the fact body for the
   project's names — glossary `surface_forms`, cast names, `declared_places` — and write
   `Edge { fact → Extern(Entity { kind, name }) , Mentions, Derived }`. A one-off

@@ -1337,6 +1337,238 @@ pub(crate) fn event_cli(
     Ok(())
 }
 
+// ───────────────────────── entity mentions (LOOP-F) ─────────────────────────
+
+/// A project name the corpus can be asked about: a glossary term, a character,
+/// a place, or a place declared in `world.hjson`.
+#[derive(Debug, Clone)]
+pub(crate) struct Entity {
+    pub kind: &'static str,
+    /// Display label (the entry's own spelling).
+    pub label: String,
+    /// Lowercased surface forms that count as a mention.
+    pub forms: Vec<String>,
+}
+
+/// Every name the project knows, from the same sources the claim detector uses.
+pub(crate) fn entity_index(store: &Store, layout: &ProjectLayout, h: &Hierarchy) -> Vec<Entity> {
+    let mut out: Vec<Entity> = Vec::new();
+    let mut push = |kind: &'static str, label: String, forms: Vec<String>| {
+        let forms: Vec<String> =
+            forms.into_iter().map(|f| f.trim().to_lowercase()).filter(|f| f.chars().count() >= 3).collect();
+        if !forms.is_empty() && !label.trim().is_empty() {
+            out.push(Entity { kind, label: label.trim().to_string(), forms });
+        }
+    };
+    for e in crate::glossary::glossary_entries_from_store(store, h, None) {
+        push("term", e.term.clone(), e.surface_forms());
+    }
+    for (_, name) in crate::continuity_intel::introduce::roster(h, crate::store::SYSTEM_TAG_CHARACTERS) {
+        push("character", name.clone(), vec![name]);
+    }
+    for (_, name) in crate::continuity_intel::introduce::roster(h, crate::store::SYSTEM_TAG_PLACES) {
+        push("place", name.clone(), vec![name]);
+    }
+    if let Ok(raw) = std::fs::read_to_string(layout.root.join("world.hjson")) {
+        if let Ok(def) = crate::world::types::WorldDefinition::from_hjson(&raw) {
+            for p in crate::world::fact_check::declared_places(&def) {
+                push("world-place", p.name.clone(), vec![p.name.clone()]);
+            }
+        }
+    }
+    out
+}
+
+/// The entities a body mentions (whole-word, case-insensitive, prose only).
+pub(crate) fn mentions_in<'a>(text: &str, index: &'a [Entity]) -> Vec<&'a Entity> {
+    let lc = prose_of(text).to_lowercase();
+    if lc.is_empty() {
+        return Vec::new();
+    }
+    index.iter().filter(|e| e.forms.iter().any(|f| contains_word(&lc, f))).collect()
+}
+
+fn declared_ref(e: &Entity) -> EndpointRef {
+    EndpointRef::Extern(crate::storage::edge_store::ExternRef::Declared { kind: e.kind.to_string(), label: e.label.clone() })
+}
+
+/// Write `fact → Declared{kind,label}` `Mentions` edges (origin `Derived`) for
+/// `text`, replacing the fact's previous derived mentions. Returns how many.
+pub(crate) fn index_mentions(store: &Store, fact: Uuid, text: &str, index: &[Entity]) -> Result<usize> {
+    for e in store.edges_out(fact, &[EdgeKind::Mentions])? {
+        if e.origin == EdgeOrigin::Derived {
+            store.delete_edge(e.id)?;
+        }
+    }
+    let hits = mentions_in(text, index);
+    let edges: Vec<Edge> = hits
+        .iter()
+        .map(|e| {
+            Edge::new(EndpointRef::Node(fact), EdgeKind::Mentions, declared_ref(e), EdgeOrigin::Derived)
+                .with_attrs(serde_json::json!({ "via": "mentions" }))
+        })
+        .collect();
+    if !edges.is_empty() {
+        store.add_edges(&edges)?;
+    }
+    Ok(edges.len())
+}
+
+/// Index one freshly inserted fact (every insert path calls this through
+/// `insert::insert_paragraph`).
+pub(crate) fn index_fact_mentions(store: &Store, layout: &ProjectLayout, h: &Hierarchy, fact: Uuid, text: &str) -> Result<usize> {
+    let index = entity_index(store, layout, h);
+    index_mentions(store, fact, text, &index)
+}
+
+/// Re-index every fact. Returns `(facts scanned, mention edges written)`.
+pub(crate) fn reindex_mentions(store: &Store, layout: &ProjectLayout, h: &Hierarchy) -> Result<(usize, usize)> {
+    let Some(book) = facts_book(h) else { return Ok((0, 0)) };
+    let index = entity_index(store, layout, h);
+    let (mut facts, mut edges) = (0usize, 0usize);
+    for id in h.collect_subtree(book) {
+        let Some(node) = h.get(id) else { continue };
+        if node.kind != NodeKind::Paragraph {
+            continue;
+        }
+        let text = paragraph_text(store, layout, node).unwrap_or_default();
+        facts += 1;
+        edges += index_mentions(store, id, &text, &index)?;
+    }
+    Ok((facts, edges))
+}
+
+/// One fact in an `/about` report.
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct AboutFact {
+    pub fact: String,
+    pub path: String,
+    pub first_line: String,
+    pub origin: String,
+    pub age_days: Option<i64>,
+    pub users: Vec<UserRow>,
+}
+
+/// The `/about <name>` report.
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct About {
+    pub name: String,
+    pub kinds: Vec<String>,
+    pub facts: Vec<AboutFact>,
+    /// Set when the project had no mention edges yet and was indexed first.
+    pub indexed_first: Option<(usize, usize)>,
+}
+
+/// Everything the corpus knows about `name`: the facts whose derived
+/// `Mentions` edge points at an entity matching the name (label or any
+/// surface form, case-insensitive), each with its provenance and the
+/// paragraphs (and events) that rest on it. Indexes the corpus first when no
+/// mention edge exists yet.
+pub(crate) fn about(store: &Store, layout: &ProjectLayout, h: &Hierarchy, name: &str) -> Result<About> {
+    let want = name.trim().to_lowercase();
+    if want.is_empty() {
+        return Err(anyhow!("usage: /about <name>"));
+    }
+    let index = entity_index(store, layout, h);
+    let matched: Vec<&Entity> =
+        index.iter().filter(|e| e.label.to_lowercase() == want || e.forms.iter().any(|f| *f == want)).collect();
+    let labels: BTreeSet<String> = if matched.is_empty() {
+        std::iter::once(want.clone()).collect()
+    } else {
+        matched.iter().map(|e| e.label.to_lowercase()).collect()
+    };
+    let kinds: Vec<String> = {
+        let mut k: Vec<String> = matched.iter().map(|e| e.kind.to_string()).collect();
+        k.sort();
+        k.dedup();
+        k
+    };
+    let mut edges = store.edges_of_kind(EdgeKind::Mentions)?;
+    let mut indexed_first = None;
+    if !edges.iter().any(|e| e.origin == EdgeOrigin::Derived) {
+        indexed_first = Some(reindex_mentions(store, layout, h)?);
+        edges = store.edges_of_kind(EdgeKind::Mentions)?;
+    }
+    let mut fact_ids: Vec<Uuid> = Vec::new();
+    for e in &edges {
+        if e.origin != EdgeOrigin::Derived {
+            continue;
+        }
+        let EndpointRef::Node(fact) = e.src else { continue };
+        let EndpointRef::Extern(crate::storage::edge_store::ExternRef::Declared { label, .. }) = &e.dst else { continue };
+        if labels.contains(&label.to_lowercase()) && is_fact(h, fact) && !fact_ids.contains(&fact) {
+            fact_ids.push(fact);
+        }
+    }
+    let prov = super::provenance::Provenance::load(layout);
+    let now = chrono::Utc::now();
+    let mut facts = Vec::new();
+    for id in fact_ids {
+        let Some(node) = h.get(id) else { continue };
+        let rec = prov.for_node(&id.to_string());
+        let age_days = rec
+            .and_then(|r| chrono::DateTime::parse_from_rfc3339(&r.created_at).ok())
+            .map(|ts| (now - ts.with_timezone(&chrono::Utc)).num_days());
+        facts.push(AboutFact {
+            fact: id.to_string(),
+            path: h.slug_path(node),
+            first_line: first_line(&paragraph_text(store, layout, node).unwrap_or_default()),
+            origin: rec.map(|r| r.origin.clone()).unwrap_or_else(|| "manual".to_string()),
+            age_days,
+            users: users_of(store, layout, h, id).unwrap_or_default(),
+        });
+    }
+    facts.sort_by(|a, b| a.path.cmp(&b.path));
+    let display = matched.first().map(|e| e.label.clone()).unwrap_or_else(|| name.trim().to_string());
+    Ok(About { name: display, kinds, facts, indexed_first })
+}
+
+/// The `/about` reply.
+pub(crate) fn render_about(a: &About) -> String {
+    let kinds = if a.kinds.is_empty() { String::new() } else { format!(" ({})", a.kinds.join(", ")) };
+    let mut s = if a.facts.is_empty() {
+        format!("[/about {}{kinds} — no fact mentions it yet]\n", a.name)
+    } else {
+        format!(
+            "[/about {}{kinds} — {} fact{}]\n",
+            a.name,
+            a.facts.len(),
+            if a.facts.len() == 1 { "" } else { "s" }
+        )
+    };
+    if let Some((f, e)) = a.indexed_first {
+        s.push_str(&format!("(indexed {f} fact{} first — {e} mention{} recorded)\n", if f == 1 { "" } else { "s" }, if e == 1 { "" } else { "s" }));
+    }
+    for f in &a.facts {
+        let age = f.age_days.map(|d| format!(" · {d}d")).unwrap_or_default();
+        s.push_str(&format!("· [{}{age}] {}  — {}\n", f.origin, f.path, f.first_line));
+        for u in &f.users {
+            s.push_str(&format!("    ↳ {}  — {}\n", u.path, u.first_line));
+        }
+    }
+    s
+}
+
+/// `inkhaven research --about <name> [--json]`.
+pub(crate) fn about_cli(layout: &ProjectLayout, store: &Store, name: &str, json: bool) -> Result<()> {
+    let h = open(layout, store)?;
+    let a = about(store, layout, &h, name)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&a)?);
+    } else {
+        print!("{}", render_about(&a));
+    }
+    Ok(())
+}
+
+/// `inkhaven research --reindex-mentions`.
+pub(crate) fn reindex_cli(layout: &ProjectLayout, store: &Store) -> Result<()> {
+    let h = open(layout, store)?;
+    let (facts, edges) = reindex_mentions(store, layout, &h)?;
+    eprintln!("indexed {facts} fact(s) · {edges} mention edge(s)");
+    Ok(())
+}
+
 // ───────────────────────── rendering ─────────────────────────
 
 /// The `/used` report body.
@@ -1627,6 +1859,22 @@ mod tests {
         let (f, _, _, s) = parse_event_args("--start");
         assert_eq!((f.as_str(), s), ("--start", None));
         assert_eq!(parse_event_args("").0, "");
+    }
+
+    #[test]
+    fn mentions_match_whole_words_over_prose_only() {
+        let idx = vec![
+            Entity { kind: "character", label: "Mara".into(), forms: vec!["mara".into()] },
+            Entity { kind: "place", label: "Harbor".into(), forms: vec!["harbor".into(), "the harbour".into()] },
+            Entity { kind: "term", label: "Ok".into(), forms: vec![] },
+        ];
+        let hits: Vec<&str> = mentions_in("Mara kept the harbour-master's ledger. The Harbor froze.", &idx).iter().map(|e| e.label.as_str()).collect();
+        assert_eq!(hits, vec!["Mara", "Harbor"]);
+        assert!(mentions_in("The harbormaster slept.", &idx).is_empty());
+        assert!(mentions_in("// Mara in a comment", &idx).is_empty());
+        let a = About { name: "Mara".into(), kinds: vec!["character".into()], facts: vec![], indexed_first: Some((4, 2)) };
+        let s = render_about(&a);
+        assert!(s.contains("no fact mentions it yet") && s.contains("indexed 4 facts first — 2 mentions"));
     }
 
     #[test]

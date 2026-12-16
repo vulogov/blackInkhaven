@@ -65,6 +65,9 @@ pub(super) enum Command {
     /// `/event [facts/path] [--book name] [--track name] [--start date]` — a
     /// dated fact becomes a Timeline event with an evidence edge (3.23 RESRCH-LOOP E).
     Event(String),
+    /// `/about <name>` — every fact that mentions a glossary term, character or
+    /// place, with provenance and the paragraphs that rest on it (3.23 RESRCH-LOOP F).
+    About(String),
     /// `/deadsources` — check each `web` URL / `document` file source and report
     /// the ones that no longer resolve (R5-F, dead-source detection).
     DeadSources,
@@ -158,6 +161,7 @@ pub(super) const SPECS: &[CommandSpec] = &[
     CommandSpec { name: "unsupported", summary: "claims in the manuscript that cite no fact", usage: "/unsupported [book|book/chapter|all]" },
     CommandSpec { name: "questions", summary: "write a --batch questions file from the manuscript", usage: "/questions [book|book/chapter|all]" },
     CommandSpec { name: "event", summary: "a dated fact becomes a Timeline event", usage: "/event [facts/path] [--book name] [--track name] [--start date]" },
+    CommandSpec { name: "about", summary: "every fact about a character, place or term", usage: "/about <name>" },
     CommandSpec { name: "deadsources", summary: "check web/document sources for link rot", usage: "/deadsources" },
     CommandSpec { name: "whatswrong", summary: "explain a flagged fact (AI)", usage: "/whatswrong [facts/path]" },
     CommandSpec { name: "sources", summary: "list each fact's provenance", usage: "/sources" },
@@ -298,6 +302,7 @@ pub(super) fn parse(input: &str) -> Option<Command> {
         "unsupported" => Command::Unsupported(if rest.is_empty() { None } else { Some(rest.to_string()) }),
         "questions" => Command::Questions(if rest.is_empty() { None } else { Some(rest.to_string()) }),
         "event" => Command::Event(rest.to_string()),
+        "about" => Command::About(rest.to_string()),
         "deadsources" | "deadlinks" => Command::DeadSources,
         "sources" => Command::Sources,
         "import" => Command::Import(if rest.is_empty() { None } else { Some(rest.to_string()) }),
