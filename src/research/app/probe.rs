@@ -1104,6 +1104,70 @@ fn research_probe() {
             }
             app.cfg.timeline.enabled = false;
             app.reload_hierarchy();
+
+            // ── LOOP-F: everything the corpus knows about a name ─────────────
+            reset(&mut app);
+            let h = Hierarchy::load(&app.store).unwrap();
+            let chars_book = h
+                .iter()
+                .find(|n| n.kind == NodeKind::Book && n.system_tag.as_deref() == Some(crate::store::SYSTEM_TAG_CHARACTERS))
+                .cloned();
+            match chars_book {
+                None => problems.push("[ABOUT] no Characters system book in the fixture".into()),
+                Some(cb) => {
+                    app.store
+                        .create_node(&app.cfg, &h, NodeKind::Paragraph, "Mara", Some(&cb), None, InsertPosition::End)
+                        .expect("character");
+                    app.reload_hierarchy();
+                    let before = app.store.edges_of_kind(crate::storage::edge_store::EdgeKind::Mentions).unwrap_or_default().len();
+                    // First /about indexes the corpus lazily.
+                    type_text(&mut app, "/about mara");
+                    press(&mut app, &[k(KeyCode::Enter)]);
+                    let r = last_response(&app);
+                    let ledger = path_of(&app, facts[2]);
+                    if before != 0 || !r.contains("/about Mara (character)") || !r.contains("indexed") || !r.contains(&ledger) || r.contains(&path_of(&app, facts[1])) {
+                        problems.push(format!("[ABOUT] first /about → {r:?} (mentions before: {before})"));
+                    }
+                    // A new fact is indexed at insert time, whichever path inserts it.
+                    let h = Hierarchy::load(&app.store).unwrap();
+                    let fb = ms::facts_book(&h).expect("facts book");
+                    let fid = crate::research::insert::insert_paragraph(&app.store, &app.cfg, &h, fb, Some(chapter), "Ledger sale", "Mara sold the ledger in 1830.")
+                        .expect("insert fact");
+                    let m = app.store.edges_out(fid, &[crate::storage::edge_store::EdgeKind::Mentions]).unwrap_or_default();
+                    let hit = m.iter().any(|e| matches!(&e.dst, crate::storage::edge_store::EndpointRef::Extern(crate::storage::edge_store::ExternRef::Declared { kind, label }) if kind == "character" && label == "Mara"));
+                    if m.len() != 1 || !hit {
+                        problems.push(format!("[ABOUT] insert-time mention edges → {m:?}"));
+                    }
+                    app.reload_hierarchy();
+                    // A citing paragraph shows under the fact.
+                    let qt = ms::paragraph_text(&app.store, &app.layout, app.hierarchy.get(p_quiet).unwrap()).unwrap_or_default();
+                    ms::cite(&app.store, p_quiet, facts[2], ms::fingerprint_body(&qt), ms::VIA_CLI).expect("cite");
+                    type_text(&mut app, "/about Mara");
+                    press(&mut app, &[k(KeyCode::Enter)]);
+                    let r = last_response(&app);
+                    // Earlier steps duplicate facts in the fixture, so count rows loosely:
+                    // the new fact, the citing paragraph and the promoted event must show.
+                    if !r.contains("facts/harbor/ledger-sale") || !r.contains(&format!("↳ {}", path_of(&app, p_quiet))) || !r.contains("[event]") || r.contains("indexed") {
+                        problems.push(format!("[ABOUT] second /about → {r:?}"));
+                    }
+                    // Unknown name: a status line, not a turn.
+                    let n = app.chat_history.len();
+                    type_text(&mut app, "/about Nobody");
+                    press(&mut app, &[k(KeyCode::Enter)]);
+                    let st = app.status_message.clone().unwrap_or_default();
+                    if app.chat_history.len() != n || !st.contains("nothing in the corpus") {
+                        problems.push(format!("[ABOUT] unknown name → turns {n}→{} · {st:?}", app.chat_history.len()));
+                    }
+                    if let Err(e) = ms::about_cli(&app.layout, &app.store, "Mara", true) {
+                        problems.push(format!("[ABOUT] about_cli → {e}"));
+                    }
+                    if let Err(e) = ms::reindex_cli(&app.layout, &app.store) {
+                        problems.push(format!("[ABOUT] reindex_cli → {e}"));
+                    }
+                    out.push("[ABOUT] lazy index on first /about · insert-time Mentions edge · citing paragraph listed · unknown name refused · headless".into());
+                }
+            }
+            app.reload_hierarchy();
             render_all(&app, "loop", &mut problems);
             out.push(format!(
                 "[LOOP] /unsupported 2→1→ · cite/re-cite/uncite · /used · refusals · headless mirrors · `{fact_path}`"
