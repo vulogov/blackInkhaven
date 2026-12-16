@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Proposed (track) — 2026-12-15, 3.23.0-dev |
+| **Status** | Proposed (track) — 2026-12-15, 3.23.0-dev · **decisions D1–D4 confirmed 2026-12-16** (edge-only Enter, quantity/date/name-with-quantity-or-date heuristics, flag-never-delete staleness, `Ctrl+V b`) |
 | **Builds on** | RESRCH-1..5 + UX + Undisputed (the Facts corpus, provenance, the trust ladder, `/stale`, `/promote`), SOURCING (`Ctrl+V @` cite picker, `@key` tokens), SCHOLAR P4 (`Ctrl+V ?` Confront), SEMNET (the edge store), TIMELINE-1/2, CONTINUITY (quantity extraction), WORLD fact-check (declared places) |
 | **Theme** | Every research track so far moves facts **into** the corpus and keeps them healthy there. The manuscript is still on the other side of a wall: the only bridge is Confront, which grades one open paragraph against the corpus and forgets the result when the pane is dismissed. RESRCH-LOOP makes the link between a paragraph and the facts behind it a **first-class, stored, two-way** thing — so the editor can cite a fact, the corpus can say where a fact is used, the manuscript can generate its own research agenda, a fact can go stale because the prose changed, a dated fact can become a Timeline event, and the facts about a character or place can be read in one place. |
 | **New runtime crates** | **none** · **no network** · one phase (LOOP-C) uses the LLM optionally |
@@ -164,15 +164,19 @@ the message metadata so the author can press one key to turn "agrees" into a `Ci
    honest.
 3. **LOOP-C**, then **LOOP-E**, then **LOOP-F**.
 
-## Decisions to confirm
-- **D1 — what Enter types.** Proposed: nothing unless the fact has a source `@key`. Alternative:
+## Decisions — confirmed 2026-12-16
+
+All four were confirmed as proposed; the text below is kept as the record of the alternatives
+that were weighed.
+
+- **D1 — what Enter types.** ✅ Confirmed: nothing unless the fact has a source `@key`. Alternative:
   always insert an invisible-in-export marker (`<!-- fact:uuid -->`), which exporters would have
   to strip. The edge-only route needs no exporter changes.
-- **D2 — unsupported heuristics.** Proposed: quantities, dates, and names-with-a-quantity-or-date.
+- **D2 — unsupported heuristics.** ✅ Confirmed: quantities, dates, and names-with-a-quantity-or-date.
   Bare names alone (every paragraph mentions a character) would drown the list.
-- **D3 — staleness handling.** Proposed: flag and keep; never auto-delete a citation. The author
+- **D3 — staleness handling.** ✅ Confirmed: flag and keep; never auto-delete a citation. The author
   clears it by re-citing or accepting Confront.
-- **D4 — chord for "facts behind this paragraph".** Proposed `Ctrl+V b`. Free lowercase keys in
+- **D4 — chord for "facts behind this paragraph".** ✅ Confirmed `Ctrl+V b`. Free lowercase keys in
   the `Ctrl+V` table today: `a b i k l m n o p r s v`; everything else is taken.
 
 ## Relationship to the other research tracks
