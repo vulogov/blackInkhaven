@@ -802,6 +802,130 @@ fn research_probe() {
         reset(&mut app);
         out.push("[CONFIRM] overlay visible on an empty chat · Esc works · modals clamp at every size".into());
 
+        // ── 3.23 RESRCH-LOOP: the paragraph → fact link ─────────────────
+        // A user book with three paragraphs: two make checkable claims (a year,
+        // a spelled-out duration, a number), one is plain prose. `/unsupported`
+        // must list exactly the two; citing a fact removes one; `/used` shows the
+        // citing paragraph; unciting puts it back.
+        {
+            use crate::research::manuscript as ms;
+            use crate::store::{InsertPosition, NodeKind};
+            reset(&mut app);
+            let h = Hierarchy::load(&app.store).unwrap();
+            let book = app
+                .store
+                .create_node(&app.cfg, &h, NodeKind::Book, "Harbor Lights", None, None, InsertPosition::End)
+                .expect("user book");
+            let h = Hierarchy::load(&app.store).unwrap();
+            let arrival = app
+                .store
+                .create_node(&app.cfg, &h, NodeKind::Chapter, "Arrival", Some(&book), None, InsertPosition::End)
+                .expect("chapter");
+            let mut paras = Vec::new();
+            for (title, body) in [
+                ("Freeze", "In January 1821 the harbor froze and stayed shut for six weeks."),
+                ("Quiet", "Mara walked the quay and said nothing at all."),
+                ("Stones", "The quay stones were quarried in 1803 by forty men from the north."),
+            ] {
+                let h = Hierarchy::load(&app.store).unwrap();
+                let id = crate::research::insert::insert_paragraph(
+                    &app.store, &app.cfg, &h, book.id, Some(arrival.id), title, body,
+                )
+                .expect("seed paragraph");
+                paras.push(id);
+            }
+            app.reload_hierarchy();
+            let path_of = |a: &ResearchApp, id: Uuid| a.hierarchy.get(id).map(|n| a.hierarchy.slug_path(n)).unwrap_or_default();
+            let (p_freeze, p_quiet, p_stones) = (paras[0], paras[1], paras[2]);
+            let fact_path = path_of(&app, facts[0]);
+
+            type_text(&mut app, "/unsupported harbor-lights");
+            press(&mut app, &[k(KeyCode::Enter)]);
+            let r = last_response(&app);
+            if !r.contains("2 paragraphs") || !r.contains(&path_of(&app, p_freeze)) || !r.contains(&path_of(&app, p_stones)) || r.contains(&path_of(&app, p_quiet)) {
+                problems.push(format!("[LOOP] /unsupported before any cite → {r:?}"));
+            }
+
+            // Cite from the shell path (what the editor picker also calls).
+            let text = ms::paragraph_text(&app.store, &app.layout, app.hierarchy.get(p_freeze).unwrap()).unwrap_or_default();
+            let fp = ms::fingerprint_body(&text);
+            match ms::cite(&app.store, p_freeze, facts[0], fp, ms::VIA_CLI) {
+                Ok(true) => {}
+                other => problems.push(format!("[LOOP] first cite → {other:?}")),
+            }
+            match ms::cite(&app.store, p_freeze, facts[0], fp, ms::VIA_PICKER) {
+                Ok(false) => {}
+                other => problems.push(format!("[LOOP] re-cite should refresh, not duplicate → {other:?}")),
+            }
+            let cited = ms::cited_facts(&app.store, &app.hierarchy, p_freeze).unwrap_or_default();
+            if cited.len() != 1 || cited[0].fact != facts[0] || cited[0].fingerprint != Some(fp) || cited[0].via != ms::VIA_PICKER {
+                problems.push(format!("[LOOP] cited_facts after re-cite → {cited:?}"));
+            }
+            if ms::cited_count(&app.store, &app.hierarchy, p_quiet) != 0 {
+                problems.push("[LOOP] an uncited paragraph reports a cite".into());
+            }
+
+            type_text(&mut app, &format!("/used {fact_path}"));
+            press(&mut app, &[k(KeyCode::Enter)]);
+            let r = last_response(&app);
+            if !r.contains("1 paragraph rests on") || !r.contains(&path_of(&app, p_freeze)) {
+                problems.push(format!("[LOOP] /used after cite → {r:?}"));
+            }
+            type_text(&mut app, "/unsupported harbor-lights");
+            press(&mut app, &[k(KeyCode::Enter)]);
+            let r = last_response(&app);
+            if !r.contains("1 paragraph in") || r.contains(&path_of(&app, p_freeze)) || !r.contains(&path_of(&app, p_stones)) {
+                problems.push(format!("[LOOP] /unsupported after cite → {r:?}"));
+            }
+            // Refusals: a system book, a paragraph, a fact path that is not a fact.
+            for (cmd, needle) in [
+                ("/unsupported facts", "system book"),
+                (&*format!("/unsupported {}", path_of(&app, p_quiet)), "is a paragraph"),
+                ("/used harbor-lights/arrival/freeze", "not in the Facts book"),
+                ("/used nowhere-at-all", "no node at"),
+            ] {
+                let n = app.chat_history.len();
+                type_text(&mut app, cmd);
+                press(&mut app, &[k(KeyCode::Enter)]);
+                let st = app.status_message.clone().unwrap_or_default();
+                if app.chat_history.len() != n || !st.contains(needle) {
+                    problems.push(format!("[LOOP] {cmd} → turns {n}→{} · {st:?}", app.chat_history.len()));
+                }
+            }
+            // Headless mirrors run without error (stdout is theirs).
+            if let Err(e) = ms::used_cli(&app.layout, &app.store, &fact_path, true) {
+                problems.push(format!("[LOOP] used_cli → {e}"));
+            }
+            if let Err(e) = ms::unsupported_cli(&app.layout, &app.cfg, &app.store, "all", true) {
+                problems.push(format!("[LOOP] unsupported_cli → {e}"));
+            }
+            match ms::uncite(&app.store, p_freeze, facts[0]) {
+                Ok(true) => {}
+                other => problems.push(format!("[LOOP] uncite → {other:?}")),
+            }
+            if ms::uncite(&app.store, p_freeze, facts[0]).unwrap_or(true) {
+                problems.push("[LOOP] a second uncite found something to remove".into());
+            }
+            type_text(&mut app, &format!("/used {fact_path}"));
+            press(&mut app, &[k(KeyCode::Enter)]);
+            if !last_response(&app).contains("no paragraph cites") {
+                problems.push(format!("[LOOP] /used after uncite → {:?}", last_response(&app)));
+            }
+            // Bare /used with no fact selected is a usage message, not a turn.
+            let n = app.chat_history.len();
+            select(&mut app, chapter);
+            app.focus = Focus::QueryPrompt;
+            type_text(&mut app, "/used");
+            press(&mut app, &[k(KeyCode::Enter)]);
+            if app.chat_history.len() != n || !app.status_message.clone().unwrap_or_default().contains("usage: /used") {
+                problems.push(format!("[LOOP] bare /used on a chapter → {:?}", app.status_message));
+            }
+            render_all(&app, "loop", &mut problems);
+            out.push(format!(
+                "[LOOP] /unsupported 2→1→ · cite/re-cite/uncite · /used · refusals · headless mirrors · `{fact_path}`"
+            ));
+        }
+
         // ── PERSISTENCE ───────────────────────────────────────────────────
         let on_disk = ResearchThread::load(&app.layout, &app.thread.name);
         out.push(format!(
