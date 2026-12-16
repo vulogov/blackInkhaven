@@ -973,10 +973,81 @@ fn research_probe() {
             if !last_response(&app).contains("No cited paragraph has changed") {
                 problems.push(format!("[STALE] /stale after re-cite → {:?}", last_response(&app)));
             }
+            // ── LOOP-C: questions from the manuscript ────────────────────────
+            reset(&mut app);
+            let ctx = ms::ClaimContext::build(&app.store, &app.layout, &app.hierarchy, &app.cfg);
+            let qs = ms::questions_for(&app.store, &app.layout, &app.hierarchy, &ctx, book.id).unwrap_or_default();
+            if qs.len() != 2
+                || !qs.iter().all(|q| q.target.as_deref() == Some("facts/harbor-lights/arrival"))
+                || !qs[0].question.starts_with("Is it true that \"")
+                || !qs.iter().any(|q| q.question.contains("1803"))
+            {
+                problems.push(format!("[QUESTIONS] questions_for → {qs:?}"));
+            }
+            type_text(&mut app, "/questions harbor-lights");
+            press(&mut app, &[k(KeyCode::Enter)]);
+            let r = last_response(&app);
+            let qfile = app.layout.root.join(".inkhaven").join("questions-harbor-lights.txt");
+            let on_disk = std::fs::read_to_string(&qfile).unwrap_or_default();
+            let lines: Vec<ms::QuestionLine> =
+                on_disk.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()).map(ms::split_arrow).collect();
+            if !r.contains("2 questions") || !r.contains("--batch") || lines != qs {
+                problems.push(format!("[QUESTIONS] /questions → {r:?} · file {} line(s)", lines.len()));
+            }
+            // A chapter with no claims is "nothing to ask", not an empty file.
+            let h = Hierarchy::load(&app.store).unwrap();
+            let dusk = app
+                .store
+                .create_node(&app.cfg, &h, NodeKind::Chapter, "Dusk", Some(&book), None, InsertPosition::End)
+                .expect("chapter");
+            let h = Hierarchy::load(&app.store).unwrap();
+            crate::research::insert::insert_paragraph(&app.store, &app.cfg, &h, book.id, Some(dusk.id), "Calm", "Nothing happened and no one counted.")
+                .expect("seed");
+            app.reload_hierarchy();
+            let n = app.chat_history.len();
+            type_text(&mut app, "/questions harbor-lights/dusk");
+            press(&mut app, &[k(KeyCode::Enter)]);
+            let st = app.status_message.clone().unwrap_or_default();
+            if app.chat_history.len() != n || !st.contains("nothing to ask") {
+                problems.push(format!("[QUESTIONS] no-claim chapter → turns {n}→{} · {st:?}", app.chat_history.len()));
+            }
+            // The batch target is created under the Facts book on demand, once.
+            let mut h = Hierarchy::load(&app.store).unwrap();
+            if ms::resolve_facts_target(&h, "facts/harbor-lights/arrival").is_ok() {
+                problems.push("[QUESTIONS] target existed before ensure".into());
+            }
+            let made = ms::ensure_facts_target(&app.store, &app.cfg, &mut h, "facts/harbor-lights/arrival");
+            let again = ms::ensure_facts_target(&app.store, &app.cfg, &mut h, "facts/harbor-lights/arrival");
+            match (&made, &again) {
+                (Ok(a), Ok(b)) if a == b => {
+                    let node = h.get(*a).cloned();
+                    if node.as_ref().map(|n| n.kind) != Some(NodeKind::Subchapter)
+                        || node.as_ref().map(|n| h.slug_path(n)).as_deref() != Some("facts/harbor-lights/arrival")
+                    {
+                        problems.push(format!("[QUESTIONS] created target shape → {:?}", node.map(|n| (n.kind, h.slug_path(&n)))));
+                    }
+                }
+                other => problems.push(format!("[QUESTIONS] ensure twice → {other:?}")),
+            }
+            if ms::ensure_facts_target(&app.store, &app.cfg, &mut h, "harbor-lights/arrival/freeze").is_ok() {
+                problems.push("[QUESTIONS] a path outside the Facts book was created".into());
+            }
+            if ms::ensure_facts_target(&app.store, &app.cfg, &mut h, "facts/a/b/c").is_ok() {
+                problems.push("[QUESTIONS] a three-deep path was created".into());
+            }
+            app.reload_hierarchy();
+            if let Err(e) = ms::questions_cli(&app.layout, &app.cfg, &app.store, "harbor-lights", Some(&qfile.display().to_string()), false) {
+                problems.push(format!("[QUESTIONS] questions_cli → {e}"));
+            }
+            match ms::questions_cli(&app.layout, &app.cfg, &app.store, "harbor-lights/dusk", None, false) {
+                Err(e) if e.to_string().contains("nothing to ask") => {}
+                other => problems.push(format!("[QUESTIONS] questions_cli on a quiet chapter → {other:?}")),
+            }
             render_all(&app, "loop", &mut problems);
             out.push(format!(
                 "[LOOP] /unsupported 2→1→ · cite/re-cite/uncite · /used · refusals · headless mirrors · `{fact_path}`"
             ));
+            out.push("[QUESTIONS] 2 lines → facts/harbor-lights/arrival · /questions file · quiet chapter refused · target created once, refused outside Facts".into());
             out.push("[STALE] edit flags the link (once) · /stale changed section · revert clears · re-cite clears + refreshes".into());
         }
 
