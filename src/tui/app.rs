@@ -2761,6 +2761,8 @@ mod progress_probe;
 mod save_probe;
 #[cfg(test)]
 mod save_cost_probe;
+#[cfg(test)]
+mod dirty_probe;
 
 /// The next rung in the leaf-type morph cycle (`t`/`T` in the Tree pane, and
 /// `Ctrl+B M`). Single source of truth for both the single-node and bulk paths
@@ -4512,7 +4514,14 @@ impl App {
             }
             _ => false,
         };
-        if due {
+        // 3.23 audit (C2) — never autosave over a file someone else changed
+        // since it was loaded; `tick_external_change_check` below warns,
+        // and Ctrl+S is the explicit overwrite.
+        let changed_under_us = self
+            .opened
+            .as_ref()
+            .is_some_and(|doc| self.doc_changed_on_disk(doc));
+        if due && !changed_under_us {
             let _ = self.save_current();
         }
 
@@ -4532,7 +4541,14 @@ impl App {
         };
         if sec_due {
             if let Some(mut doc) = self.secondary.take() {
-                if let Err(e) = self.save_doc(&mut doc) {
+                if self.doc_changed_on_disk(&doc) {
+                    // 3.23 audit (C2) — same rule as the primary; the
+                    // secondary has no external-change watch, so say it here.
+                    self.status = format!(
+                        "⚠ `{}` (right pane) changed on disk while you have unsaved edits — save it explicitly to overwrite the external change",
+                        doc.title
+                    );
+                } else if let Err(e) = self.save_doc(&mut doc) {
                     tracing::warn!(
                         target: "inkhaven::autosave",
                         "secondary autosave failed: {e}",
@@ -9645,6 +9661,13 @@ impl App {
         replacement: String,
         opts: crate::replace::ReplaceOpts,
     ) {
+        // 3.23 audit (C2) — the scan reads the store, and applying closes
+        // the open buffer: flush it first so the review sees the latest
+        // text and the apply cannot drop unsaved edits.
+        if self.flush_open_buffer_before("the replace scan").is_err() {
+            self.modal = Modal::None;
+            return;
+        }
         let matches = match crate::replace::scan_project(
             &self.store,
             &self.hierarchy,
@@ -14373,6 +14396,43 @@ impl App {
         }
     }
 
+    /// 3.23 audit (C2) — flush the open buffer before an operation that is
+    /// about to close it or rewrite its file from the store (the type
+    /// cycle, the project replace). Until 3.23 those paths set
+    /// `self.opened = None` and the unsaved edits went with it. `Ok(())`
+    /// when there was nothing to save; `Err` (status already set) when
+    /// the save failed — callers cancel so the edits stay in the buffer.
+    pub(super) fn flush_open_buffer_before(
+        &mut self,
+        what: &str,
+    ) -> std::result::Result<(), String> {
+        if !self.opened.as_ref().is_some_and(|d| d.dirty) {
+            return Ok(());
+        }
+        match self.save_current() {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                let title = self.opened.as_ref().map(|d| d.title.clone()).unwrap_or_default();
+                self.status = format!(
+                    "couldn't save `{title}` before {what}: {e} — {what} cancelled, buffer kept"
+                );
+                Err(e.to_string())
+            }
+        }
+    }
+
+    /// 3.23 audit (C2) — whether `doc`'s file moved on disk since the
+    /// buffer loaded it (or last saved it). Autosave refuses to write over
+    /// such a file: the external-change watch warns instead, and a manual
+    /// save is the explicit overwrite.
+    fn doc_changed_on_disk(&self, doc: &OpenedDoc) -> bool {
+        let Some(loaded) = doc.loaded_mtime else { return false };
+        let abs = self.layout.root.join(&doc.rel_path);
+        std::fs::metadata(&abs)
+            .and_then(|m| m.modified())
+            .is_ok_and(|on_disk| on_disk > loaded)
+    }
+
     /// Ctrl+B T — cycle the selected leaf node's flavour through
     /// `Paragraph(typst) → Paragraph(hjson) → Script(bund)` and
     /// back. Target picked from:
@@ -14400,6 +14460,10 @@ impl App {
             .map(|d| d.id)
             .filter(|id| self.tree_marked.contains(id));
         if reopen_id.is_some() {
+            // 3.23 audit (C2) — the buffer is about to be dropped: save it.
+            if self.flush_open_buffer_before("the type cycle").is_err() {
+                return;
+            }
             self.opened = None;
         }
         for id in &ids {
@@ -14486,6 +14550,10 @@ impl App {
         let buffer_was_open = self.opened.as_ref().is_some_and(|d| d.id == node_id);
         let saved_focus = self.focus;
         if buffer_was_open {
+            // 3.23 audit (C2) — the buffer is about to be dropped: save it.
+            if self.flush_open_buffer_before("the type cycle").is_err() {
+                return;
+            }
             self.opened = None;
         }
 
