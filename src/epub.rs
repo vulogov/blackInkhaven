@@ -855,7 +855,7 @@ mod tests {
 
         let file = std::fs::File::open(&dest).unwrap();
         let mut archive = zip::ZipArchive::new(file).unwrap();
-        let names: Vec<String> = archive.file_names().map(String::from).collect();
+        let names: Vec<String> = archive.file_names().map(|n| n.unwrap().into_owned()).collect();
         assert!(names.iter().any(|n| n == "OEBPS/img-x.png"), "image bytes not in archive");
 
         // image is `stored` (already-compressed bytes).
@@ -888,13 +888,13 @@ mod tests {
 
         // mimetype must be the FIRST entry + stored.
         let first = archive.by_index(0).unwrap();
-        assert_eq!(first.name(), "mimetype");
+        assert_eq!(first.name().unwrap(), "mimetype");
         assert_eq!(first.compression(), zip::CompressionMethod::Stored);
         drop(first);
 
         // Required members present.
         let names: Vec<String> =
-            archive.file_names().map(String::from).collect();
+            archive.file_names().map(|n| n.unwrap().into_owned()).collect();
         for required in [
             "mimetype",
             "META-INF/container.xml",
@@ -1003,7 +1003,7 @@ mod tests {
 
         let file = std::fs::File::open(&dest).unwrap();
         let mut archive = zip::ZipArchive::new(file).unwrap();
-        let names: Vec<String> = archive.file_names().map(String::from).collect();
+        let names: Vec<String> = archive.file_names().map(|n| n.unwrap().into_owned()).collect();
         assert!(names.iter().any(|n| n == "OEBPS/cover.png"), "cover image missing");
         assert!(names.iter().any(|n| n == "OEBPS/cover.xhtml"), "cover page missing");
 

@@ -150,7 +150,7 @@ pub(crate) fn read_polyglot_xml(file: &Path) -> Result<String> {
         .map_err(|e| Error::Config(format!("{} is not a valid .pgd archive: {e}", file.display())))?;
     // Prefer the canonical member; else the first .xml in the archive.
     let names: Vec<String> = (0..zip.len())
-        .filter_map(|i| zip.by_index(i).ok().map(|f| f.name().to_string()))
+        .filter_map(|i| zip.by_index(i).ok().and_then(|f| f.name().ok().map(|n| n.into_owned())))
         .collect();
     let target = names
         .iter()

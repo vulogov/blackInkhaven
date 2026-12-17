@@ -411,24 +411,29 @@ pub fn parse_lmf(xml: &str) -> Result<WordNet, String> {
             ),
             Event::Text(t) => {
                 if in_def {
-                    def_text.push_str(&t.unescape().unwrap_or_default());
+                    def_text.push_str(&crate::xml_text::text(&t));
+                }
+            }
+            Event::GeneralRef(r) => {
+                if in_def {
+                    def_text.push_str(&crate::xml_text::general_ref(&r));
                 }
             }
             Event::End(e) => {
                 match e.name().as_ref() {
-                    b"LexicalEntry" => {
+                    "LexicalEntry" => {
                         if let Some(en) = cur_entry.take() {
                             if !en.lemma.is_empty() {
                                 entries.push(en);
                             }
                         }
                     }
-                    b"Synset" => {
+                    "Synset" => {
                         if let Some(ss) = cur_synset.take() {
                             synsets.insert(ss.id.clone(), ss);
                         }
                     }
-                    b"Definition" => {
+                    "Definition" => {
                         in_def = false;
                         if let Some(ss) = cur_synset.as_mut() {
                             if ss.definition.is_none() {
@@ -458,45 +463,45 @@ fn on_open(
     synsets: &mut HashMap<String, Synset>,
 ) {
     match e.name().as_ref() {
-        b"Lexicon" => {
-            if let Some(l) = attr(e, b"language") {
+        "Lexicon" => {
+            if let Some(l) = attr(e, "language") {
                 *language = l;
             }
         }
-        b"LexicalEntry" => {
+        "LexicalEntry" => {
             *cur_entry = Some(Entry { lemma: String::new(), pos: String::new(), senses: Vec::new() });
         }
-        b"Lemma" => {
+        "Lemma" => {
             if let Some(en) = cur_entry.as_mut() {
-                if let Some(w) = attr(e, b"writtenForm") {
+                if let Some(w) = attr(e, "writtenForm") {
                     en.lemma = w;
                 }
-                if let Some(p) = attr(e, b"partOfSpeech") {
+                if let Some(p) = attr(e, "partOfSpeech") {
                     en.pos = p;
                 }
             }
         }
-        b"Sense" => {
+        "Sense" => {
             if let Some(en) = cur_entry.as_mut() {
                 en.senses.push(Sense {
-                    id: attr(e, b"id").unwrap_or_default(),
-                    synset: attr(e, b"synset").unwrap_or_default(),
+                    id: attr(e, "id").unwrap_or_default(),
+                    synset: attr(e, "synset").unwrap_or_default(),
                     relations: Vec::new(),
                 });
             }
         }
-        b"SenseRelation" => {
+        "SenseRelation" => {
             if let Some(sense) = cur_entry.as_mut().and_then(|en| en.senses.last_mut()) {
-                if let (Some(t), Some(tgt)) = (attr(e, b"relType"), attr(e, b"target")) {
+                if let (Some(t), Some(tgt)) = (attr(e, "relType"), attr(e, "target")) {
                     sense.relations.push(Rel { rel_type: t, target: tgt });
                 }
             }
         }
-        b"Synset" => {
+        "Synset" => {
             let ss = Synset {
-                id: attr(e, b"id").unwrap_or_default(),
-                ili: attr(e, b"ili").filter(|s| !s.is_empty()),
-                pos: attr(e, b"partOfSpeech").unwrap_or_default(),
+                id: attr(e, "id").unwrap_or_default(),
+                ili: attr(e, "ili").filter(|s| !s.is_empty()),
+                pos: attr(e, "partOfSpeech").unwrap_or_default(),
                 definition: None,
                 relations: Vec::new(),
             };
@@ -506,14 +511,14 @@ fn on_open(
                 *cur_synset = Some(ss);
             }
         }
-        b"SynsetRelation" => {
+        "SynsetRelation" => {
             if let Some(ss) = cur_synset.as_mut() {
-                if let (Some(t), Some(tgt)) = (attr(e, b"relType"), attr(e, b"target")) {
+                if let (Some(t), Some(tgt)) = (attr(e, "relType"), attr(e, "target")) {
                     ss.relations.push(Rel { rel_type: t, target: tgt });
                 }
             }
         }
-        b"Definition" => {
+        "Definition" => {
             if !empty {
                 *in_def = true;
                 def_text.clear();
@@ -524,10 +529,10 @@ fn on_open(
 }
 
 /// Read a single attribute (unescaped) from an element.
-fn attr(e: &quick_xml::events::BytesStart, key: &[u8]) -> Option<String> {
+fn attr(e: &quick_xml::events::BytesStart, key: &str) -> Option<String> {
     for a in e.attributes().flatten() {
         if a.key.as_ref() == key {
-            return Some(a.unescape_value().map(|c| c.into_owned()).unwrap_or_else(|_| String::from_utf8_lossy(&a.value).into_owned()));
+            return Some(a.normalized_value(quick_xml::XmlVersion::Implicit1_0).map(|c| c.into_owned()).unwrap_or_else(|_| a.value.to_string()));
         }
     }
     None

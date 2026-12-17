@@ -47,6 +47,7 @@ mod book_index;
 mod index_locorum;
 mod docs;
 mod xref;
+mod xml_text;
 mod typst_universe;
 mod intent;
 mod inner_socrates;

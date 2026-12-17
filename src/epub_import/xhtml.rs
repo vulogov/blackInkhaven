@@ -57,7 +57,7 @@ pub fn xhtml_to_typst(xhtml: &str) -> String {
                 let qname = e.name();
                 let name = local(qname.as_ref());
                 // Enter (and suppress) a footnote body / footnotes section.
-                if (name == b"aside" && is_footnote_body(&e)) || is_footnotes_section(&e) {
+                if (name == "aside" && is_footnote_body(&e)) || is_footnotes_section(&e) {
                     fn_suppress += 1;
                     buf.clear();
                     continue;
@@ -67,32 +67,32 @@ pub fn xhtml_to_typst(xhtml: &str) -> String {
                     continue;
                 }
                 match name {
-                    b"head" => in_head = true,
-                    b"h1" | b"h2" | b"h3" | b"h4" | b"h5" | b"h6" => {
+                    "head" => in_head = true,
+                    "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
                         flush_block(&mut blocks, &mut quote_buf, quote_depth, &mut line);
                         heading = Some(heading_level(name));
                     }
-                    b"table" => {
+                    "table" => {
                         flush_block(&mut blocks, &mut quote_buf, quote_depth, &mut line);
                         table_depth += 1;
                         table_rows.clear();
                         cur_row.clear();
                         cell = None;
                     }
-                    b"tr" if table_depth > 0 => cur_row.clear(),
-                    b"td" | b"th" if table_depth > 0 => cell = Some(String::new()),
-                    b"p" | b"div" => {
+                    "tr" if table_depth > 0 => cur_row.clear(),
+                    "td" | "th" if table_depth > 0 => cell = Some(String::new()),
+                    "p" | "div" => {
                         flush_block(&mut blocks, &mut quote_buf, quote_depth, &mut line)
                     }
-                    b"blockquote" => {
+                    "blockquote" => {
                         flush_block(&mut blocks, &mut quote_buf, quote_depth, &mut line);
                         quote_depth += 1;
                     }
-                    b"em" | b"i" => push_inline(&mut cell, table_depth, &mut line, '_'),
-                    b"strong" | b"b" => push_inline(&mut cell, table_depth, &mut line, '*'),
+                    "em" | "i" => push_inline(&mut cell, table_depth, &mut line, '_'),
+                    "strong" | "" => push_inline(&mut cell, table_depth, &mut line, '*'),
                     // Inline footnote reference → rebuild the note here.
-                    b"a" if is_noteref(&e) => {
-                        if let Some(body) = attr(&e, b"href")
+                    "a" if is_noteref(&e) => {
+                        if let Some(body) = attr(&e, "href")
                             .and_then(|h| h.strip_prefix('#').map(str::to_string))
                             .and_then(|id| footnotes.get(&id))
                         {
@@ -108,9 +108,9 @@ pub fn xhtml_to_typst(xhtml: &str) -> String {
                         }
                         in_noteref = true;
                     }
-                    b"ul" => list_stack.push('-'),
-                    b"ol" => list_stack.push('+'),
-                    b"li" => {
+                    "ul" => list_stack.push('-'),
+                    "ol" => list_stack.push('+'),
+                    "li" => {
                         flush_block(&mut blocks, &mut quote_buf, quote_depth, &mut line);
                         let marker = list_stack.last().copied().unwrap_or('-');
                         line.push(marker);
@@ -123,15 +123,15 @@ pub fn xhtml_to_typst(xhtml: &str) -> String {
                 let qname = e.name();
                 let name = local(qname.as_ref());
                 if fn_suppress > 0 {
-                    if name == b"aside" || name == b"section" {
+                    if name == "aside" || name == "section" {
                         fn_suppress = fn_suppress.saturating_sub(1);
                     }
                     buf.clear();
                     continue;
                 }
                 match name {
-                    b"head" => in_head = false,
-                    b"h1" | b"h2" | b"h3" | b"h4" | b"h5" | b"h6" => {
+                    "head" => in_head = false,
+                    "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
                         if let Some(lvl) = heading.take() {
                             let t = line.trim();
                             if !t.is_empty() {
@@ -140,17 +140,17 @@ pub fn xhtml_to_typst(xhtml: &str) -> String {
                             line.clear();
                         }
                     }
-                    b"td" | b"th" if table_depth > 0 => {
+                    "td" | "th" if table_depth > 0 => {
                         if let Some(c) = cell.take() {
                             cur_row.push(c.trim().to_string());
                         }
                     }
-                    b"tr" if table_depth > 0 => {
+                    "tr" if table_depth > 0 => {
                         if !cur_row.is_empty() {
                             table_rows.push(std::mem::take(&mut cur_row));
                         }
                     }
-                    b"table" => {
+                    "table" => {
                         table_depth = table_depth.saturating_sub(1);
                         if table_depth == 0 {
                             if let Some(tbl) = emit_table(&table_rows) {
@@ -159,10 +159,10 @@ pub fn xhtml_to_typst(xhtml: &str) -> String {
                             table_rows.clear();
                         }
                     }
-                    b"p" | b"div" | b"li" => {
+                    "p" | "div" | "li" => {
                         flush_block(&mut blocks, &mut quote_buf, quote_depth, &mut line)
                     }
-                    b"blockquote" => {
+                    "blockquote" => {
                         flush_block(&mut blocks, &mut quote_buf, quote_depth, &mut line);
                         quote_depth = quote_depth.saturating_sub(1);
                         if quote_depth == 0 {
@@ -173,10 +173,10 @@ pub fn xhtml_to_typst(xhtml: &str) -> String {
                             }
                         }
                     }
-                    b"em" | b"i" => push_inline(&mut cell, table_depth, &mut line, '_'),
-                    b"strong" | b"b" => push_inline(&mut cell, table_depth, &mut line, '*'),
-                    b"a" if in_noteref => in_noteref = false,
-                    b"ul" | b"ol" => {
+                    "em" | "i" => push_inline(&mut cell, table_depth, &mut line, '_'),
+                    "strong" | "" => push_inline(&mut cell, table_depth, &mut line, '*'),
+                    "a" if in_noteref => in_noteref = false,
+                    "ul" | "ol" => {
                         list_stack.pop();
                     }
                     _ => {}
@@ -188,9 +188,9 @@ pub fn xhtml_to_typst(xhtml: &str) -> String {
                     continue;
                 }
                 match local(e.name().as_ref()) {
-                    b"br" => push_inline(&mut cell, table_depth, &mut line, ' '),
-                    b"img" => {
-                        if let Some(src) = attr(&e, b"src") {
+                    "br" => push_inline(&mut cell, table_depth, &mut line, ' '),
+                    "img" => {
+                        if let Some(src) = attr(&e, "src") {
                             push_inline_str(
                                 &mut cell,
                                 table_depth,
@@ -205,14 +205,13 @@ pub fn xhtml_to_typst(xhtml: &str) -> String {
             Ok(Event::Text(t)) => {
                 // Suppress footnote-section text and the noteref's marker digit.
                 if !in_head && fn_suppress == 0 && !in_noteref {
-                    let s = t.unescape().unwrap_or_default();
-                    let esc = escape_typst(&s);
-                    if let Some(c) = cell.as_mut() {
-                        c.push_str(&esc);
-                    } else if table_depth == 0 {
-                        // Between table cells stray text/whitespace is dropped.
-                        line.push_str(&esc);
-                    }
+                    push_text(&mut cell, table_depth, &mut line, &escape_typst(&crate::xml_text::text(&t)));
+                }
+            }
+            // quick-xml 0.42 reports `&amp;` and friends as their own events.
+            Ok(Event::GeneralRef(r)) => {
+                if !in_head && fn_suppress == 0 && !in_noteref {
+                    push_text(&mut cell, table_depth, &mut line, &escape_typst(&crate::xml_text::general_ref(&r)));
                 }
             }
             Ok(Event::Eof) => break,
@@ -238,6 +237,16 @@ pub fn xhtml_to_typst(xhtml: &str) -> String {
 
 /// Append inline `ch` to the active sink: the open table cell if any, else the
 /// main line (content between table cells is discarded).
+/// Append already-escaped text to the open table cell, or to the line
+/// when outside a table (between cells stray text/whitespace is dropped).
+fn push_text(cell: &mut Option<String>, table_depth: usize, line: &mut String, esc: &str) {
+    if let Some(c) = cell.as_mut() {
+        c.push_str(esc);
+    } else if table_depth == 0 {
+        line.push_str(esc);
+    }
+}
+
 fn push_inline(cell: &mut Option<String>, table_depth: usize, line: &mut String, ch: char) {
     if let Some(c) = cell.as_mut() {
         c.push(ch);
@@ -295,13 +304,13 @@ fn emit_table(rows: &[Vec<String>]) -> Option<String> {
     Some(s)
 }
 
-fn heading_level(local: &[u8]) -> usize {
+fn heading_level(local: &str) -> usize {
     match local {
-        b"h1" => 1,
-        b"h2" => 2,
-        b"h3" => 3,
-        b"h4" => 4,
-        b"h5" => 5,
+        "h1" => 1,
+        "h2" => 2,
+        "h3" => 3,
+        "h4" => 4,
+        "h5" => 5,
         _ => 6,
     }
 }
@@ -329,17 +338,14 @@ fn escape_typst(s: &str) -> String {
 }
 
 /// Strip an XML namespace prefix (`xhtml:p` → `p`).
-fn local(name: &[u8]) -> &[u8] {
-    match name.iter().rposition(|&b| b == b':') {
-        Some(i) => &name[i + 1..],
-        None => name,
-    }
+fn local(name: &str) -> &str {
+    name.rsplit(':').next().unwrap_or(name)
 }
 
-fn attr(e: &quick_xml::events::BytesStart, key: &[u8]) -> Option<String> {
+fn attr(e: &quick_xml::events::BytesStart, key: &str) -> Option<String> {
     for a in e.attributes().flatten() {
         if local(a.key.as_ref()) == key {
-            return Some(String::from_utf8_lossy(&a.value).into_owned());
+            return Some(a.normalized_value(quick_xml::XmlVersion::Implicit1_0).map(|c| c.into_owned()).unwrap_or_else(|_| a.value.to_string()));
         }
     }
     None
@@ -348,20 +354,20 @@ fn attr(e: &quick_xml::events::BytesStart, key: &[u8]) -> Option<String> {
 /// True for a footnote *body* element — an `<aside epub:type="footnote">` (or
 /// `role="doc-footnote"`), the form `crate::epub` emits and readers popup.
 fn is_footnote_body(e: &quick_xml::events::BytesStart) -> bool {
-    attr(e, b"type").as_deref() == Some("footnote")
-        || attr(e, b"role").as_deref() == Some("doc-footnote")
+    attr(e, "type").as_deref() == Some("footnote")
+        || attr(e, "role").as_deref() == Some("doc-footnote")
 }
 
 /// True for the collected footnotes container (`<section epub:type="footnotes">`).
 fn is_footnotes_section(e: &quick_xml::events::BytesStart) -> bool {
-    attr(e, b"type").as_deref() == Some("footnotes")
-        || attr(e, b"role").as_deref() == Some("doc-endnotes")
+    attr(e, "type").as_deref() == Some("footnotes")
+        || attr(e, "role").as_deref() == Some("doc-endnotes")
 }
 
 /// True for an inline footnote *reference* (`<a epub:type="noteref">`).
 fn is_noteref(e: &quick_xml::events::BytesStart) -> bool {
-    attr(e, b"type").as_deref() == Some("noteref")
-        || attr(e, b"role").as_deref() == Some("doc-noteref")
+    attr(e, "type").as_deref() == Some("noteref")
+        || attr(e, "role").as_deref() == Some("doc-noteref")
 }
 
 /// I-2 — pre-scan for the collected footnote bodies, keyed by their `id`, so a
@@ -381,18 +387,18 @@ fn collect_footnotes(xhtml: &str) -> std::collections::BTreeMap<String, String> 
             Ok(Event::Start(e)) => {
                 let qname = e.name();
                 let name = local(qname.as_ref());
-                if name == b"aside" && is_footnote_body(&e) {
-                    cur_id = attr(&e, b"id");
+                if name == "aside" && is_footnote_body(&e) {
+                    cur_id = attr(&e, "id");
                     body.clear();
                     skip_inline = 0;
                 } else if cur_id.is_some() {
-                    if name == b"sup"
-                        || (name == b"a" && attr(&e, b"role").as_deref() == Some("doc-backlink"))
+                    if name == "sup"
+                        || (name == "a" && attr(&e, "role").as_deref() == Some("doc-backlink"))
                     {
                         skip_inline += 1;
-                    } else if name == b"em" || name == b"i" {
+                    } else if name == "em" || name == "i" {
                         body.push('_');
-                    } else if name == b"strong" || name == b"b" {
+                    } else if name == "strong" || name == "" {
                         body.push('*');
                     }
                 }
@@ -403,7 +409,7 @@ fn collect_footnotes(xhtml: &str) -> std::collections::BTreeMap<String, String> 
                     continue;
                 }
                 match local(e.name().as_ref()) {
-                    b"aside" => {
+                    "aside" => {
                         if let Some(id) = cur_id.take() {
                             let t = body.trim().to_string();
                             if !t.is_empty() {
@@ -411,16 +417,20 @@ fn collect_footnotes(xhtml: &str) -> std::collections::BTreeMap<String, String> 
                             }
                         }
                     }
-                    b"sup" | b"a" => skip_inline = skip_inline.saturating_sub(1),
-                    b"em" | b"i" => body.push('_'),
-                    b"strong" | b"b" => body.push('*'),
+                    "sup" | "a" => skip_inline = skip_inline.saturating_sub(1),
+                    "em" | "i" => body.push('_'),
+                    "strong" | "" => body.push('*'),
                     _ => {}
                 }
             }
             Ok(Event::Text(t)) => {
                 if cur_id.is_some() && skip_inline == 0 {
-                    let s = t.unescape().unwrap_or_default();
-                    body.push_str(&escape_typst(&s));
+                    body.push_str(&escape_typst(&crate::xml_text::text(&t)));
+                }
+            }
+            Ok(Event::GeneralRef(r)) => {
+                if cur_id.is_some() && skip_inline == 0 {
+                    body.push_str(&escape_typst(&crate::xml_text::general_ref(&r)));
                 }
             }
             Ok(Event::Eof) => break,

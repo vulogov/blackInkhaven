@@ -96,8 +96,8 @@ fn opf_path_from_container(bytes: &[u8]) -> Result<String> {
     let mut buf = Vec::new();
     loop {
         match reader.read_event_into(&mut buf) {
-            Ok(Event::Empty(e)) | Ok(Event::Start(e)) if local_name(e.name().as_ref()) == b"rootfile" => {
-                if let Some(p) = attr(&e, b"full-path") {
+            Ok(Event::Empty(e)) | Ok(Event::Start(e)) if local_name(e.name().as_ref()) == "rootfile" => {
+                if let Some(p) = attr(&e, "full-path") {
                     return Ok(p);
                 }
             }
@@ -121,32 +121,47 @@ fn parse_opf(bytes: &[u8], base: &str) -> Result<EpubPackage> {
     let mut spine_idrefs: Vec<String> = Vec::new();
     // Track which dc element's text we're inside (title / creator).
     let mut capture: Option<&'static str> = None;
+    let mut captured = String::new();
 
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => match local_name(e.name().as_ref()) {
-                b"title" => capture = Some("title"),
-                b"creator" => capture = Some("creator"),
-                b"item" => add_manifest_item(&e, base, &mut pkg),
-                b"itemref" => {
-                    if let Some(idref) = attr(&e, b"idref") {
+                "title" => capture = Some("title"),
+                "creator" => capture = Some("creator"),
+                "item" => add_manifest_item(&e, base, &mut pkg),
+                "itemref" => {
+                    if let Some(idref) = attr(&e, "idref") {
                         spine_idrefs.push(idref);
                     }
                 }
                 _ => {}
             },
             Ok(Event::Empty(e)) => match local_name(e.name().as_ref()) {
-                b"item" => add_manifest_item(&e, base, &mut pkg),
-                b"itemref" => {
-                    if let Some(idref) = attr(&e, b"idref") {
+                "item" => add_manifest_item(&e, base, &mut pkg),
+                "itemref" => {
+                    if let Some(idref) = attr(&e, "idref") {
                         spine_idrefs.push(idref);
                     }
                 }
                 _ => {}
             },
+            // The element's text arrives in pieces (quick-xml 0.42 reports
+            // `&amp;` and friends as separate reference events); commit on
+            // the closing tag.
             Ok(Event::Text(t)) => {
+                if capture.is_some() {
+                    captured.push_str(&crate::xml_text::text(&t));
+                }
+            }
+            Ok(Event::GeneralRef(r)) => {
+                if capture.is_some() {
+                    captured.push_str(&crate::xml_text::general_ref(&r));
+                }
+            }
+            Ok(Event::End(_)) => {
                 if let Some(field) = capture.take() {
-                    let val = t.unescape().unwrap_or_default().trim().to_string();
+                    let val = captured.trim().to_string();
+                    captured.clear();
                     if !val.is_empty() {
                         match field {
                             "title" if pkg.title.is_empty() => pkg.title = val,
@@ -156,7 +171,6 @@ fn parse_opf(bytes: &[u8], base: &str) -> Result<EpubPackage> {
                     }
                 }
             }
-            Ok(Event::End(_)) => capture = None,
             Ok(Event::Eof) => break,
             Err(e) => return Err(anyhow!("OPF parse: {e}")),
             _ => {}
@@ -178,10 +192,10 @@ fn parse_opf(bytes: &[u8], base: &str) -> Result<EpubPackage> {
 }
 
 fn add_manifest_item(e: &quick_xml::events::BytesStart, base: &str, pkg: &mut EpubPackage) {
-    let (Some(id), Some(href)) = (attr(e, b"id"), attr(e, b"href")) else {
+    let (Some(id), Some(href)) = (attr(e, "id"), attr(e, "href")) else {
         return;
     };
-    let media_type = attr(e, b"media-type").unwrap_or_default();
+    let media_type = attr(e, "media-type").unwrap_or_default();
     pkg.manifest.insert(
         id,
         ManifestItem {
@@ -220,18 +234,15 @@ fn resolve(base: &str, href: &str) -> String {
 }
 
 /// quick-xml gives qualified names (`dc:title`); strip the prefix.
-fn local_name(name: &[u8]) -> &[u8] {
-    match name.iter().rposition(|&b| b == b':') {
-        Some(i) => &name[i + 1..],
-        None => name,
-    }
+fn local_name(name: &str) -> &str {
+    name.rsplit(':').next().unwrap_or(name)
 }
 
 /// First attribute value matching `key` (by local name), unescaped.
-fn attr(e: &quick_xml::events::BytesStart, key: &[u8]) -> Option<String> {
+fn attr(e: &quick_xml::events::BytesStart, key: &str) -> Option<String> {
     for a in e.attributes().flatten() {
         if local_name(a.key.as_ref()) == key {
-            return Some(String::from_utf8_lossy(&a.value).into_owned());
+            return Some(a.normalized_value(quick_xml::XmlVersion::Implicit1_0).map(|c| c.into_owned()).unwrap_or_else(|_| a.value.to_string()));
         }
     }
     None
@@ -247,8 +258,7 @@ mod tests {
         let mut buf = Vec::new();
         {
             let mut zw = zip::ZipWriter::new(Cursor::new(&mut buf));
-            let opts: zip::write::FileOptions<'_, ()> =
-                zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Stored);
+            let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
             zw.start_file("mimetype", opts).unwrap();
             zw.write_all(b"application/epub+zip").unwrap();
             zw.start_file("META-INF/container.xml", opts).unwrap();
@@ -311,7 +321,7 @@ mod tests {
         let mut buf = Vec::new();
         {
             let mut zw = zip::ZipWriter::new(Cursor::new(&mut buf));
-            let opts: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+            let opts = zip::write::SimpleFileOptions::default();
             zw.start_file("random.txt", opts).unwrap();
             zw.write_all(b"hi").unwrap();
             zw.finish().unwrap();

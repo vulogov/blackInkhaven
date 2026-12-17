@@ -159,9 +159,7 @@ pub fn parse_scrivx(bytes: &[u8]) -> Result<Vec<BinderItem>> {
             .with_context(|| ".scrivx parse error".to_string())?;
         match event {
             Event::Start(e) => {
-                let name = std::str::from_utf8(e.name().as_ref())
-                    .unwrap_or("")
-                    .to_string();
+                let name = e.name().as_ref().to_string();
                 match name.as_str() {
                     "BinderItem" => {
                         if binder_suppressed > 0
@@ -181,12 +179,11 @@ pub fn parse_scrivx(bytes: &[u8]) -> Result<Vec<BinderItem>> {
                         for attr in e.attributes().with_checks(false) {
                             let attr = attr
                                 .map_err(|err| anyhow!("attr parse: {err}"))?;
-                            let key = std::str::from_utf8(
+                            let key = Ok::<&str, ()>(
                                 attr.key.as_ref(),
                             )
                             .unwrap_or("");
-                            let val_bytes = attr.value.as_ref();
-                            let val = std::str::from_utf8(val_bytes)
+                            let val = Ok::<&str, ()>(attr.value.as_ref())
                                 .unwrap_or("")
                                 .to_string();
                             match key {
@@ -276,9 +273,7 @@ pub fn parse_scrivx(bytes: &[u8]) -> Result<Vec<BinderItem>> {
                 }
             }
             Event::Empty(e) => {
-                let name = std::str::from_utf8(e.name().as_ref())
-                    .unwrap_or("")
-                    .to_string();
+                let name = e.name().as_ref().to_string();
                 if name == "KeywordRef" && in_metadata > 0 && !stack.is_empty() {
                     if let Some(id) = extract_attr(&e, "ID") {
                         if let Some(title) = registry.get(&id) {
@@ -293,15 +288,11 @@ pub fn parse_scrivx(bytes: &[u8]) -> Result<Vec<BinderItem>> {
                 if let Some(top) = stack.last_mut() {
                     match current_text {
                         Some(TextBuf::Title) => {
-                            let txt = e
-                                .unescape()
-                                .map_err(|err| anyhow!("title decode: {err}"))?;
+                            let txt = crate::xml_text::text(&e);
                             top.title.push_str(&txt);
                         }
                         Some(TextBuf::InlineKeywords) => {
-                            let txt = e
-                                .unescape()
-                                .map_err(|err| anyhow!("keywords decode: {err}"))?;
+                            let txt = crate::xml_text::text(&e);
                             for piece in txt.split(|c| c == ',' || c == ';' || c == '\n')
                             {
                                 let trimmed = piece.trim();
@@ -311,19 +302,30 @@ pub fn parse_scrivx(bytes: &[u8]) -> Result<Vec<BinderItem>> {
                             }
                         }
                         Some(TextBuf::CustomMetaValue) => {
-                            let txt = e.unescape().map_err(|err| {
-                                anyhow!("custom-meta value decode: {err}")
-                            })?;
+                            let txt = crate::xml_text::text(&e);
                             current_custom_meta_value.push_str(&txt);
                         }
                         None => {}
                     }
                 }
             }
+            // quick-xml 0.42 reports `&amp;` and friends as their own events.
+            Event::GeneralRef(r) => {
+                let txt = crate::xml_text::general_ref(&r);
+                if let Some(top) = stack.last_mut() {
+                    match current_text {
+                        Some(TextBuf::Title) => top.title.push_str(&txt),
+                        Some(TextBuf::InlineKeywords) => match top.keywords.last_mut() {
+                            Some(last) => last.push_str(&txt),
+                            None => push_unique_keyword(&mut top.keywords, txt.trim()),
+                        },
+                        Some(TextBuf::CustomMetaValue) => current_custom_meta_value.push_str(&txt),
+                        None => {}
+                    }
+                }
+            }
             Event::End(e) => {
-                let name = std::str::from_utf8(e.name().as_ref())
-                    .unwrap_or("")
-                    .to_string();
+                let name = e.name().as_ref().to_string();
                 match name.as_str() {
                     "Title" => {
                         if matches!(current_text, Some(TextBuf::Title)) {
@@ -427,9 +429,7 @@ fn parse_keyword_registry(bytes: &[u8]) -> Result<HashMap<String, String>> {
             .with_context(|| ".scrivx keyword-registry parse error".to_string())?;
         match event {
             Event::Start(e) => {
-                let name = std::str::from_utf8(e.name().as_ref())
-                    .unwrap_or("")
-                    .to_string();
+                let name = e.name().as_ref().to_string();
                 match name.as_str() {
                     "Keyword" => {
                         in_keyword += 1;
@@ -444,16 +444,17 @@ fn parse_keyword_registry(bytes: &[u8]) -> Result<HashMap<String, String>> {
             }
             Event::Text(e) => {
                 if in_keyword_title {
-                    let txt = e.unescape().map_err(|err| {
-                        anyhow!("keyword-title decode: {err}")
-                    })?;
+                    let txt = crate::xml_text::text(&e);
                     current_title.push_str(&txt);
                 }
             }
+            Event::GeneralRef(r) => {
+                if in_keyword_title {
+                    current_title.push_str(&crate::xml_text::general_ref(&r));
+                }
+            }
             Event::End(e) => {
-                let name = std::str::from_utf8(e.name().as_ref())
-                    .unwrap_or("")
-                    .to_string();
+                let name = e.name().as_ref().to_string();
                 match name.as_str() {
                     "Title" if in_keyword_title => {
                         in_keyword_title = false;
@@ -500,9 +501,7 @@ fn parse_custom_meta_registry(bytes: &[u8]) -> Result<HashMap<String, String>> {
             .with_context(|| ".scrivx custom-meta-registry parse error".to_string())?;
         match event {
             Event::Start(e) => {
-                let name = std::str::from_utf8(e.name().as_ref())
-                    .unwrap_or("")
-                    .to_string();
+                let name = e.name().as_ref().to_string();
                 match name.as_str() {
                     "MetaDataField" => {
                         in_field += 1;
@@ -517,16 +516,17 @@ fn parse_custom_meta_registry(bytes: &[u8]) -> Result<HashMap<String, String>> {
             }
             Event::Text(e) => {
                 if in_field_title {
-                    let txt = e.unescape().map_err(|err| {
-                        anyhow!("metadata-field-title decode: {err}")
-                    })?;
+                    let txt = crate::xml_text::text(&e);
                     current_title.push_str(&txt);
                 }
             }
+            Event::GeneralRef(r) => {
+                if in_field_title {
+                    current_title.push_str(&crate::xml_text::general_ref(&r));
+                }
+            }
             Event::End(e) => {
-                let name = std::str::from_utf8(e.name().as_ref())
-                    .unwrap_or("")
-                    .to_string();
+                let name = e.name().as_ref().to_string();
                 match name.as_str() {
                     "Title" if in_field_title => {
                         in_field_title = false;
@@ -553,11 +553,12 @@ fn parse_custom_meta_registry(bytes: &[u8]) -> Result<HashMap<String, String>> {
 
 fn extract_attr(e: &quick_xml::events::BytesStart, want: &str) -> Option<String> {
     for attr in e.attributes().with_checks(false).flatten() {
-        let key = std::str::from_utf8(attr.key.as_ref()).unwrap_or("");
+        let key: &str = attr.key.as_ref();
         if key == want {
-            let val = std::str::from_utf8(attr.value.as_ref())
-                .unwrap_or("")
-                .to_string();
+            let val = attr
+                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                .map(|c| c.into_owned())
+                .unwrap_or_else(|_| attr.value.to_string());
             return Some(val);
         }
     }

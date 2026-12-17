@@ -212,7 +212,7 @@ fn zip_text(path: &Path) -> Result<(Vec<String>, String), String> {
     let mut text = String::new();
     for i in 0..z.len() {
         let mut e = z.by_index(i).map_err(|e| format!("entry {i}: {e}"))?;
-        names.push(e.name().to_string());
+        names.push(e.name().map_err(|e| format!("entry {i}: {e}"))?.into_owned());
         let mut buf = Vec::new();
         std::io::Read::read_to_end(&mut e, &mut buf).map_err(|e| format!("read entry {i}: {e}"))?;
         if let Ok(s) = String::from_utf8(buf) {
