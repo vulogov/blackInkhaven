@@ -845,15 +845,21 @@ impl super::App {
         // is the manuscript-prose save path — the
         // single most important durability surface in
         // inkhaven.
+        //
+        // 3.23 audit (C1) — every failure below leaves `doc.dirty` as it was
+        // and returns `Err`, so the callers that guard on the dirty bit (quit,
+        // open-another-paragraph, pane toggles) refuse to drop the buffer, and
+        // the ones that report errors can show this one.  The status line is
+        // set here too, for the fire-and-forget callers.
         if let Err(e) = crate::io_atomic::write(&abs, body.as_bytes()) {
-            self.status = format!("write {}: {e}", abs.display());
-            return Ok(());
+            self.status = format!("write {}: {e} — buffer kept, Ctrl+S to retry", abs.display());
+            return Err(anyhow::anyhow!("write {}: {e}", abs.display()));
         }
 
         let id = doc.id;
         let Some(mut node) = self.hierarchy.get(id).cloned() else {
             self.status = format!("node {id} missing from hierarchy — try reopening the TUI");
-            return Ok(());
+            return Err(anyhow::anyhow!("paragraph {id} missing from hierarchy"));
         };
 
         // If this paragraph still has the placeholder title, derive a real one
@@ -905,8 +911,11 @@ impl super::App {
             .store
             .update_paragraph_content(&mut node, body.as_bytes())
         {
-            self.status = format!("store update failed: {e}");
-            return Ok(());
+            // The bytes are on disk but the store (and so search, word
+            // counts, snapshots) is stale: keep the buffer dirty so the next
+            // save retries the store side.
+            self.status = format!("written to disk but store update failed: {e} — buffer kept, Ctrl+S to retry");
+            return Err(anyhow::anyhow!("store update failed: {e}"));
         }
         // 1.8.32+ hardening — the paragraph content is already durable (the
         // metadata/blob write above fsyncs per commit); flush the derived vector
@@ -1058,6 +1067,32 @@ impl super::App {
         match Hierarchy::load(&self.store) {
             Ok(h) => {
                 self.hierarchy = h;
+                // 3.23 audit (C1) — the open documents carry the title and
+                // on-disk path of their node; a rename, move or type
+                // conversion elsewhere in the tree changes both, and a later
+                // save through a stale `rel_path` would recreate the old file.
+                // Re-resolve every open document by id here, the one place
+                // every tree mutation already passes through.
+                for doc in [self.opened.as_mut(), self.secondary.as_mut()].into_iter().flatten() {
+                    let Some(node) = self.hierarchy.get(doc.id) else { continue };
+                    if node.title != doc.title {
+                        doc.title = node.title.clone();
+                    }
+                    if let Some(rel) = node.file.as_ref() {
+                        if *rel != doc.rel_path {
+                            let old = std::mem::replace(&mut doc.rel_path, rel.clone());
+                            // The crash-rescue mirror is keyed by path: move it.
+                            crate::crash::context().clear_mirror(&old);
+                            if doc.dirty {
+                                let (row, col) = doc.textarea.cursor();
+                                crate::crash::context().mirror_buffer(
+                                    rel.clone(),
+                                    crate::crash::DirtyMirror::new(doc.textarea.lines().join("\n"), row, col),
+                                );
+                            }
+                        }
+                    }
+                }
                 // Prune collapsed-state for nodes that no longer exist.
                 self.collapsed_nodes
                     .retain(|id| self.hierarchy.get(*id).is_some());
