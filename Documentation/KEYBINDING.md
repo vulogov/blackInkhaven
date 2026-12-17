@@ -1485,6 +1485,12 @@ on every autosave tick.  Status bar reads:
   Ctrl+S to overwrite the external change      (dirty buffer)
 ```
 
+While that warning shows, idle autosave stays off for the
+paragraph (3.23): the buffer keeps your edits and nothing is
+written until you press Ctrl+S, which is the explicit overwrite.
+The right-pane secondary editor follows the same rule with its
+own `(right pane)` warning.
+
 See [`Tutorials/34-mouse-and-external-changes.md`](Tutorials/34-mouse-and-external-changes.md).
 
 ### Timeline polish (1.2.7+)
