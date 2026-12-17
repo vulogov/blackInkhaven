@@ -97,6 +97,43 @@ give — the ones whose grounding is softest and most likely to have drifted —
 you can re-verify or `/upgrade` them. Structured and computed facts, being firmer
 and more stable, are left out; there is little point re-checking a Q-id.
 
+Once your manuscript cites facts (Chapter 18), the same reply grows a second half:
+the paragraphs whose text has changed since they were cited, so the citation may no
+longer describe the prose it was made for. Nothing is deleted on your behalf in
+either half — `/stale` points, you decide. From the shell,
+`inkhaven research --stale [days]` prints the same report.
+
+#subsection("Sources die: `/deadsources`")
+
+Time does one more thing to a corpus: the pages it was grounded on disappear. A
+`web` fact remembers the URLs it was drawn from; a `document` fact remembers the
+file it was imported from. `/deadsources` (or `/deadlinks`) checks every one of them
+and reports those that no longer resolve:
+
+#screen(caption: "/deadsources — link rot, surfaced before it undermines a citation")[```
+[/deadsources — 1 dead of 7 checked · re-source or /upgrade]
+· [web] HTTP 404  https://example.org/harbor/1821
+    (facts/harbor/harbor-freeze)
+```]
+
+The sweep is deliberately conservative. Only an `HTTP 404`, an `HTTP 410`, an
+unreachable host, or a missing file count as dead; a bot-block (403 or 429), a server
+error, or a timeout are treated as *reachable for now*, so the report never cries
+wolf. It is read-only — a dead source is a reason to re-source the fact or `/upgrade`
+it, not a reason for the tool to delete anything. A corpus with no external sources
+at all is a clean pass.
+
+From the shell, `inkhaven research --deadsources` prints the same report (`--json`
+for scripts) and exits non-zero when anything is dead, so a weekly sweep can sit in
+the same CI step as your link check.
+
+#term("Dead source")[
+  A URL or file a fact's provenance points at that no longer resolves. The fact may
+  still be true; what has gone is your ability to *show* it. `/deadsources` finds
+  them while there is still time to find the page again or ground the claim on
+  something firmer.
+]
+
 #term("Staleness")[
   A fact is *stale* when enough time has passed that its grounding may no longer
   hold — a moving figure, a page that changed, a claim overtaken by newer work.
@@ -109,7 +146,8 @@ and more stable, are left out; there is little point re-checking a Q-id.
 Put the last three chapters together and you have the whole "trust" half of the
 work. You *triangulate* a claim against independent sources; you *refute* it to see
 if it survives attack; you *audit* the whole corpus for internal contradictions;
-you *upgrade* guesses into cited facts; and you flag the *stale* ones for renewal.
+you *upgrade* guesses into cited facts; you flag the *stale* ones for renewal; and
+you sweep for the sources that have quietly *died*.
 None of it edits your prose, all of it informs rather than dictates, and every step
 leaves the provenance more honest than it found it.
 
@@ -128,7 +166,10 @@ back out into the book you are writing.
   [`/upgrade` re-grounds a `model` fact on a corroborating source and *raises its
    provenance tier in place* — the wording never changes, only the rung.],
   [`/stale [days]` surfaces aging `model`/`web` facts whose grounding may have
-   drifted, for re-verification or upgrade.],
+   drifted, for re-verification or upgrade — and, once the manuscript cites facts,
+   the cited paragraphs whose text has moved.],
+  [`/deadsources` sweeps every web URL and document file your facts were drawn from
+   and reports the ones that no longer resolve — conservatively, and read-only.],
   [Together — triangulate, refute, audit, upgrade, refresh — they make a corpus
    that tends itself, honestly, without ever touching your prose.],
 ))

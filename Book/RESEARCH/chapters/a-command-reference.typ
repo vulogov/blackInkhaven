@@ -110,6 +110,30 @@ command manages that book from the shell, for interchange with reference manager
    citation managers; BibTeX suits LaTeX.],
 )
 
+#section("Closing the loop with the manuscript")
+
+In the writing TUI and the Research Assistant alike (Chapter 18):
+
+#list(
+  [`Ctrl+V @` then `Tab` *(editor)* — the cite picker on the Facts book; `Enter`
+   records a paragraph → fact link (types an `@key` only when the fact's provenance
+   names a Sources entry).],
+  [`Ctrl+V =` *(editor)* — list the facts behind the open paragraph in the Output
+   pane; `Enter` on a row jumps to the fact. The facts chip reads `⚑N ◆n`.],
+  [`/used [facts/path]` — the manuscript paragraphs (and promoted events) that rest
+   on a fact; bare, the fact selected in the tree.],
+  [`/unsupported [book|book/chapter|all]` — the paragraphs that make a *claim*
+   (quantity, date, or a known name beside one) and cite no fact.],
+  [`/questions [book|book/chapter|all]` — write those claims as a `--batch` file
+   under `.inkhaven/`, each line `→` the Facts chapter that should hold the answer.],
+  [`/stale [days]` — second half: the cited paragraphs whose text changed since the
+   citation (flagged, never deleted); re-cite to clear.],
+  [`/event [facts/path] [--book B] [--track T] [--start D]` — promote a dated fact
+   to the book's Timeline chapter with an evidence edge back to the fact.],
+  [`/about <name>` — every fact that mentions a Glossary term, Character, Place or
+   declared World place, and what rests on each; indexes an older corpus on first use.],
+)
+
 #section("Headless (command line)")
 
 #list(
@@ -133,6 +157,20 @@ command manages that book from the shell, for interchange with reference manager
   [`… --thread <name>` — open (or, headless, act on) a named research thread;
    `--list-threads` shows them, `--export-thread <name> --format <fmt> --out <file>`
    writes one out.],
+  [`inkhaven research --stale [days]` — both halves of `/stale`, printed.],
+  [`inkhaven research --deadsources [--json]` — the `/deadsources` sweep; exits
+   non-zero when anything is dead, so it fits a CI step.],
+  [`inkhaven research --cite <paragraph> <fact>` / `--uncite` — make or remove a
+   paragraph → fact link from the shell.],
+  [`inkhaven research --used <fact>` / `--unsupported <scope>` `[--json]` — the two
+   loop reports.],
+  [`inkhaven research --questions-from <scope> [--output FILE] [--rewrite]` — the
+   batch file from the manuscript's claims; `--rewrite` turns the templated lines
+   into real questions, one provider call per chapter.],
+  [`inkhaven research --event <fact> [--book B] [--track T] [--start D]` — promote a
+   dated fact to the Timeline.],
+  [`inkhaven research --about <name> [--json]` / `--reindex-mentions` — what the
+   corpus knows about a name; rebuild the mention index.],
 )
 
 #section("Window and navigation")

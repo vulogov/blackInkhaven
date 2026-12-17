@@ -118,6 +118,16 @@ themselves while you sleep.
    all along.],
 )
 
+#section("Stage 7 — Cite")
+
+One step remains, and it is the one that keeps all the others honest. Back in the
+manuscript, in the paragraph where the aqueduct's length first appears, press
+`Ctrl+V @` and then `Tab`: the fact you just spent six stages grounding is at the
+top of the list, marked `★`. `Enter`. The paragraph now *cites* the fact, and from
+here on the corpus can tell you what that paragraph rests on (`Ctrl+V =`), what
+rests on the fact (`/used`), and — across the whole book — which claims still rest
+on nothing (`/unsupported all`). Part IX is about that last question.
+
 #section("What just happened")
 
 Trace the arc. You *acquired* a fact, climbing from a guess to a cited scholarly
@@ -139,7 +149,7 @@ and yours.
 
 #recap((
   [The whole workflow in order: *ask → climb to a real source → keep → triangulate
-   → audit → compose*.],
+   → audit → compose → cite*.],
   [A novelist and a non-fiction author walk the same path to different ends — a
    world that *feels* solid, and an argument that *is* defensible.],
   [Grounding is not about commands; it is one habit made effortless: never let a
