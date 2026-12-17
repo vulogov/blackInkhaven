@@ -239,6 +239,65 @@ pub(super) fn build_lexicon(
     (lexicon, index)
 }
 
+/// 3.23 (audit P1) — a fingerprint of everything [`build_lexicon`] reads, so
+/// `reload_hierarchy` can skip the rebuild when none of it changed.
+///
+/// Inputs: the stemmer settings; every node under the Places, Characters,
+/// Notes, Artefacts, Languages and Mythology system books (identity, title,
+/// placement, `modified_at`, stored word count, tags — the lexicon stems the
+/// titles, the dictionary index and the myth inventory parse the bodies, and
+/// a save bumps `modified_at`); and the first user book, whose slug keys the
+/// myth inventory. A save anywhere else in the manuscript leaves the
+/// fingerprint alone, which is the common case for every Ctrl+S.
+///
+/// Bodies edited outside the editor (no store write) do not move the
+/// fingerprint; the next save or tree change inside those books does.
+pub(super) fn lexicon_fingerprint(hierarchy: &Hierarchy, cfg: &Config) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    cfg.language.hash(&mut h);
+    cfg.editor.stemming.languages.hash(&mut h);
+    const TAGS: [&str; 6] = [
+        crate::store::SYSTEM_TAG_PLACES,
+        crate::store::SYSTEM_TAG_CHARACTERS,
+        crate::store::SYSTEM_TAG_NOTES,
+        crate::store::SYSTEM_TAG_ARTEFACTS,
+        crate::store::SYSTEM_TAG_LANGUAGES,
+        crate::store::SYSTEM_TAG_MYTHOLOGY,
+    ];
+    let mut roots: Vec<Uuid> = Vec::new();
+    for node in hierarchy.iter() {
+        if node.kind == NodeKind::Book {
+            match node.system_tag.as_deref() {
+                Some(t) if TAGS.contains(&t) => roots.push(node.id),
+                _ => {}
+            }
+        }
+    }
+    // The myth inventory is keyed by the first user book's slug.
+    if let Some(book) = hierarchy
+        .iter()
+        .find(|n| n.kind == NodeKind::Book && n.system_tag.is_none())
+    {
+        book.id.hash(&mut h);
+        book.slug.hash(&mut h);
+    }
+    for root in roots {
+        for id in hierarchy.collect_subtree(root) {
+            let Some(n) = hierarchy.get(id) else { continue };
+            n.id.hash(&mut h);
+            n.kind.hash(&mut h);
+            n.title.hash(&mut h);
+            n.parent_id.hash(&mut h);
+            n.order.hash(&mut h);
+            n.modified_at.timestamp_micros().hash(&mut h);
+            n.word_count.hash(&mut h);
+            n.tags.hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
 /// Which system book a lexicon-RAG inference draws context from.
 /// Picked by the editor-meta chords (`P` Places, `C` Characters,
 /// `G` Notes, `Y` Artefacts).
@@ -266,5 +325,82 @@ impl LexiconKind {
             LexiconKind::Notes => crate::store::SYSTEM_TAG_NOTES,
             LexiconKind::Artefacts => crate::store::SYSTEM_TAG_ARTEFACTS,
         }
+    }
+}
+
+#[cfg(test)]
+mod fingerprint_tests {
+    use super::*;
+    use crate::store::node::Node;
+
+    fn node(id: Uuid, kind: &str, title: &str, parent: Option<Uuid>, system_tag: Option<&str>) -> Node {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "kind": kind,
+            "title": title,
+            "slug": title.to_lowercase(),
+            "path": [],
+            "parent_id": parent,
+            "order": 1,
+            "file": null,
+            "system_tag": system_tag,
+            "modified_at": "2026-01-01T00:00:00Z",
+        }))
+        .expect("test node deserialises")
+    }
+
+    fn fixture() -> (Hierarchy, Uuid, Uuid) {
+        let (book, p, places, pl) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+        let h = Hierarchy::from_nodes_for_test(vec![
+            node(book, "book", "Novel", None, None),
+            node(p, "paragraph", "Scene", Some(book), None),
+            node(places, "book", "Places", None, Some(crate::store::SYSTEM_TAG_PLACES)),
+            node(pl, "paragraph", "Harbor", Some(places), None),
+        ]);
+        (h, p, pl)
+    }
+
+    fn bump(h: &mut Hierarchy, id: Uuid, f: impl FnOnce(&mut Node)) {
+        let mut n = h.get(id).cloned().unwrap();
+        f(&mut n);
+        h.insert(n);
+    }
+
+    #[test]
+    fn a_manuscript_save_leaves_the_fingerprint_alone() {
+        let (mut h, p, _) = fixture();
+        let cfg = Config::default();
+        let before = lexicon_fingerprint(&h, &cfg);
+        assert_eq!(before, lexicon_fingerprint(&h, &cfg), "stable across calls");
+        bump(&mut h, p, |n| {
+            n.word_count = 500;
+            n.modified_at = chrono::Utc::now();
+            n.title = "Scene, revised".into();
+        });
+        assert_eq!(before, lexicon_fingerprint(&h, &cfg));
+    }
+
+    #[test]
+    fn a_change_inside_a_lexicon_book_or_the_stemmer_settings_moves_it() {
+        let (mut h, _, pl) = fixture();
+        let cfg = Config::default();
+        let before = lexicon_fingerprint(&h, &cfg);
+        bump(&mut h, pl, |n| n.modified_at = chrono::Utc::now());
+        let saved = lexicon_fingerprint(&h, &cfg);
+        assert_ne!(before, saved, "a save in Places rebuilds");
+        bump(&mut h, pl, |n| n.title = "Harbour".into());
+        assert_ne!(saved, lexicon_fingerprint(&h, &cfg), "a rename in Places rebuilds");
+        let mut cfg2 = Config::default();
+        cfg2.language = "german".into();
+        assert_ne!(lexicon_fingerprint(&h, &cfg), lexicon_fingerprint(&h, &cfg2));
+        // A new Mythology book with a tagged entry is an input too.
+        let (myth, sym) = (Uuid::now_v7(), Uuid::now_v7());
+        h.insert(node(myth, "book", "Mythology", None, Some(crate::store::SYSTEM_TAG_MYTHOLOGY)));
+        let with_myth = lexicon_fingerprint(&h, &cfg);
+        assert_ne!(with_myth, lexicon_fingerprint(&fixture().0, &cfg));
+        let mut s = node(sym, "paragraph", "Raven", Some(myth), None);
+        s.tags = vec!["para:myth-symbol".into()];
+        h.insert(s);
+        assert_ne!(with_myth, lexicon_fingerprint(&h, &cfg));
     }
 }

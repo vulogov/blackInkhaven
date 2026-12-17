@@ -1111,16 +1111,24 @@ impl super::App {
                     self.tree_cursor = self.tree_cursor.min(self.rows.len() - 1);
                 }
                 // Lexicon depends on Places/Characters paragraph titles, so
-                // any hierarchy change is potentially a lexicon change. The
-                // recompute is cheap at literary scale (a few hundred names
-                // stemmed once per language).
-                let (lex, lang_index) =
-                    build_lexicon(&self.hierarchy, &self.cfg, &self.store);
-                self.lexicon = lex;
-                // 1.8.33+ hardening — a rebuilt lexicon invalidates the editor's
-                // per-row lexicon-hit cache (keyed on this generation).
-                self.lexicon_generation = self.lexicon_generation.wrapping_add(1);
-                self.language_entries = lang_index;
+                // any hierarchy change is potentially a lexicon change.
+                //
+                // 3.23 (audit P1) — but a save in the manuscript is not: the
+                // rebuild reads every dictionary entry through the store and
+                // re-parses the Mythology book's inventory into myth.duckdb,
+                // which made every Ctrl+S cost O(project). Fingerprint what
+                // the build reads and skip it while nothing there changed.
+                let fingerprint = super::super::lexicon_build::lexicon_fingerprint(&self.hierarchy, &self.cfg);
+                if fingerprint != self.lexicon_fingerprint {
+                    let (lex, lang_index) =
+                        build_lexicon(&self.hierarchy, &self.cfg, &self.store);
+                    self.lexicon = lex;
+                    // 1.8.33+ hardening — a rebuilt lexicon invalidates the editor's
+                    // per-row lexicon-hit cache (keyed on this generation).
+                    self.lexicon_generation = self.lexicon_generation.wrapping_add(1);
+                    self.language_entries = lang_index;
+                    self.lexicon_fingerprint = fingerprint;
+                }
                 // 1.8.24 — refresh the status-bar chip counts here (a tree change
                 // is the only thing that moves them) so the chips don't rescan the
                 // whole hierarchy on every idle repaint.

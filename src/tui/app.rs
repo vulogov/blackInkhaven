@@ -2368,6 +2368,15 @@ pub(crate) struct App {
     /// `lexicon`.
     language_entries: super::lexicon_build::LanguageEntryIndex,
 
+    /// 3.23 (audit P1) — `lexicon_fingerprint` of the hierarchy + config the
+    /// current `lexicon` was built from. `reload_hierarchy` skips the rebuild
+    /// (and the myth-inventory refresh behind it) while this is unchanged.
+    lexicon_fingerprint: u64,
+
+    /// 3.23 (audit P1) — per-paragraph word-count cache behind
+    /// `compute_word_totals_now`, so a save re-reads one file, not the project.
+    word_totals: crate::progress::word_totals::WordTotalsCache,
+
     inference: Option<Inference>,
     /// Destination for the AI-pane `L` (lift) chord — set by the
     /// submission / structural-analysis generators so their finished output
@@ -2750,6 +2759,8 @@ mod tui_hooks_probe;
 mod progress_probe;
 #[cfg(test)]
 mod save_probe;
+#[cfg(test)]
+mod save_cost_probe;
 
 /// The next rung in the leaf-type morph cycle (`t`/`T` in the Tree pane, and
 /// `Ctrl+B M`). Single source of truth for both the single-node and bulk paths
@@ -3710,6 +3721,7 @@ impl App {
         super::keybind::install(keys);
         let hierarchy = Hierarchy::load(&store).map_err(anyhow::Error::from)?;
         let (lexicon, language_entries) = build_lexicon(&hierarchy, &cfg, &store);
+        let lexicon_fingerprint = super::lexicon_build::lexicon_fingerprint(&hierarchy, &cfg);
         let collapsed_nodes: std::collections::HashSet<Uuid> = std::collections::HashSet::new();
         let rows: Vec<(Uuid, usize)> = hierarchy
             .flatten_with_collapsed(&collapsed_nodes)
@@ -3986,6 +3998,8 @@ impl App {
             lexicon,
             lexicon_generation: 0,
             language_entries,
+            lexicon_fingerprint,
+            word_totals: crate::progress::word_totals::WordTotalsCache::new(),
             inference: None,
             lift_target: None,
             show_prompt_picker: false,
@@ -4259,39 +4273,25 @@ impl App {
         }
     }
 
-    /// Walk the hierarchy and compute current per-book + project
-    /// word totals. Touches the filesystem (reads paragraph
-    /// bodies) — okay to call once at startup; called from the
-    /// progress modal too where the cost amortises across an
-    /// interactive open.
+    /// Current per-book + project word totals over the hierarchy.
+    ///
+    /// 3.23 (audit P1) — backed by `self.word_totals`: every paragraph is
+    /// `stat`ed, only the ones whose file or store record changed since the
+    /// last pass are re-read. The first call (startup) reads everything; a
+    /// save afterwards reads the one paragraph it wrote. The progress modal
+    /// and the streak heatmap clear the cache first so what the user looks
+    /// at is a full recount.
     pub(crate) fn compute_word_totals_now(
-        &self,
+        &mut self,
     ) -> (Vec<(Uuid, i64)>, i64) {
-        use crate::progress::word_count::count_words;
-        let mut per_book: std::collections::HashMap<Uuid, i64> =
-            std::collections::HashMap::new();
-        for (node, _) in self.hierarchy.flatten() {
-            if node.kind != NodeKind::Paragraph {
-                continue;
-            }
-            // Skip protected (system / Help) books — they're not
-            // user manuscript content.
-            let in_user_book = self
-                .hierarchy
-                .ancestors(node)
-                .into_iter()
-                .find(|a| a.kind == NodeKind::Book)
-                .filter(|b| b.system_tag.is_none());
-            let Some(book) = in_user_book else { continue };
-            let Some(rel) = node.file.as_ref() else { continue };
-            let abs = self.layout.root.join(rel);
-            let body = std::fs::read_to_string(&abs).unwrap_or_default();
-            let n = count_words(&body);
-            *per_book.entry(book.id).or_insert(0) += n;
-        }
-        let project_total: i64 = per_book.values().sum();
-        let per_book_vec: Vec<(Uuid, i64)> = per_book.into_iter().collect();
-        (per_book_vec, project_total)
+        self.word_totals.totals(&self.hierarchy, &self.layout.root)
+    }
+
+    /// `refresh_progress_cache` after dropping the word-count cache: the
+    /// user asked to see the numbers, so count everything afresh.
+    pub(crate) fn refresh_progress_cache_full(&mut self) {
+        self.word_totals.clear();
+        self.refresh_progress_cache();
     }
 
     /// Final HNSW save + DuckDB CHECKPOINT before the App (and its
@@ -24554,7 +24554,7 @@ impl App {
     fn open_writing_streak_heatmap(&mut self) {
         // The heatmap reads baselines live; make sure today's exists and the
         // cached total is current before diffing against it.
-        self.refresh_progress_cache();
+        self.refresh_progress_cache_full();
         let project_total = self
             .progress_cache
             .as_ref()
@@ -33622,7 +33622,7 @@ impl App {
     /// so the user always sees fresh numbers (the per-redraw
     /// path stays cheap by reading the cache).
     fn open_progress_modal(&mut self) {
-        self.refresh_progress_cache();
+        self.refresh_progress_cache_full();
         self.modal = Modal::Progress { scroll: 0 };
         self.status = "progress: ↑↓ scroll · Esc close · r refresh".into();
     }
@@ -33639,7 +33639,7 @@ impl App {
             KeyCode::Home => *scroll = 0,
             KeyCode::End => *scroll += 100, // clamped by renderer
             KeyCode::Char('r') | KeyCode::Char('R') => {
-                self.refresh_progress_cache();
+                self.refresh_progress_cache_full();
                 self.status = "progress: refreshed".into();
             }
             KeyCode::Char('e') | KeyCode::Char('E') => {
