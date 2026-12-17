@@ -39,6 +39,7 @@ mod linguistic;
 mod worldbuilder;
 mod book_digest;
 mod manuscript;
+mod modal_fit;
 mod pane;
 mod world;
 mod argue;

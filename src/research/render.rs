@@ -184,23 +184,14 @@ pub(super) fn render(frame: &mut Frame, app: &ResearchApp) {
     }
 }
 
-/// 3.23 — the smallest modal worth drawing: under this, skip it (the frame
-/// beneath stays legible instead of a two-row sliver).
-const MODAL_MIN_ROWS: u16 = 3;
-const MODAL_MIN_COLS: u16 = 10;
-
 /// 3.23 — clamp a modal rect to the frame. The modal rects here force minimum
 /// sizes (`h.max(10)`, `clamp(8, …)`) that can exceed a small frame, and ratatui
 /// 0.29's `Clear` indexes the buffer without intersecting — off-screen cells
 /// panic. Returns the on-screen intersection, or `None` when what is left is
-/// too small to draw anything useful (callers skip the modal).
+/// too small to draw anything useful (callers skip the modal). Shared with the
+/// editor splashes and the Worldbuilder overlays through `crate::modal_fit`.
 pub(super) fn modal_rect(modal: Rect, area: Rect) -> Option<Rect> {
-    let r = modal.intersection(area);
-    if r.height < MODAL_MIN_ROWS || r.width < MODAL_MIN_COLS {
-        None
-    } else {
-        Some(r)
-    }
+    crate::modal_fit::fit(modal, area)
 }
 
 /// UX-P5 — the fact quick-view modal (Enter on a fact): a scrollable view of the
