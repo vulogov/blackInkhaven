@@ -1303,6 +1303,13 @@ pub enum Command {
         /// Facts book (after importing a glossary or renaming characters). Exits.
         #[arg(long)]
         reindex_mentions: bool,
+        /// 3.23 — sweep every `web` URL and `document` file a fact's provenance
+        /// records and report the ones that no longer resolve (only HTTP 404/410,
+        /// a missing file, or an unreachable host count; bot-blocks, 5xx and
+        /// timeouts do not). `--json` for scripts. Exits non-zero when anything is
+        /// dead. The headless twin of `/deadsources`.
+        #[arg(long)]
+        deadsources: bool,
     },
 
     /// 1.7 LING-1 — launch the Linguistic companion (`inkhaven linguistic`): a
@@ -7399,6 +7406,7 @@ impl Cli {
                 start,
                 about,
                 reindex_mentions,
+                deadsources,
             } => crate::research::run(
                 &project,
                 crate::research::ResearchInvocation {
@@ -7439,6 +7447,7 @@ impl Cli {
                     start,
                     about,
                     reindex_mentions,
+                    deadsources,
                 },
             )
             .map_err(Into::into),

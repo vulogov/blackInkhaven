@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | **R5-A/B/C/D + R5-E + R5-F(staleness) shipped 1.5.8-dev**; R5-F (dead-source, insert-time contradiction) open |
+| **Status** | **Complete.** R5-A/B/C/D + R5-E + R5-F (staleness) shipped 1.5.8-dev · R5-F dead-source detection (`/deadsources`) and the insert-time contradiction warning shipped 1.6.0 · *reconciled 2026-12-16 (3.23.0-dev):* `/stale` gained the changed-paragraph half (RESRCH-LOOP D) and a headless twin `--stale`; `/deadsources` gained its headless twin `inkhaven research --deadsources [--json]` (non-zero exit on rot). Nothing in R5 is open. |
 | **Builds on** | RESRCH-1..4 + UX + Undisputed (all shipped) — the corpus, provenance, the trust ladder, SOURCES-1, `/triangulate` |
 | **Theme** | The program so far is about **acquisition** — getting facts *in*, cited, cross-checked. Two things it still can't do: **turn the corpus into output**, and **keep it healthy over time**. RESRCH-5 adds both, reusing the retrieval + provenance + SOURCES-1 machinery. Nothing here needs a new crate. |
 
@@ -43,7 +43,7 @@ A knowledge base decays; nothing tends it yet.
 | Phase | Content |
 |---|---|
 | **R5-E — `/upgrade`** | Re-ground a **`model`-origin** fact on a structured source via the triangulation engine; when corroborated, **raise its provenance tier**. Non-destructive. **✅ Shipped 1.5.8-dev** — `/upgrade [path]` (bare → selected fact): gather Wikidata/OpenAlex/arXiv evidence → judge per-source SUPPORTS/CONTRADICTS → `pick_corroborator` (highest tier, no contradiction) → rewrite provenance origin (`corroborated (was model)`); the tree tier glyph follows. *(Bulk over all model facts deferred — this is single-fact.)* |
-| **R5-F — Hygiene** | *Staleness report* — flag aging `web`/`model` facts. **✅ `/stale [days]` shipped 1.5.8-dev** (sync, from `created_at`). *Deferred:* dead-source 404 detection (async `reqwest` HEAD) and the insert-time contradiction guard (overlaps the existing `triangulate_gate` + `/factcheck` consistency; a follow-on). |
+| **R5-F — Hygiene** | *Staleness report* — flag aging `web`/`model` facts. **✅ `/stale [days]` shipped 1.5.8-dev** (sync, from `created_at`). **✅ Dead-source detection shipped 1.6.0** — `/deadsources` (`src/research/deadlinks.rs`: async HEAD, GET on 405; only 404/410, a missing file or an unreachable host count; 403/429/5xx/timeouts never) · **✅ insert-time contradiction warning shipped 1.6.0** — `looks_contradictory` on the near-duplicate guard: a polarity flip or a changed number says `⚠ contradicts <path>` and asks for a second `Ctrl+S` (deterministic, no provider) · **✅ 3.23:** `--stale [days]` and `--deadsources [--json]` headless twins; `/stale` lists the changed cited paragraphs too. |
 
 ## Dependency posture
 - **No new runtime crates** — Part A reuses `retrieve` + `compile_bibtex` + the streaming path; Part B

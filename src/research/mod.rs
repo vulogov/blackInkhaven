@@ -214,6 +214,8 @@ pub(crate) struct ResearchInvocation {
     /// 3.23 RESRCH-LOOP (LOOP-F) — `--about <name>` (+ `--json`), `--reindex-mentions`.
     pub about: Option<String>,
     pub reindex_mentions: bool,
+    /// 3.23 (RESRCH-5 R5-F twin) — `--deadsources [--json]`: the headless `/deadsources`.
+    pub deadsources: bool,
 }
 
 /// Launch the Research Assistant, or run a non-interactive thread operation.
@@ -306,6 +308,10 @@ pub(crate) fn run(project: &Path, inv: ResearchInvocation) -> Result<()> {
     if let Some(scope) = inv.unsupported.as_deref() {
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
         return manuscript::unsupported_cli(&layout, &cfg, &store, scope, inv.json);
+    }
+    if inv.deadsources {
+        let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
+        return deadlinks::deadsources_cli(&layout, &store, inv.json);
     }
     if let Some(topic) = inv.socrates.as_deref() {
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;

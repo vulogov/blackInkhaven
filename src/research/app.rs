@@ -2875,42 +2875,18 @@ impl ResearchApp {
             self.status_message = Some("a dead-source sweep is already running".to_string());
             return;
         }
-        let root = self.layout.root.clone();
-        let mut immediate: Vec<super::deadlinks::DeadLink> = Vec::new();
-        let mut web: Vec<(String, String)> = Vec::new(); // (loc, url)
-        let mut doc_examined = 0usize;
-        for (id, rec) in &self.fact_provenance.facts {
-            let loc = uuid::Uuid::parse_str(id)
+        // 3.23 — gather + sweep + report are shared with the headless twin
+        // (`inkhaven research --deadsources`) in `deadlinks`.
+        let h = &self.hierarchy;
+        let loc_of = |id: &str| {
+            uuid::Uuid::parse_str(id)
                 .ok()
-                .and_then(|u| self.hierarchy.get(u))
-                .map(|n| self.hierarchy.slug_path(n))
-                .unwrap_or_else(|| id.clone());
-            match rec.origin.as_str() {
-                // 3.23 — web provenance detail is `Title (url), Title2 (url2)`
-                // (plus any appended `· fact-check: …`); check every URL in it.
-                "web" => {
-                    for url in super::deadlinks::urls_in(&rec.detail) {
-                        web.push((loc.clone(), url));
-                    }
-                }
-                "document" if !rec.detail.is_empty() => {
-                    doc_examined += 1;
-                    let p = std::path::Path::new(&rec.detail);
-                    let abs = if p.is_absolute() { p.to_path_buf() } else { root.join(p) };
-                    if !abs.exists() {
-                        immediate.push(super::deadlinks::DeadLink {
-                            loc,
-                            origin: "document".into(),
-                            target: rec.detail.clone(),
-                            reason: "file missing".into(),
-                        });
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        let checked = web.len() + doc_examined;
+                .and_then(|u| h.get(u))
+                .map(|n| h.slug_path(n))
+                .unwrap_or_else(|| id.to_string())
+        };
+        let sweep = super::deadlinks::collect(&self.fact_provenance, &self.layout.root, loc_of);
+        let checked = sweep.checked;
         if checked == 0 {
             self.chat_history.push(ChatTurn::with_response(
                 "/deadsources".to_string(),
@@ -2922,23 +2898,7 @@ impl ResearchApp {
 
         let (tx, rx) = mpsc::unbounded_channel();
         tokio::spawn(async move {
-            let out = async {
-                let client = super::deadlinks::client().map_err(|e| e.to_string())?;
-                let mut dead = immediate;
-                for (loc, url) in web {
-                    if let Some(reason) = super::deadlinks::check_web(&client, &url).await {
-                        dead.push(super::deadlinks::DeadLink {
-                            loc,
-                            origin: "web".into(),
-                            target: url,
-                            reason,
-                        });
-                    }
-                }
-                Ok::<_, String>(dead)
-            }
-            .await;
-            let _ = tx.send(out);
+            let _ = tx.send(super::deadlinks::sweep(sweep).await);
         });
         self.deadlinks_state = Some(DeadLinksState { rx, checked });
         self.status_message = Some(format!("Checking {checked} source(s) for link rot…"));
@@ -2959,18 +2919,7 @@ impl ResearchApp {
         let checked = self.deadlinks_state.take().unwrap().checked;
         match result {
             Ok(dead) => {
-                let body = if dead.is_empty() {
-                    format!("[/deadsources] checked {checked} source(s) — all resolve. No link rot.")
-                } else {
-                    let mut s = format!(
-                        "[/deadsources — {} dead of {checked} checked · re-source or /upgrade]\n",
-                        dead.len()
-                    );
-                    for d in &dead {
-                        s.push_str(&format!("· [{}] {}  {}  ({})\n", d.origin, d.reason, d.target, d.loc));
-                    }
-                    s
-                };
+                let body = super::deadlinks::render(checked, &dead);
                 self.status_message = Some(format!("dead-source sweep: {} dead of {checked}", dead.len()));
                 self.chat_history.push(ChatTurn::with_response("/deadsources".to_string(), body));
                 self.chat_scroll = 0;

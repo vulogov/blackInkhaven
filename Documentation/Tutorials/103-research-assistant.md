@@ -513,7 +513,21 @@ A knowledge base decays; these tend it.
   a cited one. **The fact text is never changed**; only the provenance. Already-structured facts are
   skipped. (RESRCH-5 / R5-E.)
 - **`/stale [days]`** lists your **`model` / `web`** facts older than *N* days (default 90) — the ones
-  whose grounding may have drifted — so you can re-verify or `/upgrade` them. Read-only. (R5-F.)
+  whose grounding may have drifted — so you can re-verify or `/upgrade` them. Read-only. (R5-F.) Since
+  3.23 the same reply has a second half — the manuscript paragraphs whose citations predate the text
+  they support (§9¾). From the shell: `inkhaven research --stale [days]`.
+- **`/deadsources`** (alias `/deadlinks`) sweeps every URL a **`web`** fact recorded and every file a
+  **`document`** fact was imported from, and reports the ones that no longer resolve — `HTTP 404`,
+  `HTTP 410`, `unreachable`, `file missing`. It is deliberately conservative: a bot-block (403/429), a
+  5xx, or a timeout is *not* a dead source, so the sweep never cries wolf. Read-only; it never deletes
+  a fact — re-source it or `/upgrade` it. (R5-F.) From the shell:
+  `inkhaven research --deadsources` prints the same report (`--json` for scripts) and, like
+  `inkhaven docs links`, exits non-zero when anything is dead, so it fits a CI step. A corpus with no
+  external sources is a clean pass.
+- **Insert-time contradiction warning.** When a `/fact` about to be confirmed is a near-duplicate of a
+  fact you already hold *and* flips its polarity or changes its number (*X is Y* vs *X is not Y*,
+  *40 km* vs *60 km*), the overlay says `⚠ contradicts <path>` instead of `similar to`; `Ctrl+S` again
+  inserts anyway. Deterministic, no provider call. (R5-F.)
 
 ## 7. Deeper research
 
