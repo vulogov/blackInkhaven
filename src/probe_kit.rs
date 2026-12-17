@@ -216,6 +216,9 @@ pub(crate) fn companion_project() -> CompanionProject {
     let layout = ProjectLayout::new(tmp.path());
     layout.create_layout().unwrap();
     cfg.save(&layout.config_path()).unwrap();
+    // The probe authored this project: mark it trusted so the `base_url`
+    // provider above survives the 3.23 config trust boundary on reload.
+    crate::project_trust::grant(tmp.path()).unwrap();
     std::fs::copy(
         concat!(env!("CARGO_MANIFEST_DIR"), "/examples/realworld/Earth.hjson"),
         tmp.path().join("world.hjson"),

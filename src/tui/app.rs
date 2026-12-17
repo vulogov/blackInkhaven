@@ -4068,6 +4068,25 @@ impl App {
         if let Err(e) = crate::pane::output::install(&self.layout.root) {
             tracing::warn!(target: "inkhaven::pane", "output install: {e:#}");
         }
+        // 3.23 — say in the pane what the loader quietly dropped: privileged
+        // inkhaven.hjson keys an untrusted project may not set. One message
+        // per session; the log already carries the full list.
+        if !self.cfg.quarantined.is_empty() {
+            use crate::pane::output::{Lifetime, Message, Severity, kinds};
+            let keys: Vec<&str> = self.cfg.quarantined.iter().map(|q| q.key.as_str()).collect();
+            let text = format!(
+                "inkhaven.hjson sets {} privileged key(s) this project is not trusted to set — ignored: {}. {}",
+                keys.len(),
+                keys.join(", "),
+                crate::project_trust::REMEDY
+            );
+            crate::pane::output::emit(&Message::new(
+                kinds::SECURITY,
+                Severity::Warning,
+                Lifetime::Session(1),
+                serde_json::json!({ "text": text, "category": "security", "keys": keys }),
+            ));
+        }
         // HAIKU-1 T1 — a startup haiku in the book's language, the Output pane's
         // first "good news" message. Zero-AI; no-op if the store failed to
         // install above.

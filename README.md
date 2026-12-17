@@ -271,6 +271,9 @@ hardened surface. Every release's notes live under
 - `import-epub` / `import-scrivener` — bring an existing manuscript in.
 - `backup` / `restore` — see above.
 - `ai "prompt"` — one-shot inference from the shell (no TUI).
+- `trust` / `trust --grant` / `trust --revoke` — the project trust
+  boundary: which privileged `inkhaven.hjson` keys an unaudited project
+  is not allowed to set, and the one marker that lifts it.
 - `inkhaven <cmd> --help` for the full surface; most checks take `--json`.
 
 ### Configuration
@@ -278,7 +281,10 @@ A single `inkhaven.hjson` in each project root drives every knob:
 embedding model, LLM providers, autosave cadence, sync interval, hierarchy
 depth, language, snowball stemmers, the full visual theme (per-pane
 backgrounds and foregrounds, all syntax colours, lexicon highlight
-colours), key bindings, and backup policy.
+colours), key bindings, and backup policy. Personal overrides live in
+`~/.config/inkhaven/`; a project you have not trusted cannot set the
+privileged keys (script trust, sandbox width, provider endpoints, spawned
+binaries) — see `Documentation/CONFIGURATION.md` § *Trust boundary*.
 
 ## Install
 

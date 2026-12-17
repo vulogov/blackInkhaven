@@ -206,10 +206,27 @@ fn doctor_probe() {
         }
         out.push("  [BROKEN] missing .typ (bdslib-only), broken parent ref and untrusted hooks all reported".into());
 
-        // ---- trust the project: the hooks warning goes away ------------------
+        // ---- 3.23 — the project file alone cannot grant itself trust ---------
         cfg.scripting.trust_decision = "trust".to_string();
         cfg.save(&ProjectLayout::new(&s.root).config_path()).unwrap();
+        let report = crate::cli::doctor::report(&s.root).expect("doctor report (quarantined)");
+        if !report.contains("scripting.trust_decision (") {
+            note!("[BOUNDARY] the doctor must list the quarantined `scripting.trust_decision` key".into());
+        }
+        if !report.contains("silently does nothing") {
+            note!("[BOUNDARY] hooks must still be reported as not running while the project is untrusted".into());
+        }
+        if !report.contains("inkhaven trust --grant") {
+            note!("[BOUNDARY] the Notes must carry the `inkhaven trust --grant` remedy".into());
+        }
+        out.push("  [BOUNDARY] trust_decision = trust in inkhaven.hjson alone is quarantined and reported".into());
+
+        // ---- trust the project: the hooks warning goes away ------------------
+        crate::project_trust::grant(&s.root).unwrap();
         let report = crate::cli::doctor::report(&s.root).expect("doctor report (trusted)");
+        if report.contains("scripting.trust_decision (") {
+            note!("[TRUSTED] nothing may be quarantined once the project is trusted".into());
+        }
         if report.contains("silently does nothing") {
             note!("[TRUSTED] the hooks warning must not fire once trust_decision = trust".into());
         }

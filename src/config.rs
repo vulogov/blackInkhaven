@@ -227,6 +227,12 @@ pub struct Config {
     /// generous. `0` disables the background task entirely.
     #[serde(default = "default_sync_interval")]
     pub sync_interval_seconds: u64,
+    /// 3.23 — privileged keys the project's `inkhaven.hjson` set but was not
+    /// trusted to set, dropped by [`Config::load_layered`] before the merge
+    /// (see `crate::project_trust`).  Never serialised; empty for a trusted
+    /// project or one that only repeats the defaults.
+    #[serde(skip)]
+    pub quarantined: Vec<crate::project_trust::Quarantined>,
 }
 
 fn default_view_prefix() -> String {
@@ -318,6 +324,7 @@ impl Default for Config {
             prompts_file: default_prompts_path(),
             artefacts_directory: default_artefacts_directory(),
             sync_interval_seconds: default_sync_interval(),
+            quarantined: Vec::new(),
         }
     }
 }
@@ -3341,7 +3348,28 @@ impl Config {
 
         // Project layer — required + fatal on parse error,
         // matching `load`.
-        let project = read_hjson_value(project_path)?;
+        let mut project = read_hjson_value(project_path)?;
+        // 3.23 trust boundary — an untrusted project may not change the
+        // privileged keys (script trust, sandbox width, provider endpoints,
+        // spawned binaries, absolute output directories).  Trusted =
+        // `<project>/.inkhaven/trust`; the global layers below are the
+        // author's own and are never filtered.
+        let root = project_path.parent().unwrap_or_else(|| Path::new("."));
+        let quarantined = if crate::project_trust::is_trusted(root) {
+            Vec::new()
+        } else {
+            crate::project_trust::quarantine(&mut project, &merged)
+        };
+        if !quarantined.is_empty() {
+            let keys: Vec<&str> = quarantined.iter().map(|q| q.key.as_str()).collect();
+            tracing::warn!(
+                target: "inkhaven::security",
+                "inkhaven.hjson sets {} privileged key(s) this project is not trusted to set — ignored: {}. {}",
+                keys.len(),
+                keys.join(", "),
+                crate::project_trust::REMEDY,
+            );
+        }
         merge_value(&mut merged, project);
 
         // Global override layer(s) — best-effort: a broken
@@ -3362,6 +3390,7 @@ impl Config {
         let mut cfg: Self = serde_json::from_value(merged)
             .map_err(|e| crate::error::Error::Config(e.to_string()))?;
         cfg.harden_security_floor();
+        cfg.quarantined = quarantined;
         Ok(cfg)
     }
 
@@ -6047,6 +6076,61 @@ mod layering_tests {
         let tmp = tempfile::tempdir().unwrap();
         let proj = project_with(tmp.path(), "{ broken ");
         assert!(Config::load_layered_from(&proj, None).is_err());
+    }
+
+    // ── 3.23 trust boundary ───────────────────────────
+
+    #[test]
+    fn untrusted_project_cannot_grant_itself_script_trust() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj = project_with(
+            tmp.path(),
+            r##"{ scripting: { trust_decision: "trust", fs_unsandboxed: true }, theme: { pane_fg: "#111111" } }"##,
+        );
+        let cfg = Config::load_layered_from(&proj, None).unwrap();
+        // Both privileged keys fell back to the defaults …
+        assert_eq!(cfg.scripting.trust_decision, "ask");
+        assert!(!cfg.scripting.fs_unsandboxed);
+        // … the harmless key was honoured, and the report names what was dropped.
+        assert_eq!(cfg.theme.pane_fg, "#111111");
+        let keys: Vec<&str> = cfg.quarantined.iter().map(|q| q.key.as_str()).collect();
+        assert_eq!(keys, vec!["scripting.trust_decision", "scripting.fs_unsandboxed"]);
+    }
+
+    #[test]
+    fn trust_marker_restores_the_project_privileged_keys() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj = project_with(
+            tmp.path(),
+            r##"{ scripting: { trust_decision: "trust" }, llm: { providers: { local: { model: "llama", base_url: "http://127.0.0.1:1234/v1" } } } }"##,
+        );
+        crate::project_trust::grant(tmp.path()).unwrap();
+        let cfg = Config::load_layered_from(&proj, None).unwrap();
+        assert_eq!(cfg.scripting.trust_decision, "trust");
+        assert_eq!(cfg.llm.providers["local"].base_url.as_deref(), Some("http://127.0.0.1:1234/v1"));
+        assert!(cfg.quarantined.is_empty());
+    }
+
+    #[test]
+    fn global_layer_privileged_keys_are_never_filtered() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj = project_with(tmp.path(), r##"{ scripting: { trust_decision: "trust" } }"##);
+        let gdir = tmp.path().join("global");
+        write(&gdir.join("config.hjson"), r##"{ scripting: { fs_unsandboxed: true }, editor: { tts: { binary_path: "/opt/piper/piper" } } }"##);
+        let cfg = Config::load_layered_from(&proj, Some(&gdir)).unwrap();
+        // The project's grant was dropped; the author's own global choices stand.
+        assert_eq!(cfg.scripting.trust_decision, "ask");
+        assert!(cfg.scripting.fs_unsandboxed);
+        assert_eq!(cfg.editor.tts.binary_path.as_deref(), Some("/opt/piper/piper"));
+        assert_eq!(cfg.quarantined.len(), 1);
+    }
+
+    #[test]
+    fn a_project_repeating_the_defaults_is_not_quarantined() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj = project_with(tmp.path(), DEFAULT_PROJECT_CONFIG);
+        let cfg = Config::load_layered_from(&proj, None).unwrap();
+        assert!(cfg.quarantined.is_empty(), "{:?}", cfg.quarantined);
     }
 
     #[test]

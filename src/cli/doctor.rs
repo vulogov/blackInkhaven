@@ -519,6 +519,22 @@ pub fn report(project: &Path) -> Result<String> {
         };
         kv(out, "trust", outcome_label);
         kv(out, "trust_decision (HJSON)", &cfg.scripting.trust_decision);
+        // 3.23 — privileged keys the (untrusted) project set and the loader
+        // dropped. Empty is the normal case; a list means inkhaven.hjson is
+        // asking for more than an unaudited project gets.
+        if cfg.quarantined.is_empty() {
+            kv(out, "quarantined keys", "none");
+        } else {
+            kv(out, "quarantined keys", &cfg.quarantined.len().to_string());
+            for q in &cfg.quarantined {
+                pl!(out, "      · {q}");
+            }
+            scripting_notes.push(format!(
+                "inkhaven.hjson sets {} privileged key(s) this project is not trusted to set; they are                  ignored. {}",
+                cfg.quarantined.len(),
+                crate::project_trust::REMEDY
+            ));
+        }
         let bootstrap = cfg.scripting.bootstrap.trim();
         let hooks_in_bootstrap = bootstrap.matches("\"hook.").count();
         kv(

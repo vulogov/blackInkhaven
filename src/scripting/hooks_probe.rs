@@ -67,6 +67,9 @@ fn hooks_probe() {
         let layout = ProjectLayout::new(tmp.path());
         layout.create_layout().unwrap();
         cfg.save(&layout.config_path()).unwrap();
+        // 3.23 — the HJSON value alone no longer grants trust on reload; the
+        // author's marker does.
+        crate::project_trust::grant(tmp.path()).unwrap();
         let store = Store::open(layout.clone(), &cfg).expect("open store");
         let root = tmp.path();
 

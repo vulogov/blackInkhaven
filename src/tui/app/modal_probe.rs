@@ -267,6 +267,10 @@ pub(super) fn probe_app_with(tweak: impl FnOnce(&mut Config)) -> (tempfile::Temp
     let layout = ProjectLayout::new(tmp.path());
     layout.create_layout().unwrap();
     cfg.save(&layout.config_path()).unwrap();
+    // 3.23 — a probe authored this project; mark it trusted so a tweak that
+    // sets a privileged key (project trust for the hooks probe) survives any
+    // config reload through the trust boundary.
+    crate::project_trust::grant(tmp.path()).unwrap();
     let store = Store::open(layout.clone(), &cfg).expect("open store");
     let h = Hierarchy::load(&store).unwrap();
     let book = store

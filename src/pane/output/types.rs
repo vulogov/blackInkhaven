@@ -117,6 +117,9 @@ pub mod kinds {
     /// first reader (confusion, attention dip, put-down risk, unpaid setup,
     /// scene/sequel arrhythmia, and the LLM first-read). Concern → Warning, else Info.
     pub const LECTOR: &str = "lector";
+    /// 3.23 — the config trust boundary: privileged `inkhaven.hjson` keys the
+    /// loader ignored because the project is not trusted.
+    pub const SECURITY: &str = "security";
 }
 
 /// Visual / priority class (RFC §7.4).

@@ -385,12 +385,9 @@ pub(crate) fn trust_decision(policy: &Policy, project_root: &std::path::Path) ->
 /// line `trust` (case-insensitive).  Any other
 /// state is "not trusted".
 fn read_trust_file(project_root: &std::path::Path) -> bool {
-    let path = project_root.join(".inkhaven").join("trust");
-    let Ok(body) = std::fs::read_to_string(&path) else {
-        return false;
-    };
-    body.lines()
-        .any(|line| line.trim().eq_ignore_ascii_case("trust"))
+    // 3.23 — one marker, one reader: the same file now also lifts the
+    // config trust boundary (`crate::project_trust`).
+    crate::project_trust::is_trusted(project_root)
 }
 
 #[cfg(test)]

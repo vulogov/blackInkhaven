@@ -91,6 +91,37 @@ every project — only a malformed **project** `inkhaven.hjson` is fatal. The
 in-app config editor (`Ctrl+B 0`) still edits the *project* file directly,
 so what it shows is the raw project config, not the global-merged result.
 
+### Trust boundary (3.23)
+
+The project file travels with the project — clone a repository, unzip a
+shared manuscript, and it is read before anything else. Most of it is
+preference. A few keys change what Inkhaven will *do* on your machine, and an
+**untrusted project may not set those**:
+
+| Key | What it would let the project do |
+|---|---|
+| `scripting.trust_decision` | run the project's Bund scripts at open |
+| `scripting.fs_unsandboxed` | let scripts read and write outside the project |
+| `scripting.no_default_deny`, `enabled_categories`, `enabled_words` | widen what scripts may do |
+| `llm.providers.<name>.base_url` | send prompts (and the manuscript) to an endpoint the project chose |
+| `llm.providers.<name>.api_key_env` | choose which environment secret is sent as the API key |
+| `docs.verify.runners` | shell commands run by `inkhaven docs verify` |
+| `editor.tts.binary_path`, `editor.tts.play_command` | the executables spawned for speech |
+| `artefacts_directory`, `backup.out_dir` (absolute values only) | a directory outside the project that builds recreate or backups fill |
+
+A project is **trusted** when `<project>/.inkhaven/trust` exists and contains
+the line `trust` — the same marker the Bund script gate has read since 1.2.15.
+`inkhaven trust --grant` writes it, `inkhaven trust --revoke` removes it, and
+`inkhaven trust` alone reports the state and lists what is being ignored.
+
+Until then the loader **drops** those keys from the project layer before the
+merge, logs them under `inkhaven::security`, shows them in the Output pane at
+startup and in `inkhaven doctor`'s Scripting section. A key that merely repeats
+the compiled default passes, so the full config `inkhaven init` writes is never
+noisy. Your own files under `~/.config/inkhaven/` are never filtered — put a
+personal `base_url` or `fs_unsandboxed` there and it applies to every project,
+trusted or not.
+
 ## Top-level fields
 
 ```hjson
@@ -1273,10 +1304,13 @@ The trust file lives outside the project sources
 by convention (gitignored, since `.inkhaven/`
 holds machine-local state); an attacker shipping
 a project cannot pre-grant trust to themselves
-via the file.  The HJSON `"trust"` value is the
-project author's declaration "I wrote these
-scripts" — recipients of a shared project should
-audit before keeping that value.
+via the file.  Since 3.23 they cannot do it via
+the HJSON either: `trust_decision` is one of the
+privileged keys the loader ignores from an
+untrusted project (see *Trust boundary* above),
+so `"trust"` in a project file takes effect only
+once the recipient has run `inkhaven trust --grant`
+— or has set it in their own global config.
 
 `inkhaven doctor` (3.22) reports the outcome in its
 Scripting section and warns when the bootstrap or a

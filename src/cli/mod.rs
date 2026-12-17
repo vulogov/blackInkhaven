@@ -684,6 +684,23 @@ pub enum Command {
         min_count: usize,
     },
 
+    /// 3.23 — the project trust boundary. Without flags, report
+    /// whether this project is trusted (`<project>/.inkhaven/trust`)
+    /// and list the privileged `inkhaven.hjson` keys the loader is
+    /// ignoring because it is not: script trust and sandbox width,
+    /// provider `base_url` / `api_key_env`, docs-verify runners, TTS
+    /// binaries, absolute artefact and backup directories. `--grant`
+    /// writes the marker after you have audited the config and the
+    /// Scripts book; `--revoke` removes it. The same marker gates
+    /// Bund script auto-load.
+    Trust {
+        /// Trust this project: write `.inkhaven/trust`.
+        #[arg(long, conflicts_with = "revoke")]
+        grant: bool,
+        /// Withdraw trust: remove `.inkhaven/trust`.
+        #[arg(long)]
+        revoke: bool,
+    },
     /// Print a health report for the inkhaven install (1.2.5+).
     /// Three sections: binary (version + typst engine + font
     /// counts + package cache), project (when run inside an
@@ -7262,6 +7279,7 @@ impl Cli {
                     PhonemesCommand::Status => poetry::phonemes_status().map_err(Into::into),
                 },
             },
+            Command::Trust { grant, revoke } => crate::project_trust::cli(&project, grant, revoke),
             Command::Doctor { voices, tts_test, filter_words_snippet, scan, json, class, autofix, yes } => {
                 if filter_words_snippet {
                     doctor::run_filter_words_snippet().map_err(Into::into)

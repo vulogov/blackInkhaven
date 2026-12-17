@@ -91,6 +91,7 @@ mod submission_gen;
 mod submissions;
 mod project;
 mod project_lock;
+mod project_trust;
 mod scripting;
 mod scrivener;
 mod storage;

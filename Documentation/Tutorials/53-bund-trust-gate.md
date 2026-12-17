@@ -65,10 +65,25 @@ This is convenient because the decision rides along with
 the project — if you `git clone` your manuscript on a new
 machine, the scripts work immediately.
 
-**Trade-off:** the HJSON is part of the project files.  If
-you share the project later (a `.zip`, a public repo), the
-recipient inherits your trust declaration.  They should
-either remove or audit it before opening.
+**Since 3.23 this is no longer unconditional.** The HJSON is
+part of the project files, so a recipient of your `.zip` or
+repository would inherit the declaration — which is exactly
+what a hostile project would ship.  The loader therefore
+treats `trust_decision` (and the other privileged keys, see
+`CONFIGURATION.md` § *Trust boundary*) as something an
+**untrusted** project may not set: the value is ignored
+until the person opening the project runs
+
+```bash
+$ inkhaven trust --grant
+```
+
+which writes the same `.inkhaven/trust` marker as Option B.
+For you, on your own machine, Option A therefore means
+"Option B plus a declaration in the file"; for a recipient it
+means nothing until they decide.  `inkhaven trust` with no
+flag shows the current state and what is being ignored;
+`inkhaven trust --revoke` withdraws trust again.
 
 ### Option B: Trust file marker
 
@@ -119,7 +134,10 @@ Things to look for when auditing a script:
   like `ink.tree.delete`, `ink.paragraph.save`,
   `ink.ai.send`, `ink.editor.replace_all` are all gated
   default-deny.  If the project's HJSON enables those
-  categories, scripts can use them.
+  categories, scripts can use them — but since 3.23 only
+  once *you* have trusted the project: `enabled_categories`,
+  `enabled_words`, `no_default_deny` and `fs_unsandboxed`
+  are ignored from an untrusted project's config.
 
 If anything looks suspicious, leave the trust gate engaged.
 The TUI works without the scripts; they're an enhancement,
@@ -174,6 +192,8 @@ write.
 
 * [Tutorial 51 — Crash report writer and recover](51-crash-report-and-recover.md)
 * [Tutorial 52 — Health monitor and doctor scan](52-health-and-doctor.md)
+* `Documentation/CONFIGURATION.md` § *Trust boundary (3.23)* —
+  the full list of privileged keys and `inkhaven trust`
 * `Documentation/SECURITY_WARNING.md` — risk disclosure
 * `Documentation/RELEASE_NOTES/1.2.15.md` — Phase S.6
   (security hardening)
