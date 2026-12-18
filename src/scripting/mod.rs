@@ -352,6 +352,16 @@ pub(crate) enum TrustOutcome {
     Deny,
 }
 
+/// 3.23 (audit S2) — the one-line form of [`trust_decision`] for callers that
+/// hold a project root and want "may project-authored Bund run right now?":
+/// the active policy's `trust_decision` plus the `.inkhaven/trust` marker.
+/// Used by the editor before it evaluates a `bund:` snippet, whose program
+/// comes from the project's `inkhaven.hjson`.
+pub(crate) fn scripts_trusted_for(project_root: &std::path::Path) -> bool {
+    let policy = POLICY.get().cloned().unwrap_or_default();
+    matches!(trust_decision(&policy, project_root), TrustOutcome::Trusted)
+}
+
 /// Decide whether to auto-load scripts in this
 /// project.  HJSON `trust_decision` is the
 /// override; absent or `"ask"` falls back to the

@@ -1663,6 +1663,21 @@ impl super::App {
         //     stash tail.
         let plan = super::super::snippets::analyse(body, &ctx);
 
+        // 3.23 (audit S2) — a `bund:` snippet is a program from the project's
+        // `inkhaven.hjson`. It runs under the same trust decision as the
+        // project's Script nodes and bootstrap: not trusted → nothing is
+        // evaluated, the trigger text stays, the status line says why.
+        if let super::super::snippets::ExpansionPlan::Literal(s) = &plan {
+            if s.starts_with("\x00bund:")
+                && !crate::scripting::scripts_trusted_for(self.store.project_root())
+            {
+                self.status = "bund snippet not run — this project is not trusted \
+                               (run `inkhaven trust --grant` after auditing inkhaven.hjson)"
+                    .to_string();
+                return;
+            }
+        }
+
         // Mutate the textarea: delete trigger chars
         // backward from `cursor_col - 1`.  The
         // triggering non-word char at

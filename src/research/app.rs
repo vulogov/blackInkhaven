@@ -4559,7 +4559,7 @@ impl ResearchApp {
             let new_slug = thread::thread_slug(name);
             // 3.23 — never overwrite another thread's file (and then delete our
             // own): a rename onto an existing slug is refused.
-            if new_slug != old_slug && ResearchThread::path(&self.layout, &new_slug).exists() {
+            if new_slug != old_slug && ResearchThread::path(&self.layout, &new_slug).map(|p| p.exists()).unwrap_or(false) {
                 self.status_message = Some(format!("a thread named `{name}` already exists"));
                 return;
             }

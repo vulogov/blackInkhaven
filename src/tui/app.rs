@@ -2766,6 +2766,8 @@ mod dirty_probe;
 #[cfg(test)]
 mod undo_probe;
 #[cfg(test)]
+mod snippet_probe;
+#[cfg(test)]
 mod comments_probe;
 
 /// The next rung in the leaf-type morph cycle (`t`/`T` in the Tree pane, and
