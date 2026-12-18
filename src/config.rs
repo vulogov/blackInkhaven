@@ -5339,8 +5339,13 @@ pub struct WebConfig {
     pub enabled: bool,
     /// `tavily` | `searxng` | `none`.
     pub provider: String,
-    /// API key (Tavily).
+    /// API key (Tavily). 3.23 — prefer `api_key_env`: a key written here is
+    /// copied into every backup zip and every clone of the project.
     pub api_key: String,
+    /// Environment variable that holds the Tavily key (default
+    /// `TAVILY_API_KEY`). When set in the environment it takes precedence
+    /// over `api_key`.
+    pub api_key_env: String,
     /// Base URL of a SearXNG instance (e.g. `https://searx.example.org`).
     pub endpoint: String,
     /// Max results to retrieve.
@@ -5359,11 +5364,28 @@ impl Default for WebConfig {
             enabled: false,
             provider: "none".to_string(),
             api_key: String::new(),
+            api_key_env: "TAVILY_API_KEY".to_string(),
             endpoint: String::new(),
             max_results: 5,
             fetch: true,
             pipeline: "chat".to_string(),
         }
+    }
+}
+
+impl WebConfig {
+    /// The Tavily key to send: the `api_key_env` variable when it is set and
+    /// non-empty, else the `api_key` field.
+    pub fn resolved_api_key(&self) -> String {
+        let env_name = self.api_key_env.trim();
+        if !env_name.is_empty() {
+            if let Ok(v) = std::env::var(env_name) {
+                if !v.trim().is_empty() {
+                    return v;
+                }
+            }
+        }
+        self.api_key.clone()
     }
 }
 

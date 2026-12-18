@@ -26,6 +26,7 @@ mod app;
 mod chat;
 mod command;
 pub(crate) mod deadlinks;
+pub(crate) mod netguard;
 mod extract;
 pub(crate) mod factcheck;
 mod facts_tree;
@@ -366,9 +367,9 @@ pub(crate) fn run(project: &Path, inv: ResearchInvocation) -> Result<()> {
     let hierarchy = Hierarchy::load(&store).map_err(anyhow::Error::from)?;
 
     // R3-D — re-import any synced folder whose newest file changed since last sync.
-    reimport_changed_folders(&layout, &cfg, &store);
+    let sync_notice = reimport_changed_folders(&layout, &cfg, &store);
 
-    launch_tui(layout, cfg, store, hierarchy, inv.thread)
+    launch_tui(layout, cfg, store, hierarchy, inv.thread, sync_notice)
 }
 
 /// R3-D — `--sync <folder>`: import the folder now and, only once that succeeded,
@@ -387,18 +388,47 @@ fn sync_cli(layout: &ProjectLayout, cfg: &Config, store: &Store, folder: &str) -
 /// R3-D — on launch, re-import registered folders whose newest importable file is
 /// newer than the last sync (idempotent; folder import refreshes same-named
 /// sources). Best-effort — never blocks launch.
-fn reimport_changed_folders(layout: &ProjectLayout, cfg: &Config, store: &Store) {
+///
+/// 3.23 (audit S4) — the manifest is a sidecar that travels with the project,
+/// so in a project that is not trusted (`inkhaven trust`) only folders inside
+/// the project tree are re-imported automatically; a folder elsewhere on the
+/// machine is skipped and reported, and `inkhaven research --sync <folder>`
+/// imports it again on request. A trusted project re-imports every folder.
+/// Returns a status line for the TUI when something was skipped.
+fn reimport_changed_folders(layout: &ProjectLayout, cfg: &Config, store: &Store) -> Option<String> {
     let manifest = sync::SyncManifest::load(layout);
+    let trusted = crate::project_trust::is_trusted(&layout.root);
+    let root = layout.root.canonicalize().unwrap_or_else(|_| layout.root.clone());
+    let mut skipped: Vec<String> = Vec::new();
     for (abs, last_sync) in &manifest.folders {
         let path = std::path::Path::new(abs);
         if !path.is_dir() {
             continue;
         }
-        if sync::newest_mtime(path) > *last_sync {
-            if app::import_cli(layout, cfg, store, abs).is_ok() {
-                sync::SyncManifest::mark_synced(layout, abs, chrono::Utc::now().timestamp());
-            }
+        if sync::newest_mtime(path) <= *last_sync {
+            continue;
         }
+        if !trusted && !sync::folder_is_inside(path, &root) {
+            tracing::warn!(
+                target: "inkhaven::security",
+                "research sync: `{abs}` changed but lies outside an untrusted project — not re-imported \
+                 (run `inkhaven research --sync {abs:?}` or `inkhaven trust --grant`)"
+            );
+            skipped.push(abs.clone());
+            continue;
+        }
+        if app::import_cli(layout, cfg, store, abs).is_ok() {
+            sync::SyncManifest::mark_synced(layout, abs, chrono::Utc::now().timestamp());
+        }
+    }
+    if skipped.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "{} synced folder(s) outside this untrusted project changed and were not re-imported — \
+             `inkhaven research --sync <folder>` to import, or `inkhaven trust --grant`",
+            skipped.len()
+        ))
     }
 }
 
@@ -411,6 +441,7 @@ fn launch_tui(
     store: Store,
     hierarchy: Hierarchy,
     thread: Option<String>,
+    initial_status: Option<String>,
 ) -> Result<()> {
     // The raw-mode / alternate-screen lifecycle + crash-restore hook are shared
     // with the other companion TUIs; only the picker + app wiring is ours.
@@ -420,6 +451,9 @@ fn launch_tui(
         match picker::resolve_thread(terminal, &layout, thread)? {
             Some(name) => {
                 let mut app = ResearchApp::new(layout, cfg, store, hierarchy, Some(name))?;
+                if initial_status.is_some() {
+                    app.status_message = initial_status;
+                }
                 app.run(terminal)
             }
             None => Ok(()),

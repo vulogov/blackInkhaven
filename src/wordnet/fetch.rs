@@ -73,8 +73,15 @@ pub async fn fetch(lang: &str) -> Result<WordNet, String> {
         format!("no wordnet source for `{lang}` — known languages: {known}")
     })?;
 
+    // 3.23 (audit S6) — bounded like the research fetchers: a connect/read
+    // timeout, a redirect budget, and a hard cap on the downloaded bytes (the
+    // mirror is trusted, but a stalled or runaway transfer must not hang the
+    // editor or fill memory). The decompressed text is capped too.
     let client = reqwest::Client::builder()
         .user_agent(concat!("inkhaven/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(std::time::Duration::from_secs(30))
+        .read_timeout(std::time::Duration::from_secs(60))
+        .redirect(reqwest::redirect::Policy::limited(5))
         .build()
         .map_err(|e| format!("http client: {e}"))?;
     let resp = client
@@ -84,10 +91,33 @@ pub async fn fetch(lang: &str) -> Result<WordNet, String> {
         .map_err(|e| format!("download {}: {e}", src.url))?
         .error_for_status()
         .map_err(|e| format!("download {}: {e}", src.url))?;
-    let bytes = resp.bytes().await.map_err(|e| format!("read body: {e}"))?;
+    let bytes = read_capped(resp, MAX_DOWNLOAD_BYTES).await.map_err(|e| format!("download {}: {e}", src.url))?;
 
     let xml = decompress(&bytes, &src.format)?;
     parse_lmf(&xml)
+}
+
+/// Largest compressed download accepted (the English WN-LMF `.xml.gz` is
+/// ~15 MiB; the OMW `.tar.xz` archives are smaller).
+const MAX_DOWNLOAD_BYTES: usize = 256 * 1024 * 1024;
+/// Largest decompressed WN-LMF document accepted.
+const MAX_XML_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+async fn read_capped(resp: reqwest::Response, max: usize) -> Result<Vec<u8>, String> {
+    use futures_util::StreamExt;
+    if resp.content_length().is_some_and(|len| len as usize > max) {
+        return Err(format!("body of {} bytes exceeds the {max}-byte cap", resp.content_length().unwrap_or(0)));
+    }
+    let mut stream = resp.bytes_stream();
+    let mut buf: Vec<u8> = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| format!("read body: {e}"))?;
+        if buf.len() + chunk.len() > max {
+            return Err(format!("body exceeds the {max}-byte cap"));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
 }
 
 /// Build a wordnet from a local WN-LMF file — the escape hatch for languages
@@ -119,7 +149,7 @@ fn decompress(bytes: &[u8], format: &Format) -> Result<String, String> {
 
 fn gunzip(bytes: &[u8]) -> Result<String, String> {
     use std::io::Read;
-    let mut decoder = flate2::read::GzDecoder::new(bytes);
+    let mut decoder = flate2::read::GzDecoder::new(bytes).take(MAX_XML_BYTES);
     let mut out = String::new();
     decoder.read_to_string(&mut out).map_err(|e| format!("gunzip: {e}"))?;
     Ok(out)
@@ -135,14 +165,14 @@ fn untar_xz(bytes: &[u8]) -> Result<String, String> {
         .map_err(|e| format!("xz decompress: {e}"))?;
     let mut archive = tar::Archive::new(std::io::Cursor::new(tar_bytes));
     for entry in archive.entries().map_err(|e| format!("read tar: {e}"))? {
-        let mut entry = entry.map_err(|e| format!("tar entry: {e}"))?;
+        let entry = entry.map_err(|e| format!("tar entry: {e}"))?;
         let is_xml = entry
             .path()
             .map(|p| p.extension().map(|e| e.eq_ignore_ascii_case("xml")).unwrap_or(false))
             .unwrap_or(false);
         if is_xml {
             let mut s = String::new();
-            entry.read_to_string(&mut s).map_err(|e| format!("read xml from tar: {e}"))?;
+            entry.take(MAX_XML_BYTES).read_to_string(&mut s).map_err(|e| format!("read xml from tar: {e}"))?;
             return Ok(s);
         }
     }

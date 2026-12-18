@@ -82,7 +82,16 @@ pub fn copy_assets(
     let assets = out_dir.join("assets");
     std::fs::create_dir_all(&assets)?;
     for (src, name) in collected {
-        let from = project_root.join(src);
+        // 3.23 (audit S6) — the source comes from `#image("…")` in paragraph
+        // prose; confine it to the project so an absolute or `..` path cannot
+        // copy an arbitrary host file into the published site.
+        let from = match crate::path_safety::resolve_within_str(project_root, src) {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::warn!(target: "inkhaven::html", "html: image `{src}` rejected — {e}");
+                continue;
+            }
+        };
         if from.exists() {
             let _ = std::fs::copy(&from, assets.join(name));
         } else {

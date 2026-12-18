@@ -24,7 +24,7 @@ pub(super) fn available(cfg: &WebConfig) -> bool {
         return false;
     }
     match cfg.provider.as_str() {
-        "tavily" => !cfg.api_key.trim().is_empty(),
+        "tavily" => !cfg.resolved_api_key().trim().is_empty(),
         "searxng" => !cfg.endpoint.trim().is_empty(),
         _ => false,
     }
@@ -42,8 +42,17 @@ pub(super) async fn search(cfg: WebConfig, query: String) -> Result<Vec<WebResul
 
 /// Tavily — one POST returns results with content inline (no separate fetch).
 async fn tavily(cfg: &WebConfig, query: &str) -> Result<Vec<WebResult>> {
+    if !cfg.api_key.trim().is_empty() {
+        // 3.23 (audit S7) — a key in inkhaven.hjson is in every backup zip and
+        // every copy of the project; `api_key_env` keeps it out of both.
+        tracing::warn!(
+            target: "inkhaven::security",
+            "research.web.api_key is stored in plaintext config — prefer the {} environment variable",
+            cfg.api_key_env
+        );
+    }
     let body = serde_json::json!({
-        "api_key": cfg.api_key,
+        "api_key": cfg.resolved_api_key(),
         "query": query,
         "max_results": cfg.max_results.max(1),
         "search_depth": "basic",
@@ -71,9 +80,10 @@ async fn searxng(cfg: &WebConfig, query: &str) -> Result<Vec<WebResult>> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(30))
         // SearXNG returns arbitrary result URLs which we then fetch; bound the
-        // redirect chain so a page can't bounce us to an internal address
-        // (169.254.169.254 / localhost / … — SSRF).
-        .redirect(reqwest::redirect::Policy::limited(5))
+        // redirect chain and refuse any hop to a non-public address
+        // (169.254.169.254 / localhost / … — SSRF). 3.23 (audit S5): the
+        // result URLs themselves pass `netguard::check_public_url` below.
+        .redirect(super::netguard::redirect_policy(5))
         .build()
         .map_err(|e| anyhow!("http client: {e}"))?;
     let resp = client
@@ -90,6 +100,10 @@ async fn searxng(cfg: &WebConfig, query: &str) -> Result<Vec<WebResult>> {
     results.truncate(cfg.max_results.max(1));
     if cfg.fetch {
         for r in results.iter_mut() {
+            if let Err(why) = super::netguard::check_public_url(&r.url).await {
+                tracing::warn!(target: "inkhaven::security", "/web: not fetching `{}`: {why}", r.url);
+                continue;
+            }
             if let Ok(page) = client.get(&r.url).send().await {
                 if let Some(html) = read_capped_text(page).await {
                     let text = html_to_text(&html);

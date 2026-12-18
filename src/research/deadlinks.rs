@@ -34,13 +34,20 @@ pub(crate) fn client() -> reqwest::Result<reqwest::Client> {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .user_agent("inkhaven-research (dead-source check)")
-        .redirect(reqwest::redirect::Policy::limited(5))
+        .redirect(super::netguard::redirect_policy(5))
         .build()
 }
 
 /// Classify a single web URL: `None` = reachable (or blocked/transient — not our
 /// call to flag); `Some(reason)` = confirmed dead.
 pub(crate) async fn check_web(client: &reqwest::Client, url: &str) -> Option<String> {
+    // 3.23 (audit S5) — a provenance URL naming a loopback / private / link-
+    // local address is not probed at all (and not reported dead: we did not
+    // look). The sweep must not become a scanner of the writer's own network.
+    if let Err(why) = super::netguard::check_public_url(url).await {
+        tracing::warn!(target: "inkhaven::security", "/deadsources: not checking `{url}`: {why}");
+        return None;
+    }
     match client.head(url).send().await {
         Ok(resp) => {
             // Some servers reject HEAD (405) — confirm with a GET before judging.

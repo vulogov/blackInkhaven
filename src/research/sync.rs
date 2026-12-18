@@ -60,6 +60,13 @@ impl SyncManifest {
     }
 }
 
+/// 3.23 (audit S4) — whether a synced folder lies inside the project tree
+/// (compared on real paths, so a symlink out of the project does not count as
+/// inside). `root` should already be canonical.
+pub(crate) fn folder_is_inside(folder: &Path, root: &Path) -> bool {
+    folder.canonicalize().map(|f| f.starts_with(root)).unwrap_or(false)
+}
+
 /// The manifest key for a folder: its canonical absolute path (the folder as
 /// given when it cannot be canonicalized).
 pub(crate) fn canonical_folder(folder: &str) -> String {
@@ -132,6 +139,27 @@ mod tests {
         assert_eq!(backups.len(), 1, "{backups:?}");
         assert_eq!(std::fs::read(dir.join(&backups[0])).unwrap(), b"{ not json");
         assert_eq!(SyncManifest::load(&layout).folders.len(), 1);
+    }
+
+    #[test]
+    fn folder_is_inside_compares_real_paths() {
+        let layout = tmp_layout("inside");
+        let root = layout.root.canonicalize().unwrap();
+        let inside = root.join("notes");
+        std::fs::create_dir_all(&inside).unwrap();
+        assert!(folder_is_inside(&inside, &root));
+        let outside = std::env::temp_dir().join(format!("resrch-sync-outside-{}", std::process::id()));
+        std::fs::create_dir_all(&outside).unwrap();
+        assert!(!folder_is_inside(&outside, &root));
+        assert!(!folder_is_inside(&root.join("missing"), &root), "a missing folder is not inside");
+        #[cfg(unix)]
+        {
+            let link = root.join("escape");
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            assert!(!folder_is_inside(&link, &root), "a symlink out of the project is outside");
+        }
+        let _ = std::fs::remove_dir_all(&outside);
     }
 
     #[test]
