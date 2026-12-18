@@ -43,6 +43,7 @@ together) plus `update_metadata`:
 | `target_words` | ✓ | Per-paragraph goal preserved. |
 | `content_type` | ✓ | `hjson` / `typst` flag preserved. |
 | `event` data | ✓ | Calendar timing + track + precision + linked paragraphs (timeline). |
+| inline comments | ✓ | (3.23) The `<stem>.comments.json` sidecar is removed with the file and written back beside the restored one. |
 
 The new paragraph gets a **fresh uuid**. Paragraph links from
 elsewhere that pointed at the OLD uuid stay broken; the status
