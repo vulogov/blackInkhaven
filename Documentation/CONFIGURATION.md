@@ -1407,6 +1407,29 @@ tells you the cast is thin; 50 named places
 across a 200-paragraph manuscript tells you
 the reader has a thicket to navigate.
 
+### `editor.show_citation_glyphs` (3.24+)
+
+Tree-pane citation glyphs on manuscript
+paragraphs: `◆` when the paragraph cites at
+least one Facts-book fact (`Ctrl+V @` → Tab, or
+`inkhaven research --cite`), `◇` when it carries
+a **checkable claim** — a number, a date, a known
+name beside one, the `/unsupported` detector —
+and cites nothing. Plain prose shows neither.
+On by default. The `◇` pass reads each visible
+paragraph once and is remembered until the
+paragraph's modified time moves; the `◆` set is
+one edge query, refreshed on reload and after a
+cite or uncite.
+
+```hjson
+{
+  editor: {
+    show_citation_glyphs: false
+  }
+}
+```
+
 ### `editor.show_facts_chip` (1.2.21+)
 
 Toggles a Facts chip in the status bar — `⚑<N>`,

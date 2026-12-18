@@ -526,7 +526,8 @@ A knowledge base decays; these tend it.
 - **`/stale [days]`** lists your **`model` / `web`** facts older than *N* days (default 90) — the ones
   whose grounding may have drifted — so you can re-verify or `/upgrade` them. Read-only. (R5-F.) Since
   3.23 the same reply has a second half — the manuscript paragraphs whose citations predate the text
-  they support (§9¾). From the shell: `inkhaven research --stale [days]`.
+  they support (§9¾), and since 3.24 it ends by pointing at `/drift`, which judges those flags
+  instead of just listing them. From the shell: `inkhaven research --stale [days]`.
 - **`/deadsources`** (alias `/deadlinks`) sweeps every URL a **`web`** fact recorded and every file a
   **`document`** fact was imported from, and reports the ones that no longer resolve — `HTTP 404`,
   `HTTP 410`, `unreachable`, `file missing`. It is deliberately conservative: a bot-block (403/429), a
@@ -733,6 +734,47 @@ rows. `/stale [days]` now has two halves: the aging `model` / `web` facts it alw
 **changed paragraphs** whose citations predate the text they support. Clear a flag by re-citing the
 fact (`Ctrl+V @` → Tab → Enter), which also refreshes the fingerprint, or by putting the text back.
 From the shell: `inkhaven research --stale [days]`; `inkhaven doctor` counts the flagged links.
+
+### The prose answers back (3.24)
+
+3.23 stored the link and flagged it. 3.24 makes the link **speak** — in the editor and in the
+research assistant.
+
+- **The fact card (editor).** `Ctrl+V =` with one cited fact opens the card at once; with several
+  it lists the Output rows as before, and **Enter** on a row opens the card for that fact (the
+  `research_stale` row that lands on save, and the `research_drift` row below, open it too). The
+  card shows the fact's text, its provenance (`wikidata: Q…`, `model · from query: …`, `computed ·
+  …`), the Sources `@key` it resolves to when there is one, how the link was made, and whether the
+  link is **in step with the paragraph** or **stale since** a date. Inside the card: **Enter** jumps
+  to the fact, **`r`** re-cites with the paragraph's current fingerprint and clears the flag, **`u`
+  twice** uncites (one `u` asks; any other key cancels; the last uncite closes the card), **`n`/`p`**
+  page through the paragraph's facts, `Esc` closes. The fact's text is read-only on the card — edit
+  it in the Facts book.
+- **Citation glyphs (tree pane).** `◆` on a paragraph that cites at least one fact; `◇` on a
+  paragraph that carries a **checkable claim** — a number, a date, a known name beside one, the
+  same detector `/unsupported` uses — and cites nothing. Plain prose gets nothing. On by default;
+  `editor.show_citation_glyphs: false` turns it off. The `◇` pass reads each visible paragraph once
+  and remembers the answer until the paragraph changes.
+- **`/drift [book|book/chapter|all]` — the stale link is judged, not just flagged.** It takes the
+  *changed paragraphs* half of `/stale`, reads each paragraph as it is now, and asks the Confront
+  judge once per paragraph how the prose relates to each fact it still cites. The reply is sorted
+  into: **still supported** (the prose still asserts the fact), **qualified** (with a caveat),
+  **tension**, **contradicts**, and **no longer claimed** (the paragraph does not make the claim any
+  more). Then:
+  - *contradicts* and *tension* are recorded at once as `Judged` stance edges on the paragraph —
+    the same edges `Ctrl+V ?` writes — and every *contradicts* lands as a **`research_drift`**
+    Warning row in the editor's Output pane, anchored to the paragraph; Enter opens the fact card;
+  - *still supported* links keep their flag until **you confirm**: the reply ends with *N
+    still-supported links keep the flag until you confirm*, **`y`** clears them (re-cites with the
+    current fingerprint), **`n`** or `Esc` keeps every flag. Nothing is cleared on the judge's word
+    alone;
+  - *no longer claimed* proposes an **uncite** and shows the command — it is never done for you.
+  One provider call per changed paragraph; the reply opens with the plan (paragraphs, links, calls)
+  while the first call runs, and a provider error stops the run with what was judged so far and
+  nothing cleared. From the shell: **`inkhaven research --drift [scope]`** judges and reports;
+  **`--auto-clear`** also refreshes the still-supported links; **`--dry-run`** prints the plan and
+  makes no call; `--json` for scripts. It exits non-zero when any link contradicts, so it can sit in
+  a pre-push hook beside `--deadsources`.
 
 ---
 

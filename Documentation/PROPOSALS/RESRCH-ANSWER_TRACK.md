@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | **Proposed 2026-12-18 for 3.24.0** · phases ANSWER-A … ANSWER-F · decisions D1–D5 open |
+| **Status** | **Proposed 2026-12-18 for 3.24.0** · phases ANSWER-A … ANSWER-F · decisions D1–D5 **confirmed 2026-12-18** (card on Enter; tiered endnote text + `strict`; `--citations` off by default with a config key; `/drift` clears on confirm / `--auto-clear`; deterministic nouns only, editable curated list, misses cached) · **ANSWER-A + ANSWER-C built 2026-12-18** |
 | **Builds on** | RESRCH-LOOP (the paragraph → fact `Cites` edge, fingerprints, `stale_since`, `/used`, `/unsupported`, `/about`, `/event`), RESRCH-5 (`/upgrade`, `/stale`), SCHOLAR P4 (the Confront judge), RESRCH-3 (`/wikidata`), SOURCING (`@key` + `.bib`), TIMELINE-1/2 (events, `linked_paragraphs`, `Calendar`), the export pipeline (Typst → Markdown / DOCX / TeX / HTML) |
 | **Theme** | 3.23.0 joined the corpus to the prose: a paragraph can cite a fact, the corpus can say where a fact is used, and a changed paragraph flags the facts under it. The link is stored but still mostly **mute** — the editor shows it as an Output row, the exporters do not know it exists, a stale flag only says "something changed", and nothing checks the prose against the world the facts describe. RESRCH-ANSWER makes the link **speak**: the fact behind a sentence opens as a card in the editor, every cited paragraph exports with its endnote and bibliography entry, a stale link is re-judged instead of merely flagged, the Timeline and Wikidata together catch anachronisms, and the whole health picture runs headless as one gate. |
 | **New runtime crates** | **none** · network only in ANSWER-D (Wikidata, keyless) and ANSWER-E (existing `/upgrade` adapters) · LLM only in ANSWER-C and ANSWER-E, both behind the existing cost gate |
@@ -54,7 +54,13 @@
 
 ## Phases
 
-### ANSWER-A — The fact card
+### ANSWER-A — The fact card — **✅ built 3.24.0-dev (`53416e05`)**
+Built as specified with two corrections from the code: the *outline* is the tree pane (the
+Heatmap is the writing-streak calendar, not a per-paragraph view, so the glyphs live in the tree
+only), and the `◇` pass is memoised per paragraph by `modified_at` with the claim detector built
+lazily, so the tree never scans the project on startup. `Modal::FactCard` (`src/tui/modal.rs`),
+`src/tui/app/fact_card.rs`, `draw_fact_card_modal`; the `facts_behind`, `research_stale` and
+`research_drift` Output rows all open the card. Probe `tui::app::answer_probe`.
 The fact behind a sentence, readable without leaving the paragraph.
 - `Enter` on a `FACTS_BEHIND` Output row opens **`Modal::FactCard`** (`src/tui/modal.rs`) instead
   of jumping: the fact's text (markdown-rendered through `render_markdown_cached`), its provenance
@@ -92,7 +98,12 @@ Every cited paragraph leaves the project with its evidence attached.
   with footnotes in the definition list; a DOCX fixture with a Word footnote; `keys` mode adds the
   `@key` once; `off` is byte-identical to today's output (regression guard over the export probe).
 
-### ANSWER-C — `/drift`: the stale link is judged, not just flagged
+### ANSWER-C — `/drift`: the stale link is judged, not just flagged — **✅ built 3.24.0-dev (`53416e05`)**
+`src/research/drift.rs` (pure candidates / verdicts / tally / report + the store writes),
+`/drift` in the research TUI (plan shown while the first call runs; findings recorded per
+paragraph as the judge answers; `y`/`n` confirm step for the clears — decision D4), headless
+`--drift [scope] [--auto-clear] [--dry-run] [--json]` (exit 1 on a contradiction). Stance edges
+are **added** beside Confront's, not replacing them. `/stale` ends with the `/drift` pointer.
 - `/drift [book|book/chapter|all]` (research TUI) and `inkhaven research --drift [scope]
   [--auto-clear] [--json]`: collect `stale_links` in scope, group by paragraph, read the current
   paragraph text, and run **one Confront call per paragraph** (`relate_system` + `relate_user` over
@@ -176,18 +187,20 @@ Every cited paragraph leaves the project with its evidence attached.
    sure wins.
 4. **ANSWER-F**, then **ANSWER-E** — both small once A–D exist.
 
-## Decisions — open
-- **D1 — what `Enter` does on a facts-behind row.** Proposed: opens the card (jump moves inside
+## Decisions — confirmed 2026-12-18
+
+All five confirmed as recommended; the text below keeps the alternatives that were weighed.
+- **D1 — what `Enter` does on a facts-behind row.** ✅ Opens the card. Proposed: opens the card (jump moves inside
   the card). Alternative: keep jump and add a second chord for the card; the free `Ctrl+V` keys
   are digits 3–9 and punctuation other than `? @ & # =`.
-- **D2 — endnote text.** Proposed: fact first sentence + provenance line, `@key` when resolvable.
+- **D2 — endnote text.** ✅ Tiered: `@key` when the fact resolves to a source, otherwise fact sentence + provenance; `--citations strict` drops facts without a source. Proposed: fact first sentence + provenance line, `@key` when resolvable.
   Alternative: `@key` only (silent when the fact has no Sources entry), which gives cleaner
   footnotes but loses model/computed facts entirely.
-- **D3 — default for `--citations`.** Proposed `off` (no export changes without asking).
+- **D3 — default for `--citations`.** ✅ `off`, plus `export.citations` in `inkhaven.hjson` so a project sets it once. Proposed `off` (no export changes without asking).
   Alternative: `keys` by default for projects that have a Sources book.
-- **D4 — `/drift` auto-clear.** Proposed: `agrees` clears only on confirm in the TUI and only with
+- **D4 — `/drift` auto-clear.** ✅ Confirm in the TUI, `--auto-clear` headless. Proposed: `agrees` clears only on confirm in the TUI and only with
   `--auto-clear` headless. Alternative: always clear on `agrees` (the judge is the point).
-- **D5 — anachronism noun sources.** Proposed: Glossary + World + cast + curated list + capitalised
+- **D5 — anachronism noun sources.** ✅ Deterministic only in 3.24.0; the curated list is extendable from a project file; the cache also stores misses; an LLM `--deep` pass is a later release. Proposed: Glossary + World + cast + curated list + capitalised
   phrases, nothing else. Alternative: an LLM pass to extract candidate terms per chapter (better
   recall, one call per chapter, non-deterministic).
 
