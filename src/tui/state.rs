@@ -146,6 +146,9 @@ pub(super) struct DeletedParagraphStash {
     /// restored so the author sees what came back.
     pub word_count: u64,
     pub content: Vec<u8>,
+    /// 3.23 (audit C4) — the raw `<stem>.comments.json` sidecar, when the
+    /// paragraph had one; removed with the file, written back on restore.
+    pub comments: Option<Vec<u8>>,
     pub tags: Vec<String>,
     pub linked_paragraphs: Vec<Uuid>,
     pub status: Option<String>,

@@ -2765,6 +2765,8 @@ mod save_cost_probe;
 mod dirty_probe;
 #[cfg(test)]
 mod undo_probe;
+#[cfg(test)]
+mod comments_probe;
 
 /// The next rung in the leaf-type morph cycle (`t`/`T` in the Tree pane, and
 /// `Ctrl+B M`). Single source of truth for both the single-node and bulk paths
@@ -23034,12 +23036,16 @@ impl App {
             None => None,
         };
         let before_id = pos.and_then(|i| siblings.get(i + 1).map(|n| n.id));
-        let content = node
-            .file
+        let abs = node.file.as_ref().map(|rel| self.layout.root.join(rel));
+        let content = abs
             .as_ref()
-            .map(|rel| self.layout.root.join(rel))
-            .and_then(|abs| std::fs::read(&abs).ok())
+            .and_then(|abs| std::fs::read(abs).ok())
             .unwrap_or_default();
+        // 3.23 (audit C4) — the comment sidecar goes with the file.
+        let comments = abs
+            .as_ref()
+            .map(|abs| crate::tui::comments::sidecar_path(abs))
+            .and_then(|p| std::fs::read(&p).ok());
         self.kill_ring.push_front(DeletedParagraphStash {
             parent_id: node.parent_id,
             anchor_id,
@@ -23048,6 +23054,7 @@ impl App {
             slug: node.slug.clone(),
             word_count: node.word_count,
             content,
+            comments,
             tags: node.tags.clone(),
             linked_paragraphs: node.linked_paragraphs.clone(),
             status: node.status.clone(),
@@ -23098,6 +23105,14 @@ impl App {
                 return Err((stash, e.to_string()));
             }
         };
+        // 3.23 (audit C4) — put the comment sidecar back beside the file.
+        if let (Some(bytes), Some(rel)) = (stash.comments.as_ref(), created.file.as_ref()) {
+            let sidecar = crate::tui::comments::sidecar_path(&self.layout.root.join(rel));
+            if let Err(e) = crate::io_atomic::write(&sidecar, bytes) {
+                tracing::warn!(target: "inkhaven::undo",
+                    "comments sidecar `{}` not restored: {e}", sidecar.display());
+            }
+        }
         // Restore the metadata (tags, linked_paragraphs,
         // status, target_words, event).
         let mut updated = created.clone();

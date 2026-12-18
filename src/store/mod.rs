@@ -2,7 +2,7 @@ pub mod graph;
 pub mod hierarchy;
 pub mod node;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::storage::{DocumentStorage, EmbeddingEngine, Model};
@@ -219,6 +219,55 @@ impl Drop for SyncBatch<'_> {
         if self.store.inner.release_sync() {
             if let Err(e) = self.store.sync() {
                 tracing::warn!(target: "inkhaven::store", "batch end: vector index flush failed: {e}");
+            }
+        }
+    }
+}
+
+/// 3.23 (audit C4) — the files that sit beside a paragraph and are keyed
+/// by its stem: today the inline-comment sidecar `<stem>.comments.json`.
+/// Every rename or removal of a paragraph's entry goes through
+/// `rename_with_companions` / `remove_companions` so these follow it.
+pub(crate) fn companion_paths(abs: &Path) -> Vec<PathBuf> {
+    vec![crate::tui::comments::sidecar_path(abs)]
+}
+
+/// Rename a node's filesystem entry and bring its companions along. The
+/// entry's rename is the operation and its error is the caller's; a
+/// companion that cannot follow is logged and left where it was (the prose
+/// is intact, `doctor --scan` can find it). Directories carry no
+/// companions — their sidecars live inside and move with them.
+fn rename_with_companions(old_abs: &Path, new_abs: &Path) -> std::io::Result<()> {
+    std::fs::rename(old_abs, new_abs)?;
+    if new_abs.is_dir() {
+        return Ok(());
+    }
+    for (o, n) in companion_paths(old_abs).into_iter().zip(companion_paths(new_abs)) {
+        if o == n || !o.exists() {
+            continue;
+        }
+        if let Err(e) = std::fs::rename(&o, &n) {
+            tracing::warn!(
+                target: "inkhaven::store",
+                "companion `{}` could not follow `{}`: {e}",
+                o.display(),
+                new_abs.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Remove a deleted paragraph's companions (best effort; see above).
+fn remove_companions(abs: &Path) {
+    for c in companion_paths(abs) {
+        if c.is_file() {
+            if let Err(e) = std::fs::remove_file(&c) {
+                tracing::warn!(
+                    target: "inkhaven::store",
+                    "companion `{}` could not be removed: {e}",
+                    c.display()
+                );
             }
         }
     }
@@ -1357,7 +1406,7 @@ symbol/motif proposals you can accept straight into this book.";
                     new_abs.display()
                 )));
             }
-            std::fs::rename(&old_abs, &new_abs)?;
+            rename_with_companions(&old_abs, &new_abs)?;
         }
 
         let new_rel = new_abs
@@ -1429,7 +1478,7 @@ symbol/motif proposals you can accept straight into this book.";
                         let new_rel = parent_rel.join(&new_name);
                         let new_abs = self.layout.root.join(&new_rel);
                         if old_abs != new_abs {
-                            if let Err(e) = std::fs::rename(&old_abs, &new_abs) {
+                            if let Err(e) = rename_with_companions(&old_abs, &new_abs) {
                                 // Don't surface a hard error here:
                                 // the metadata update can still
                                 // happen, and `inkhaven reindex`
@@ -1541,20 +1590,20 @@ symbol/motif proposals you can accept straight into this book.";
         let tmp_a = parent_dir.join(format!(".inkhaven-mv-a-{}", a.id.as_simple()));
         let tmp_b = parent_dir.join(format!(".inkhaven-mv-b-{}", b.id.as_simple()));
 
-        std::fs::rename(&a_old_abs, &tmp_a)?;
-        if let Err(e) = std::fs::rename(&b_old_abs, &tmp_b) {
+        rename_with_companions(&a_old_abs, &tmp_a)?;
+        if let Err(e) = rename_with_companions(&b_old_abs, &tmp_b) {
             // Roll back the first rename so we don't leave the project broken.
-            let _ = std::fs::rename(&tmp_a, &a_old_abs);
+            let _ = rename_with_companions(&tmp_a, &a_old_abs);
             return Err(Error::Io(e));
         }
-        if let Err(e) = std::fs::rename(&tmp_a, &a_new_abs) {
-            let _ = std::fs::rename(&tmp_a, &a_old_abs);
-            let _ = std::fs::rename(&tmp_b, &b_old_abs);
+        if let Err(e) = rename_with_companions(&tmp_a, &a_new_abs) {
+            let _ = rename_with_companions(&tmp_a, &a_old_abs);
+            let _ = rename_with_companions(&tmp_b, &b_old_abs);
             return Err(Error::Io(e));
         }
-        if let Err(e) = std::fs::rename(&tmp_b, &b_new_abs) {
-            let _ = std::fs::rename(&a_new_abs, &a_old_abs);
-            let _ = std::fs::rename(&tmp_b, &b_old_abs);
+        if let Err(e) = rename_with_companions(&tmp_b, &b_new_abs) {
+            let _ = rename_with_companions(&a_new_abs, &a_old_abs);
+            let _ = rename_with_companions(&tmp_b, &b_old_abs);
             return Err(Error::Io(e));
         }
 
@@ -1675,9 +1724,9 @@ symbol/motif proposals you can accept straight into this book.";
             if m.old_abs == m.new_abs {
                 continue;
             }
-            if let Err(e) = std::fs::rename(&m.old_abs, &m.tmp_abs) {
+            if let Err(e) = rename_with_companions(&m.old_abs, &m.tmp_abs) {
                 for j in renamed {
-                    let _ = std::fs::rename(&moves[j].tmp_abs, &moves[j].old_abs);
+                    let _ = rename_with_companions(&moves[j].tmp_abs, &moves[j].old_abs);
                 }
                 return Err(Error::Io(e));
             }
@@ -1695,16 +1744,16 @@ symbol/motif proposals you can accept straight into this book.";
                     m.new_abs.display()
                 )))
             } else {
-                std::fs::rename(&m.tmp_abs, &m.new_abs).err().map(Error::Io)
+                rename_with_companions(&m.tmp_abs, &m.new_abs).err().map(Error::Io)
             };
             if let Some(e) = failed {
                 // Undo: finished entries back to their temporary names, then
                 // every temporary name back to the original.
                 for &j in &finalised {
-                    let _ = std::fs::rename(&moves[j].new_abs, &moves[j].tmp_abs);
+                    let _ = rename_with_companions(&moves[j].new_abs, &moves[j].tmp_abs);
                 }
                 for &j in &renamed {
-                    let _ = std::fs::rename(&moves[j].tmp_abs, &moves[j].old_abs);
+                    let _ = rename_with_companions(&moves[j].tmp_abs, &moves[j].old_abs);
                 }
                 return Err(e);
             }
@@ -1826,7 +1875,7 @@ symbol/motif proposals you can accept straight into this book.";
         if let Some(parent_dir) = new_abs.parent() {
             std::fs::create_dir_all(parent_dir)?;
         }
-        std::fs::rename(&old_abs, &new_abs)?;
+        rename_with_companions(&old_abs, &new_abs)?;
 
         let new_rel_str = new_rel
             .strip_prefix(&self.layout.root)
@@ -2171,7 +2220,7 @@ symbol/motif proposals you can accept straight into this book.";
                     .with_extension(&node.image_ext.clone().unwrap_or_default()),
             );
         if abs_typ != abs_image && abs_typ.exists() {
-            let _ = std::fs::rename(&abs_typ, &abs_image);
+            let _ = rename_with_companions(&abs_typ, &abs_image);
         }
         // Update node.file to reflect the new extension.
         if let Some(rel) = node.file.as_ref() {
@@ -2227,6 +2276,7 @@ symbol/motif proposals you can accept straight into this book.";
             std::fs::remove_dir_all(&abs)?;
         } else if abs.is_file() {
             std::fs::remove_file(&abs)?;
+            remove_companions(&abs);
         }
         for id in ids {
             if let Err(e) = self.inner.delete_document(*id) {
@@ -2416,7 +2466,7 @@ symbol/motif proposals you can accept straight into this book.";
                     new_abs.display()
                 )));
             }
-            std::fs::rename(&old_abs, &new_abs)?;
+            rename_with_companions(&old_abs, &new_abs)?;
             let new_rel = new_abs
                 .strip_prefix(&self.layout.root)
                 .unwrap_or(&new_abs)

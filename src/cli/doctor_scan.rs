@@ -1164,9 +1164,6 @@ fn scan_corrupt_comments(
     let mut out: Vec<ScanFinding> = Vec::new();
     for node in hierarchy.iter() {
         let Some(rel) = node.file.as_ref() else { continue };
-        if !rel.ends_with(".typ") {
-            continue;
-        }
         let abs = layout.root.join(rel);
         let sidecar = sidecar_path_for(&abs);
         if !sidecar.exists() {
@@ -1193,15 +1190,12 @@ fn scan_corrupt_comments(
     out
 }
 
-/// `<file>.typ` → `<file>.typ.comments.json`.
-/// Mirrors the editor's `crate::tui::comments::
-/// sidecar_path` shape (the tui module is closed
-/// to non-tui callers, so we re-derive the same
-/// extension here).
+/// `<dir>/NN-slug.typ` → `<dir>/NN-slug.comments.json`: the editor's
+/// sidecar name. 3.23 (audit C4) — this used to append `.comments.json`
+/// to the full file name, a path the editor never writes, so the check
+/// could not find a sidecar at all.
 fn sidecar_path_for(typ_path: &Path) -> PathBuf {
-    let mut s = typ_path.as_os_str().to_os_string();
-    s.push(".comments.json");
-    PathBuf::from(s)
+    crate::tui::comments::sidecar_path(typ_path)
 }
 
 /// 1.2.15+ Phase D.2 — apply one finding's repair
@@ -1989,7 +1983,7 @@ mod tests {
     fn sidecar_path_appends_comments_json() {
         let p = std::path::Path::new("/tmp/x/foo.typ");
         let s = sidecar_path_for(p);
-        assert_eq!(s.to_string_lossy(), "/tmp/x/foo.typ.comments.json");
+        assert_eq!(s.to_string_lossy(), "/tmp/x/foo.comments.json");
     }
 
     #[test]

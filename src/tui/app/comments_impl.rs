@@ -356,7 +356,7 @@ impl App {
         );
     }
 
-    fn collect_all_comments_for_panel(&self) -> Vec<CommentsPanelEntry> {
+    pub(super) fn collect_all_comments_for_panel(&self) -> Vec<CommentsPanelEntry> {
         use crate::store::node::NodeKind;
         let mut out: Vec<CommentsPanelEntry> = Vec::new();
         for node in self.hierarchy.iter() {

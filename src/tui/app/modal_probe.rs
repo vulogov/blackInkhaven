@@ -715,6 +715,7 @@ fn modal_probe() {
                     slug: format!("stash-{i}"),
                     word_count: 3,
                     content: format!("= Stash {i}\n\nbody {i}\n").into_bytes(),
+                    comments: None,
                     tags: vec![],
                     linked_paragraphs: vec![],
                     status: None,
