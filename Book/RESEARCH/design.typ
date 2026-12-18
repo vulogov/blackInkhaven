@@ -11,7 +11,7 @@
 #let book_subtitle = "Researching Fiction and Non-Fiction with Inkhaven's Research Assistant"
 #let book_author   = "Vladimir Ulogov"
 #let book_year     = "2026"
-#let book_version  = "Inkhaven 3.0.0"
+#let book_version  = "Inkhaven 3.23.0"
 
 // ── Palette — warm paper, cool ink, restrained accents ──────────────
 #let ink_black   = rgb("#1a1a1a")
@@ -402,11 +402,36 @@
     dnode((0, 0), [*Acquire*\ ask · search · import]),
     dnode((1, 0), [*Cross-check*\ triangulate · refute]),
     dnode((1, 1), [*Maintain*\ upgrade · staleness]),
-    dnode((0, 1), [*Compose*\ synthesize · bibliography], fill: ink_recap_bg),
+    dnode((0, 1), [*Compose*\ synthesize · cite · bibliography], fill: ink_recap_bg),
     edge((0, 0), (1, 0), "->"), edge((1, 0), (1, 1), "->"),
     edge((1, 1), (0, 1), "->"), edge((0, 1), (0, 0), "->", stroke: (dash: "dashed")),
   ))
   figure_note[The corpus you build is not a dead pile of notes — it is checked, kept fresh, and composed back out.]
+  v(3mm)
+}
+
+// Chapter 18 — the loop closed: a manuscript paragraph cites a fact, and the
+// corpus answers back (what rests on it, what rests on nothing, what to
+// research next, what went stale, what a name touches).
+#let cite_loop() = {
+  v(3mm)
+  align(center, diagram(
+    spacing: (16mm, 6mm),
+    dnode((0, 0), [*Manuscript*\ a paragraph with a claim], fill: ink_call_bg),
+    dnode((2, 0), [*Facts book*\ the fact it rests on]),
+    dnode((1, 1), [*`/stale`*\ the prose moved: re-cite], fill: ink_recap_bg),
+    dnode((0, 2.2), [*`/unsupported`*\ claims with no fact], fill: ink_call_bg),
+    dnode((1, 2.2), [*`/questions`*\ → `--batch` → new facts]),
+    dnode((2, 2.2), [*`/used` · `/about`*\ who rests on what]),
+    edge((0, 0), (2, 0), "<->", label: [cites: `Ctrl+V @` Tab · lists: `Ctrl+V =`], label-side: left),
+    edge((0, 0), (1, 1), "->", stroke: (dash: "dashed")),
+    edge((1, 1), (2, 0), "->", stroke: (dash: "dashed")),
+    edge((0, 0), (0, 2.2), "->"),
+    edge((0, 2.2), (1, 2.2), "->"),
+    edge((1, 2.2), (2, 0), "->"),
+    edge((2, 0), (2, 2.2), "->"),
+  ))
+  figure_note[The manuscript joins the loop: it cites, it is asked what rests on nothing, and its edits flag the citations they disturb.]
   v(3mm)
 }
 

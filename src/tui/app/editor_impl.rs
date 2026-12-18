@@ -330,6 +330,10 @@ impl super::App {
         // doesn't try to rescue stale content.
         crate::crash::context().clear_mirror(&doc.rel_path);
         doc.saved_lines = doc.textarea.lines().to_vec();
+        // 3.23 RESRCH-LOOP (LOOP-D) — flag cited facts the text drifted from.
+        if let Some(note) = super::note_cites_after_save(&self.store, &self.hierarchy, doc.id, &doc.saved_lines) {
+            self.status = note;
+        }
         // 1.2.7+ — restamp loaded_mtime so the external-
         // change watcher doesn't see our OWN save as a
         // "file changed under us" event.
@@ -663,6 +667,9 @@ impl super::App {
                 super::super::comments::CommentsFile::new()
             }
         };
+        // 3.23 RESRCH-LOOP — the `◆n` chip: how many facts this paragraph cites.
+        self.cited_count_cache =
+            crate::research::manuscript::cited_count(&self.store, &self.hierarchy, node.id);
         self.opened = Some(OpenedDoc {
             id: node.id,
             title: node.title.clone(),
@@ -838,15 +845,21 @@ impl super::App {
         // is the manuscript-prose save path — the
         // single most important durability surface in
         // inkhaven.
+        //
+        // 3.23 audit (C1) — every failure below leaves `doc.dirty` as it was
+        // and returns `Err`, so the callers that guard on the dirty bit (quit,
+        // open-another-paragraph, pane toggles) refuse to drop the buffer, and
+        // the ones that report errors can show this one.  The status line is
+        // set here too, for the fire-and-forget callers.
         if let Err(e) = crate::io_atomic::write(&abs, body.as_bytes()) {
-            self.status = format!("write {}: {e}", abs.display());
-            return Ok(());
+            self.status = format!("write {}: {e} — buffer kept, Ctrl+S to retry", abs.display());
+            return Err(anyhow::anyhow!("write {}: {e}", abs.display()));
         }
 
         let id = doc.id;
         let Some(mut node) = self.hierarchy.get(id).cloned() else {
             self.status = format!("node {id} missing from hierarchy — try reopening the TUI");
-            return Ok(());
+            return Err(anyhow::anyhow!("paragraph {id} missing from hierarchy"));
         };
 
         // If this paragraph still has the placeholder title, derive a real one
@@ -898,8 +911,11 @@ impl super::App {
             .store
             .update_paragraph_content(&mut node, body.as_bytes())
         {
-            self.status = format!("store update failed: {e}");
-            return Ok(());
+            // The bytes are on disk but the store (and so search, word
+            // counts, snapshots) is stale: keep the buffer dirty so the next
+            // save retries the store side.
+            self.status = format!("written to disk but store update failed: {e} — buffer kept, Ctrl+S to retry");
+            return Err(anyhow::anyhow!("store update failed: {e}"));
         }
         // 1.8.32+ hardening — the paragraph content is already durable (the
         // metadata/blob write above fsyncs per commit); flush the derived vector
@@ -920,6 +936,10 @@ impl super::App {
         doc.saved_lines = doc.textarea.lines().to_vec();
         doc.correction_baseline = None;
         doc.last_activity = std::time::Instant::now();
+        // 3.23 RESRCH-LOOP (LOOP-D) — flag cited facts the text drifted from.
+        if let Some(note) = super::note_cites_after_save(&self.store, &self.hierarchy, doc.id, &doc.saved_lines) {
+            self.status = note;
+        }
         // Restamp loaded_mtime so `tick_external_change_check` on the
         // next loop iteration doesn't mistake our OWN save for an
         // external file edit and trigger a clean-reload (which would
@@ -1047,6 +1067,32 @@ impl super::App {
         match Hierarchy::load(&self.store) {
             Ok(h) => {
                 self.hierarchy = h;
+                // 3.23 audit (C1) — the open documents carry the title and
+                // on-disk path of their node; a rename, move or type
+                // conversion elsewhere in the tree changes both, and a later
+                // save through a stale `rel_path` would recreate the old file.
+                // Re-resolve every open document by id here, the one place
+                // every tree mutation already passes through.
+                for doc in [self.opened.as_mut(), self.secondary.as_mut()].into_iter().flatten() {
+                    let Some(node) = self.hierarchy.get(doc.id) else { continue };
+                    if node.title != doc.title {
+                        doc.title = node.title.clone();
+                    }
+                    if let Some(rel) = node.file.as_ref() {
+                        if *rel != doc.rel_path {
+                            let old = std::mem::replace(&mut doc.rel_path, rel.clone());
+                            // The crash-rescue mirror is keyed by path: move it.
+                            crate::crash::context().clear_mirror(&old);
+                            if doc.dirty {
+                                let (row, col) = doc.textarea.cursor();
+                                crate::crash::context().mirror_buffer(
+                                    rel.clone(),
+                                    crate::crash::DirtyMirror::new(doc.textarea.lines().join("\n"), row, col),
+                                );
+                            }
+                        }
+                    }
+                }
                 // Prune collapsed-state for nodes that no longer exist.
                 self.collapsed_nodes
                     .retain(|id| self.hierarchy.get(*id).is_some());
@@ -1065,16 +1111,24 @@ impl super::App {
                     self.tree_cursor = self.tree_cursor.min(self.rows.len() - 1);
                 }
                 // Lexicon depends on Places/Characters paragraph titles, so
-                // any hierarchy change is potentially a lexicon change. The
-                // recompute is cheap at literary scale (a few hundred names
-                // stemmed once per language).
-                let (lex, lang_index) =
-                    build_lexicon(&self.hierarchy, &self.cfg, &self.store);
-                self.lexicon = lex;
-                // 1.8.33+ hardening — a rebuilt lexicon invalidates the editor's
-                // per-row lexicon-hit cache (keyed on this generation).
-                self.lexicon_generation = self.lexicon_generation.wrapping_add(1);
-                self.language_entries = lang_index;
+                // any hierarchy change is potentially a lexicon change.
+                //
+                // 3.23 (audit P1) — but a save in the manuscript is not: the
+                // rebuild reads every dictionary entry through the store and
+                // re-parses the Mythology book's inventory into myth.duckdb,
+                // which made every Ctrl+S cost O(project). Fingerprint what
+                // the build reads and skip it while nothing there changed.
+                let fingerprint = super::super::lexicon_build::lexicon_fingerprint(&self.hierarchy, &self.cfg);
+                if fingerprint != self.lexicon_fingerprint {
+                    let (lex, lang_index) =
+                        build_lexicon(&self.hierarchy, &self.cfg, &self.store);
+                    self.lexicon = lex;
+                    // 1.8.33+ hardening — a rebuilt lexicon invalidates the editor's
+                    // per-row lexicon-hit cache (keyed on this generation).
+                    self.lexicon_generation = self.lexicon_generation.wrapping_add(1);
+                    self.language_entries = lang_index;
+                    self.lexicon_fingerprint = fingerprint;
+                }
                 // 1.8.24 — refresh the status-bar chip counts here (a tree change
                 // is the only thing that moves them) so the chips don't rescan the
                 // whole hierarchy on every idle repaint.
@@ -1608,6 +1662,21 @@ impl super::App {
         //     head, open the SnippetPicker modal,
         //     stash tail.
         let plan = super::super::snippets::analyse(body, &ctx);
+
+        // 3.23 (audit S2) — a `bund:` snippet is a program from the project's
+        // `inkhaven.hjson`. It runs under the same trust decision as the
+        // project's Script nodes and bootstrap: not trusted → nothing is
+        // evaluated, the trigger text stays, the status line says why.
+        if let super::super::snippets::ExpansionPlan::Literal(s) = &plan {
+            if s.starts_with("\x00bund:")
+                && !crate::scripting::scripts_trusted_for(self.store.project_root())
+            {
+                self.status = "bund snippet not run — this project is not trusted \
+                               (run `inkhaven trust --grant` after auditing inkhaven.hjson)"
+                    .to_string();
+                return;
+            }
+        }
 
         // Mutate the textarea: delete trigger chars
         // backward from `cursor_col - 1`.  The

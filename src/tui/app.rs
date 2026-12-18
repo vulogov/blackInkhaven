@@ -359,8 +359,12 @@ pub fn run(project: &Path) -> Result<()> {
     // a ~120 MB model, which takes long enough to look like a hang otherwise.
     let store_result = open_store_with_splash(&mut terminal, layout.clone(), cfg.clone());
 
-    let store = match store_result {
-        Ok(s) => s,
+    // 3.23 (audit P4) — one hierarchy snapshot carries the startup: the
+    // system-book seeding, the Prompts examples, the Script-node scan and
+    // `App::new` used to load every node again each (~9 loads before the
+    // first frame). It is reloaded only after a step that created nodes.
+    let (store, mut hierarchy) = match store_result {
+        Ok(pair) => pair,
         Err(StartupError::UserAborted) => {
             disable_raw_mode()?;
             execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
@@ -436,11 +440,13 @@ pub fn run(project: &Path) -> Result<()> {
     // first time they open the project under 1.2.6+. Gated
     // on `ai.reseed_prompt_examples` (default true).
     if cfg.ai.reseed_prompt_examples {
-        if let Err(e) = crate::cli::init::seed_prompt_examples(&cfg, &store) {
-            tracing::warn!(
+        match crate::cli::init::seed_prompt_examples_with(&cfg, &store, &hierarchy) {
+            Ok(true) => hierarchy = Hierarchy::load(&store).map_err(anyhow::Error::from)?,
+            Ok(false) => {}
+            Err(e) => tracing::warn!(
                 target: "inkhaven::tui::run",
                 "could not seed Prompts.book examples on open: {e}",
-            );
+            ),
         }
     }
 
@@ -454,11 +460,15 @@ pub fn run(project: &Path) -> Result<()> {
     // construction here so the bootstrap script runs and hook
     // lambdas are registered before the first store mutation
     // can fire a hook.
-    if let Err(e) = crate::scripting::init_adam() {
-        tracing::warn!("scripting init failed: {e}");
+    match crate::scripting::init_adam_with(Some(&hierarchy)) {
+        // Project Bund code ran (bootstrap / Script nodes) and may have
+        // touched the tree — take a fresh snapshot for the App.
+        Ok(true) => hierarchy = Hierarchy::load(&store).map_err(anyhow::Error::from)?,
+        Ok(false) => {}
+        Err(e) => tracing::warn!("scripting init failed: {e}"),
     }
 
-    let mut app = App::new(layout, cfg, store)?;
+    let mut app = App::new_with_hierarchy(layout, cfg, store, hierarchy)?;
     // 1.2.15+ Phase H.1 — attach the health-monitor
     // receiver (already spawned above, after the
     // crash context registered the project root).
@@ -2066,6 +2076,10 @@ pub(crate) struct App {
     /// allocations) every idle repaint (~5×/sec).
     glossary_counts_cache: (usize, usize, usize),
     facts_count_cache: usize,
+    /// 3.23 RESRCH-LOOP — how many Facts-book facts the open paragraph cites
+    /// (the `◆n` part of the facts chip). Refreshed on paragraph open and after a
+    /// cite; never per frame.
+    cited_count_cache: usize,
     /// 1.8.34 hardening — the banned-synonym (Glossary) style detector, cached so
     /// the editor doesn't rebuild it — a blocking `fs::read_to_string` per Glossary
     /// paragraph — on every repaint when style warnings are on. `None` means
@@ -2364,6 +2378,15 @@ pub(crate) struct App {
     /// `lexicon`.
     language_entries: super::lexicon_build::LanguageEntryIndex,
 
+    /// 3.23 (audit P1) — `lexicon_fingerprint` of the hierarchy + config the
+    /// current `lexicon` was built from. `reload_hierarchy` skips the rebuild
+    /// (and the myth-inventory refresh behind it) while this is unchanged.
+    lexicon_fingerprint: u64,
+
+    /// 3.23 (audit P1) — per-paragraph word-count cache behind
+    /// `compute_word_totals_now`, so a save re-reads one file, not the project.
+    word_totals: crate::progress::word_totals::WordTotalsCache,
+
     inference: Option<Inference>,
     /// Destination for the AI-pane `L` (lift) chord — set by the
     /// submission / structural-analysis generators so their finished output
@@ -2639,6 +2662,11 @@ pub(crate) struct App {
     /// (lines above the bottom pin); key handlers clamp to it so a jump to
     /// the top is one keypress away from scrolling back.
     chat_history_scroll_max: std::cell::Cell<usize>,
+    /// 3.23 (audit P2) — rendered-markdown cache keyed by the source text's
+    /// hash. The chat history, the AI pane's streaming response and the
+    /// Help pane all re-parsed their markdown on every frame (~25×/s while
+    /// a response streamed); a text that has not changed is now parsed once.
+    md_cache: std::cell::RefCell<std::collections::HashMap<u64, Vec<Line<'static>>>>,
 
     /// 3.9 — scroll for the split-view single-response AI view (non-Book scope),
     /// as a distance UP from the auto-bottom-pin: `0` = pinned to the newest
@@ -2744,6 +2772,18 @@ mod flows_probe;
 mod tui_hooks_probe;
 #[cfg(test)]
 mod progress_probe;
+#[cfg(test)]
+mod save_probe;
+#[cfg(test)]
+mod save_cost_probe;
+#[cfg(test)]
+mod dirty_probe;
+#[cfg(test)]
+mod undo_probe;
+#[cfg(test)]
+mod snippet_probe;
+#[cfg(test)]
+mod comments_probe;
 
 /// The next rung in the leaf-type morph cycle (`t`/`T` in the Tree pane, and
 /// `Ctrl+B M`). Single source of truth for both the single-node and bulk paths
@@ -3680,6 +3720,12 @@ fn chapter_first_paragraphs(
 
 impl App {
     fn new(layout: ProjectLayout, cfg: Config, store: Store) -> Result<Self> {
+        let hierarchy = Hierarchy::load(&store).map_err(anyhow::Error::from)?;
+        Self::new_with_hierarchy(layout, cfg, store, hierarchy)
+    }
+
+    /// 3.23 (audit P4) — `new` against a hierarchy the caller already loaded.
+    fn new_with_hierarchy(layout: ProjectLayout, cfg: Config, store: Store, hierarchy: Hierarchy) -> Result<Self> {
         // NARR-1 — captured before `cfg` is moved into the struct.
         let prose_ambient = cfg.prose.ambient;
         let keymap = Keymap::from_config(&cfg).map_err(anyhow::Error::from)?;
@@ -3702,8 +3748,8 @@ impl App {
         )
         .map_err(|e| Error::Config(format!("keys.bindings: {e}")))?;
         super::keybind::install(keys);
-        let hierarchy = Hierarchy::load(&store).map_err(anyhow::Error::from)?;
         let (lexicon, language_entries) = build_lexicon(&hierarchy, &cfg, &store);
+        let lexicon_fingerprint = super::lexicon_build::lexicon_fingerprint(&hierarchy, &cfg);
         let collapsed_nodes: std::collections::HashSet<Uuid> = std::collections::HashSet::new();
         let rows: Vec<(Uuid, usize)> = hierarchy
             .flatten_with_collapsed(&collapsed_nodes)
@@ -3905,6 +3951,7 @@ impl App {
             thesaurus_pending: None,
             glossary_counts_cache,
             facts_count_cache,
+            cited_count_cache: 0,
             glossary_detector_cache: None,
             output_expanded: std::collections::HashSet::new(),
             output_filter: crate::pane::output::OutputFilter::default(),
@@ -3979,6 +4026,8 @@ impl App {
             lexicon,
             lexicon_generation: 0,
             language_entries,
+            lexicon_fingerprint,
+            word_totals: crate::progress::word_totals::WordTotalsCache::new(),
             inference: None,
             lift_target: None,
             show_prompt_picker: false,
@@ -4040,6 +4089,7 @@ impl App {
             right_fullscreen: false,
             chat_history_scroll: 0,
             chat_history_scroll_max: std::cell::Cell::new(0),
+            md_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
             ai_response_scroll: 0,
             ai_response_scroll_max: std::cell::Cell::new(0),
             chat_search: None,
@@ -4062,6 +4112,25 @@ impl App {
         // "Output disabled", never aborts startup.
         if let Err(e) = crate::pane::output::install(&self.layout.root) {
             tracing::warn!(target: "inkhaven::pane", "output install: {e:#}");
+        }
+        // 3.23 — say in the pane what the loader quietly dropped: privileged
+        // inkhaven.hjson keys an untrusted project may not set. One message
+        // per session; the log already carries the full list.
+        if !self.cfg.quarantined.is_empty() {
+            use crate::pane::output::{Lifetime, Message, Severity, kinds};
+            let keys: Vec<&str> = self.cfg.quarantined.iter().map(|q| q.key.as_str()).collect();
+            let text = format!(
+                "inkhaven.hjson sets {} privileged key(s) this project is not trusted to set — ignored: {}. {}",
+                keys.len(),
+                keys.join(", "),
+                crate::project_trust::REMEDY
+            );
+            crate::pane::output::emit(&Message::new(
+                kinds::SECURITY,
+                Severity::Warning,
+                Lifetime::Session(1),
+                serde_json::json!({ "text": text, "category": "security", "keys": keys }),
+            ));
         }
         // HAIKU-1 T1 — a startup haiku in the book's language, the Output pane's
         // first "good news" message. Zero-AI; no-op if the store failed to
@@ -4233,39 +4302,25 @@ impl App {
         }
     }
 
-    /// Walk the hierarchy and compute current per-book + project
-    /// word totals. Touches the filesystem (reads paragraph
-    /// bodies) — okay to call once at startup; called from the
-    /// progress modal too where the cost amortises across an
-    /// interactive open.
+    /// Current per-book + project word totals over the hierarchy.
+    ///
+    /// 3.23 (audit P1) — backed by `self.word_totals`: every paragraph is
+    /// `stat`ed, only the ones whose file or store record changed since the
+    /// last pass are re-read. The first call (startup) reads everything; a
+    /// save afterwards reads the one paragraph it wrote. The progress modal
+    /// and the streak heatmap clear the cache first so what the user looks
+    /// at is a full recount.
     pub(crate) fn compute_word_totals_now(
-        &self,
+        &mut self,
     ) -> (Vec<(Uuid, i64)>, i64) {
-        use crate::progress::word_count::count_words;
-        let mut per_book: std::collections::HashMap<Uuid, i64> =
-            std::collections::HashMap::new();
-        for (node, _) in self.hierarchy.flatten() {
-            if node.kind != NodeKind::Paragraph {
-                continue;
-            }
-            // Skip protected (system / Help) books — they're not
-            // user manuscript content.
-            let in_user_book = self
-                .hierarchy
-                .ancestors(node)
-                .into_iter()
-                .find(|a| a.kind == NodeKind::Book)
-                .filter(|b| b.system_tag.is_none());
-            let Some(book) = in_user_book else { continue };
-            let Some(rel) = node.file.as_ref() else { continue };
-            let abs = self.layout.root.join(rel);
-            let body = std::fs::read_to_string(&abs).unwrap_or_default();
-            let n = count_words(&body);
-            *per_book.entry(book.id).or_insert(0) += n;
-        }
-        let project_total: i64 = per_book.values().sum();
-        let per_book_vec: Vec<(Uuid, i64)> = per_book.into_iter().collect();
-        (per_book_vec, project_total)
+        self.word_totals.totals(&self.hierarchy, &self.layout.root)
+    }
+
+    /// `refresh_progress_cache` after dropping the word-count cache: the
+    /// user asked to see the numbers, so count everything afresh.
+    pub(crate) fn refresh_progress_cache_full(&mut self) {
+        self.word_totals.clear();
+        self.refresh_progress_cache();
     }
 
     /// Final HNSW save + DuckDB CHECKPOINT before the App (and its
@@ -4486,7 +4541,14 @@ impl App {
             }
             _ => false,
         };
-        if due {
+        // 3.23 audit (C2) — never autosave over a file someone else changed
+        // since it was loaded; `tick_external_change_check` below warns,
+        // and Ctrl+S is the explicit overwrite.
+        let changed_under_us = self
+            .opened
+            .as_ref()
+            .is_some_and(|doc| self.doc_changed_on_disk(doc));
+        if due && !changed_under_us {
             let _ = self.save_current();
         }
 
@@ -4506,7 +4568,14 @@ impl App {
         };
         if sec_due {
             if let Some(mut doc) = self.secondary.take() {
-                if let Err(e) = self.save_doc(&mut doc) {
+                if self.doc_changed_on_disk(&doc) {
+                    // 3.23 audit (C2) — same rule as the primary; the
+                    // secondary has no external-change watch, so say it here.
+                    self.status = format!(
+                        "⚠ `{}` (right pane) changed on disk while you have unsaved edits — save it explicitly to overwrite the external change",
+                        doc.title
+                    );
+                } else if let Err(e) = self.save_doc(&mut doc) {
                     tracing::warn!(
                         target: "inkhaven::autosave",
                         "secondary autosave failed: {e}",
@@ -8749,6 +8818,48 @@ pub(super) enum BgJobKind {
 /// One at a time.
 /// WORLD-4 — a cheap fingerprint of an open paragraph (id + content hash) so the
 /// debounced fact-checker can tell "the prose changed" from "the cursor moved".
+/// 3.23 RESRCH-LOOP (LOOP-D) — after a save, compare the paragraph's fingerprint
+/// with the one each cited fact was recorded with; flag the drifted links and
+/// emit one `research_stale` row for the paragraph. Returns the status line
+/// when something was flagged. A free function so both save paths can call it
+/// while they hold the opened document.
+fn note_cites_after_save(
+    store: &crate::store::Store,
+    hierarchy: &crate::store::hierarchy::Hierarchy,
+    paragraph: Uuid,
+    lines: &[String],
+) -> Option<String> {
+    use crate::pane::output::{active, emit, kinds, ActionId, Lifetime, Message, Severity};
+    use crate::research::manuscript as ms;
+    let fp = ms::fingerprint_lines(lines.iter().map(|s| s.as_str()));
+    let newly = ms::mark_stale(store, hierarchy, paragraph, fp).ok()?;
+    if newly.is_empty() {
+        return None;
+    }
+    if let Some(s) = active() {
+        if let Ok(msgs) = s.by_kind(kinds::RESEARCH_STALE) {
+            for m in msgs.iter().filter(|m| m.source_paragraph_id == Some(paragraph)) {
+                let _ = s.dismiss(m.id);
+            }
+        }
+    }
+    let n = newly.len();
+    let text = format!(
+        "{n} cited fact{} predate{} this text — re-cite (Ctrl+V @ → Tab) or re-run Confront (Ctrl+V ?)",
+        if n == 1 { "" } else { "s" },
+        if n == 1 { "s" } else { "" }
+    );
+    let meta = serde_json::json!({
+        "text": text,
+        "stale_facts": newly.iter().map(|c| c.fact.to_string()).collect::<Vec<_>>(),
+    });
+    let msg = Message::new(kinds::RESEARCH_STALE, Severity::Info, Lifetime::UntilActedOn, meta)
+        .with_source_paragraph(paragraph)
+        .with_actions(vec![ActionId::Primary, ActionId::Dismiss, ActionId::Pin]);
+    let _ = emit(&msg);
+    Some(text)
+}
+
 fn content_fingerprint(doc: &OpenedDoc) -> (Uuid, u64) {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -9577,6 +9688,13 @@ impl App {
         replacement: String,
         opts: crate::replace::ReplaceOpts,
     ) {
+        // 3.23 audit (C2) — the scan reads the store, and applying closes
+        // the open buffer: flush it first so the review sees the latest
+        // text and the apply cannot drop unsaved edits.
+        if self.flush_open_buffer_before("the replace scan").is_err() {
+            self.modal = Modal::None;
+            return;
+        }
         let matches = match crate::replace::scan_project(
             &self.store,
             &self.hierarchy,
@@ -11740,19 +11858,136 @@ impl App {
             .map(|d| d.textarea.lines().join(" "))
             .unwrap_or_default();
         let entries = self.collect_cite_entries(&context);
-        if entries.is_empty() {
+        // 3.23 RESRCH-LOOP — the Facts list sits behind Tab. With no Sources
+        // entries at all the picker opens straight on the facts (if there are any).
+        let facts = self.collect_fact_entries(&context);
+        if entries.is_empty() && facts.is_empty() {
             self.status =
-                "cite: no citation entries — add them to the Sources book (or `inkhaven sources import`)".into();
+                "cite: no citation entries — add them to the Sources book (or `inkhaven sources import`); no facts yet either (`inkhaven research`)".into();
             return;
         }
+        let start_on_facts = entries.is_empty();
+        let (entries, alt) = if start_on_facts { (facts, entries) } else { (entries, facts) };
         self.modal = Modal::CitePicker {
             input: TextInput::new(),
             entries,
             cursor: 0,
             scroll: 0,
+            facts: start_on_facts,
+            alt,
         };
-        self.status =
-            "cite: ★ = relevant to this paragraph · type to filter · ↑↓ · Enter inserts @key · Esc".into();
+        self.status = if start_on_facts {
+            "cite: Facts — ★ = relevant to this paragraph · ↑↓ · Enter cites the fact · Tab sources · Esc".into()
+        } else {
+            "cite: ★ = relevant to this paragraph · type to filter · ↑↓ · Enter inserts @key · Tab facts · Esc".into()
+        };
+    }
+
+    /// 3.23 RESRCH-LOOP — every Facts-book paragraph as a picker row (`id` = the
+    /// fact, `title` = its first line, `slug_path` = `★ [origin] facts/path`),
+    /// most relevant to `context` first. The Facts half of the `Ctrl+V @` picker.
+    fn collect_fact_entries(&self, context: &str) -> Vec<ScriptPickerEntry> {
+        use crate::research::manuscript as ms;
+        let Some(book) = ms::facts_book(&self.hierarchy) else {
+            return Vec::new();
+        };
+        let terms = crate::sources::context_terms(context);
+        let prov = crate::research::provenance::Provenance::load(&self.layout);
+        let mut scored: Vec<(usize, ScriptPickerEntry)> = Vec::new();
+        for id in self.hierarchy.collect_subtree(book) {
+            let Some(node) = self.hierarchy.get(id) else { continue };
+            if node.kind != NodeKind::Paragraph {
+                continue;
+            }
+            let Some(text) = ms::paragraph_text(&self.store, &self.layout, node) else { continue };
+            let first = ms::first_line(&text);
+            if first.is_empty() {
+                continue;
+            }
+            let score = crate::sources::relevance_score(&text.to_lowercase(), &terms);
+            let origin = prov
+                .for_node(&id.to_string())
+                .map(|r| r.origin.clone())
+                .unwrap_or_else(|| "manual".to_string());
+            let mark = if score > 0 { "★ " } else { "" };
+            scored.push((
+                score,
+                ScriptPickerEntry {
+                    id,
+                    title: first,
+                    slug_path: format!("{mark}[{origin}] {}", self.hierarchy.slug_path(node)),
+                },
+            ));
+        }
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.slug_path.cmp(&b.1.slug_path)));
+        scored.into_iter().map(|(_, e)| e).collect()
+    }
+
+    /// 3.23 RESRCH-LOOP — `Ctrl+V =`: list the facts the open paragraph cites in
+    /// the Output pane (kind `facts_behind`, one Info row per fact, Enter jumps
+    /// to the fact). Previous rows for this paragraph are dismissed first.
+    fn facts_behind_open_paragraph(&mut self) {
+        use crate::pane::output::{active, emit, kinds, ActionId, Lifetime, Message, Severity};
+        use crate::research::manuscript as ms;
+        let Some(para) = self.opened.as_ref().map(|d| d.id) else {
+            self.status = "facts behind: open a paragraph first (Ctrl+V = lists what it cites)".into();
+            return;
+        };
+        let cited = match ms::cited_facts(&self.store, &self.hierarchy, para) {
+            Ok(v) => v,
+            Err(e) => {
+                self.status = format!("facts behind: {e}");
+                return;
+            }
+        };
+        self.cited_count_cache = cited.len();
+        let para_s = para.to_string();
+        if let Some(s) = active() {
+            if let Ok(msgs) = s.by_kind(kinds::FACTS_BEHIND) {
+                for m in msgs.iter().filter(|m| {
+                    m.metadata.get("cited_paragraph").and_then(|v| v.as_str()) == Some(para_s.as_str())
+                }) {
+                    let _ = s.dismiss(m.id);
+                }
+            }
+        }
+        if cited.is_empty() {
+            self.status = "no facts behind this paragraph yet — Ctrl+V @ then Tab to cite one".into();
+            return;
+        }
+        let prov = crate::research::provenance::Provenance::load(&self.layout);
+        for c in &cited {
+            let node = self.hierarchy.get(c.fact);
+            let path = node.map(|n| self.hierarchy.slug_path(n)).unwrap_or_else(|| c.fact.to_string());
+            let text = node
+                .and_then(|n| ms::paragraph_text(&self.store, &self.layout, n))
+                .map(|t| ms::first_line(&t))
+                .unwrap_or_default();
+            let origin = prov
+                .for_node(&c.fact.to_string())
+                .map(|r| r.origin.clone())
+                .unwrap_or_else(|| "manual".to_string());
+            let stale = c
+                .stale_since
+                .as_deref()
+                .map(|s| format!(" · stale since {}", s.chars().take(10).collect::<String>()))
+                .unwrap_or_default();
+            let meta = serde_json::json!({
+                "text": format!("◆ {text} · [{origin}] {path}{stale}"),
+                "target_paragraph": c.fact.to_string(),
+                "cited_paragraph": para_s,
+                "edge_id": c.edge.to_string(),
+                "via": c.via,
+            });
+            let msg = Message::new(kinds::FACTS_BEHIND, Severity::Info, Lifetime::UntilActedOn, meta)
+                .with_actions(vec![ActionId::Primary, ActionId::Dismiss, ActionId::Pin]);
+            let _ = emit(&msg);
+        }
+        self.status = format!(
+            "{} fact{} behind this paragraph — Output pane, Enter jumps to the fact",
+            cited.len(),
+            if cited.len() == 1 { "" } else { "s" }
+        );
     }
 
     /// Gather every valid citation entry under the Sources book as picker rows
@@ -11805,16 +12040,27 @@ impl App {
     /// Cite-picker key handling — mirrors the fuzzy paragraph picker, but Enter
     /// inserts `@<key>` into the editor buffer instead of opening a paragraph.
     fn cite_picker_handle_key(&mut self, key: KeyEvent) {
-        let to_insert = {
-            let Modal::CitePicker { input, entries, cursor, scroll } = &mut self.modal
+        enum Pick {
+            Source(String),
+            Fact(uuid::Uuid, String),
+        }
+        let picked = {
+            let Modal::CitePicker { input, entries, cursor, scroll, facts, alt } = &mut self.modal
             else {
                 return;
             };
             let matches = fuzzy_filter_entries(entries, input.as_str());
             let total = matches.len();
             let page: usize = 12;
-            let mut chosen: Option<String> = None;
+            let mut chosen: Option<Pick> = None;
             match key.code {
+                // 3.23 RESRCH-LOOP — Tab flips between the Sources and Facts lists.
+                KeyCode::Tab | KeyCode::BackTab => {
+                    std::mem::swap(entries, alt);
+                    *facts = !*facts;
+                    *cursor = 0;
+                    *scroll = 0;
+                }
                 KeyCode::Up => {
                     if *cursor > 0 {
                         *cursor -= 1;
@@ -11832,7 +12078,11 @@ impl App {
                 KeyCode::Enter => {
                     if let Some(idx) = matches.get(*cursor).copied() {
                         if let Some(e) = entries.get(idx) {
-                            chosen = Some(e.title.clone());
+                            chosen = Some(if *facts {
+                                Pick::Fact(e.id, e.title.clone())
+                            } else {
+                                Pick::Source(e.title.clone())
+                            });
                         }
                     }
                 }
@@ -11850,7 +12100,46 @@ impl App {
             chosen
         };
 
-        if let Some(key_str) = to_insert {
+        // 3.23 RESRCH-LOOP — a fact: record the paragraph → fact link (decision
+        // D1: nothing is typed unless the fact's provenance names a Sources entry,
+        // whose `@key` then lands at the cursor).
+        if let Some(Pick::Fact(fact_id, label)) = &picked {
+            use crate::research::manuscript as ms;
+            self.modal = Modal::None;
+            let Some((para, fp)) = self
+                .opened
+                .as_ref()
+                .map(|d| (d.id, ms::fingerprint_lines(d.textarea.lines().iter().map(|s| s.as_str()))))
+            else {
+                self.status = "cite: the paragraph closed under the picker".into();
+                return;
+            };
+            match ms::cite(&self.store, para, *fact_id, fp, ms::VIA_PICKER) {
+                Err(e) => {
+                    self.status = format!("cite failed: {e}");
+                    return;
+                }
+                Ok(fresh) => {
+                    self.cited_count_cache = ms::cited_count(&self.store, &self.hierarchy, para);
+                    let prov = crate::research::provenance::Provenance::load(&self.layout);
+                    let key = prov
+                        .for_node(&fact_id.to_string())
+                        .and_then(|r| ms::source_key_for_detail(&self.store, &self.hierarchy, &r.detail));
+                    let short: String = label.chars().take(40).collect();
+                    let verb = if fresh { "cited" } else { "re-cited" };
+                    match key {
+                        Some(k) => match self.ink_editor_insert(&format!("@{k}")) {
+                            Ok(()) => self.status = format!("{verb} ◆ {short}… · inserted @{k}"),
+                            Err(e) => self.status = format!("{verb} ◆ {short}… · @{k} not inserted: {e}"),
+                        },
+                        None => self.status = format!("{verb} ◆ {short}… (◆{} behind this paragraph)", self.cited_count_cache),
+                    }
+                }
+            }
+            return;
+        }
+
+        if let Some(Pick::Source(key_str)) = picked {
             self.modal = Modal::None;
             // LOCI affordance — when the cited source has a reference scheme
             // (scripture, or a `scheme:` in its Sources entry), insert `@key[]` and
@@ -14065,6 +14354,7 @@ impl App {
             A::ViewToggleBookmark => self.toggle_bookmark(),
             A::ViewListBookmarks => self.open_bookmark_picker_modal(),
             A::ViewCitePicker => self.open_cite_picker(),
+            A::ViewFactsBehind => self.facts_behind_open_paragraph(),
             A::ViewUniversePicker => self.open_universe_picker(),
             A::ViewXrefPicker => self.open_xref_picker(),
             A::ConfrontParagraph => self.confront_open_paragraph(),
@@ -14133,6 +14423,43 @@ impl App {
         }
     }
 
+    /// 3.23 audit (C2) — flush the open buffer before an operation that is
+    /// about to close it or rewrite its file from the store (the type
+    /// cycle, the project replace). Until 3.23 those paths set
+    /// `self.opened = None` and the unsaved edits went with it. `Ok(())`
+    /// when there was nothing to save; `Err` (status already set) when
+    /// the save failed — callers cancel so the edits stay in the buffer.
+    pub(super) fn flush_open_buffer_before(
+        &mut self,
+        what: &str,
+    ) -> std::result::Result<(), String> {
+        if !self.opened.as_ref().is_some_and(|d| d.dirty) {
+            return Ok(());
+        }
+        match self.save_current() {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                let title = self.opened.as_ref().map(|d| d.title.clone()).unwrap_or_default();
+                self.status = format!(
+                    "couldn't save `{title}` before {what}: {e} — {what} cancelled, buffer kept"
+                );
+                Err(e.to_string())
+            }
+        }
+    }
+
+    /// 3.23 audit (C2) — whether `doc`'s file moved on disk since the
+    /// buffer loaded it (or last saved it). Autosave refuses to write over
+    /// such a file: the external-change watch warns instead, and a manual
+    /// save is the explicit overwrite.
+    fn doc_changed_on_disk(&self, doc: &OpenedDoc) -> bool {
+        let Some(loaded) = doc.loaded_mtime else { return false };
+        let abs = self.layout.root.join(&doc.rel_path);
+        std::fs::metadata(&abs)
+            .and_then(|m| m.modified())
+            .is_ok_and(|on_disk| on_disk > loaded)
+    }
+
     /// Ctrl+B T — cycle the selected leaf node's flavour through
     /// `Paragraph(typst) → Paragraph(hjson) → Script(bund)` and
     /// back. Target picked from:
@@ -14160,6 +14487,10 @@ impl App {
             .map(|d| d.id)
             .filter(|id| self.tree_marked.contains(id));
         if reopen_id.is_some() {
+            // 3.23 audit (C2) — the buffer is about to be dropped: save it.
+            if self.flush_open_buffer_before("the type cycle").is_err() {
+                return;
+            }
             self.opened = None;
         }
         for id in &ids {
@@ -14246,6 +14577,10 @@ impl App {
         let buffer_was_open = self.opened.as_ref().is_some_and(|d| d.id == node_id);
         let saved_focus = self.focus;
         if buffer_was_open {
+            // 3.23 audit (C2) — the buffer is about to be dropped: save it.
+            if self.flush_open_buffer_before("the type cycle").is_err() {
+                return;
+            }
             self.opened = None;
         }
 
@@ -22662,7 +22997,7 @@ impl App {
                 return;
             }
         };
-        if let Err(e) = std::fs::write(&config_path, &updated) {
+        if let Err(e) = crate::io_atomic::write(&config_path, updated.as_bytes()) {
             self.status = format!("LLM switch aborted: write {}: {e}", config_path.display());
             return;
         }
@@ -22719,23 +23054,30 @@ impl App {
         let siblings = self.hierarchy.children_of(node.parent_id);
         let pos = siblings.iter().position(|s| s.id == node.id);
         let anchor_id = match pos {
-            Some(0) => None, // first child — restore at end via fallback
+            Some(0) => None, // first child — restored before `before_id`
             Some(i) => siblings.get(i - 1).map(|n| n.id),
             None => None,
         };
-        let content = node
-            .file
+        let before_id = pos.and_then(|i| siblings.get(i + 1).map(|n| n.id));
+        let abs = node.file.as_ref().map(|rel| self.layout.root.join(rel));
+        let content = abs
             .as_ref()
-            .map(|rel| self.layout.root.join(rel))
-            .and_then(|abs| std::fs::read(&abs).ok())
+            .and_then(|abs| std::fs::read(abs).ok())
             .unwrap_or_default();
+        // 3.23 (audit C4) — the comment sidecar goes with the file.
+        let comments = abs
+            .as_ref()
+            .map(|abs| crate::tui::comments::sidecar_path(abs))
+            .and_then(|p| std::fs::read(&p).ok());
         self.kill_ring.push_front(DeletedParagraphStash {
             parent_id: node.parent_id,
             anchor_id,
+            before_id,
             title: node.title.clone(),
             slug: node.slug.clone(),
             word_count: node.word_count,
             content,
+            comments,
             tags: node.tags.clone(),
             linked_paragraphs: node.linked_paragraphs.clone(),
             status: node.status.clone(),
@@ -22746,6 +23088,78 @@ impl App {
         while self.kill_ring.len() > self.cfg.editor.deleted_paragraph_history {
             self.kill_ring.pop_back();
         }
+    }
+
+    /// 3.23 (audit C3) — re-create a stashed paragraph: body, slug,
+    /// position and metadata. The body goes in with the create
+    /// (`create_paragraph_with_body_slug` writes the file before the node
+    /// is stored), so a failed write leaves nothing behind and the stash
+    /// comes back to the caller in `Err` for re-insertion. Metadata that
+    /// fails to restore is reported, not hidden: the paragraph exists with
+    /// its body, so the stash is consumed either way.
+    fn restore_stashed_paragraph(
+        &mut self,
+        stash: DeletedParagraphStash,
+    ) -> std::result::Result<(Node, Option<String>), (DeletedParagraphStash, String)> {
+        let parent = stash
+            .parent_id
+            .and_then(|id| self.hierarchy.get(id).cloned());
+        let alive = |id: &Option<Uuid>| id.filter(|id| self.hierarchy.get(*id).is_some());
+        let position = match (alive(&stash.anchor_id), alive(&stash.before_id)) {
+            (Some(id), _) => crate::store::InsertPosition::After(id),
+            (None, Some(id)) => crate::store::InsertPosition::Before(id),
+            (None, None) => crate::store::InsertPosition::End,
+        };
+        let created = match self.store.create_paragraph_with_body_slug(
+            &self.cfg,
+            &self.hierarchy,
+            &stash.title,
+            parent.as_ref(),
+            Some(&stash.slug),
+            position,
+            &stash.content,
+            stash.content_type.as_deref(),
+        ) {
+            Ok(n) => n,
+            Err(e) => {
+                // An After-insert may have shifted later siblings before
+                // the write failed; pick that up so the tree matches disk.
+                self.reload_hierarchy();
+                return Err((stash, e.to_string()));
+            }
+        };
+        // 3.23 (audit C4) — put the comment sidecar back beside the file.
+        if let (Some(bytes), Some(rel)) = (stash.comments.as_ref(), created.file.as_ref()) {
+            let sidecar = crate::tui::comments::sidecar_path(&self.layout.root.join(rel));
+            if let Err(e) = crate::io_atomic::write(&sidecar, bytes) {
+                tracing::warn!(target: "inkhaven::undo",
+                    "comments sidecar `{}` not restored: {e}", sidecar.display());
+            }
+        }
+        // Restore the metadata (tags, linked_paragraphs,
+        // status, target_words, event).
+        let mut updated = created.clone();
+        updated.tags = stash.tags;
+        updated.linked_paragraphs = stash.linked_paragraphs;
+        updated.status = stash.status;
+        updated.target_words = stash.target_words;
+        updated.event = stash.event;
+        updated.modified_at = chrono::Utc::now();
+        crate::store::reconcile_event_orphan_tag(&mut updated);
+        let meta_err = match self
+            .store
+            .raw()
+            .update_metadata(updated.id, updated.to_json())
+        {
+            Ok(()) => None,
+            Err(e) => {
+                tracing::warn!(target: "inkhaven::undo",
+                    "metadata restore failed for {}: {e}", updated.id);
+                Some(e.to_string())
+            }
+        };
+        self.reload_hierarchy();
+        Ok((updated, meta_err))
     }
 
     /// 1.2.7+ — Ctrl+B U. Pop the front of the kill-ring
@@ -22759,68 +23173,19 @@ impl App {
             return;
         };
         let restored_words = stash.word_count;
-        let parent = stash
-            .parent_id
-            .and_then(|id| self.hierarchy.get(id).cloned());
-        let position = match stash.anchor_id {
-            Some(id) if self.hierarchy.get(id).is_some() => {
-                crate::store::InsertPosition::After(id)
-            }
-            _ => crate::store::InsertPosition::End,
-        };
-        let created = match self.store.create_node(
-            &self.cfg,
-            &self.hierarchy,
-            NodeKind::Paragraph,
-            &stash.title,
-            parent.as_ref(),
-            Some(&stash.slug),
-            position,
-        ) {
-            Ok(n) => n,
-            Err(e) => {
-                // Re-stash to the front so the user can
-                // retry after fixing whatever rejected the
-                // create.
-                self.kill_ring.push_front(stash);
-                self.status = format!("undo: create_node failed: {e}");
-                return;
-            }
-        };
-        // Write the body to disk.
-        if let Some(rel) = created.file.as_ref() {
-            let abs = self.layout.root.join(rel);
-            if let Err(e) = std::fs::write(&abs, &stash.content) {
+        let (updated, meta_err) = match self.restore_stashed_paragraph(stash) {
+            Ok(r) => r,
+            Err((stash, e)) => {
+                // Re-stash to the front so the user can retry after
+                // fixing whatever rejected the create.
                 self.status = format!(
-                    "undo: paragraph created at `{}` but body write failed: {e}",
-                    created.slug
+                    "undo: couldn't restore `{}`: {e} — still in the kill-ring, Ctrl+B U to retry",
+                    stash.title
                 );
-                self.reload_hierarchy();
+                self.kill_ring.push_front(stash);
                 return;
             }
-        }
-        // Restore the metadata (tags, linked_paragraphs,
-        // status, target_words, content_type, event).
-        let mut updated = created.clone();
-        updated.tags = stash.tags;
-        updated.linked_paragraphs = stash.linked_paragraphs;
-        updated.status = stash.status;
-        updated.target_words = stash.target_words;
-        if stash.content_type.is_some() {
-            updated.content_type = stash.content_type;
-        }
-        updated.event = stash.event;
-        updated.modified_at = chrono::Utc::now();
-        crate::store::reconcile_event_orphan_tag(&mut updated);
-        if let Err(e) = self
-            .store
-            .raw()
-            .update_metadata(updated.id, updated.to_json())
-        {
-            tracing::warn!(target: "inkhaven::undo",
-                "metadata restore failed for {}: {e}", updated.id);
-        }
-        self.reload_hierarchy();
+        };
         let word_str = if restored_words > 0 {
             format!(
                 " ({} word{})",
@@ -22830,8 +23195,11 @@ impl App {
         } else {
             String::new()
         };
+        let meta_str = meta_err
+            .map(|e| format!(" · metadata (tags/status/links) not restored: {e}"))
+            .unwrap_or_default();
         self.status = format!(
-            "↺ restored `{}`{word_str} (new uuid {} — cross-refs to old uuid stay broken)",
+            "↺ restored `{}`{word_str} (new uuid {} — cross-refs to old uuid stay broken){meta_str}",
             updated.title,
             updated.id.simple()
         );
@@ -23377,7 +23745,11 @@ impl App {
         }
         vec![
             Span::styled(
-                format!(" ⚑{n} "),
+                if self.cited_count_cache > 0 {
+                    format!(" ⚑{n} ◆{} ", self.cited_count_cache)
+                } else {
+                    format!(" ⚑{n} ")
+                },
                 Style::default()
                     .bg(Color::DarkGray)
                     .fg(Color::White)
@@ -24310,7 +24682,7 @@ impl App {
     fn open_writing_streak_heatmap(&mut self) {
         // The heatmap reads baselines live; make sure today's exists and the
         // cached total is current before diffing against it.
-        self.refresh_progress_cache();
+        self.refresh_progress_cache_full();
         let project_total = self
             .progress_cache
             .as_ref()
@@ -25126,7 +25498,7 @@ impl App {
             return;
         };
         let bytes: String = textarea.lines().join("\n");
-        match std::fs::write(&path, &bytes) {
+        match crate::io_atomic::write(&path, bytes.as_bytes()) {
             Ok(_) => {
                 let changed = bytes != *original_content;
                 if changed {
@@ -26085,69 +26457,24 @@ impl App {
             return;
         }
         let stash = self.kill_ring.remove(idx).expect("idx checked");
-        let parent = stash
-            .parent_id
-            .and_then(|id| self.hierarchy.get(id).cloned());
-        let position = match stash.anchor_id {
-            Some(id) if self.hierarchy.get(id).is_some() => {
-                crate::store::InsertPosition::After(id)
-            }
-            _ => crate::store::InsertPosition::End,
-        };
-        let created = match self.store.create_node(
-            &self.cfg,
-            &self.hierarchy,
-            NodeKind::Paragraph,
-            &stash.title,
-            parent.as_ref(),
-            Some(&stash.slug),
-            position,
-        ) {
-            Ok(n) => n,
-            Err(e) => {
+        let (updated, meta_err) = match self.restore_stashed_paragraph(stash) {
+            Ok(r) => r,
+            Err((stash, e)) => {
                 // Reinsert at the same index so the user can
                 // retry; status names the failure.
+                self.status = format!(
+                    "kill-ring restore: couldn't restore `{}`: {e} — still in the kill-ring",
+                    stash.title
+                );
                 self.kill_ring.insert(idx, stash);
-                self.status = format!("kill-ring restore: create_node failed: {e}");
                 return;
             }
         };
-        if let Some(rel) = created.file.as_ref() {
-            let abs = self.layout.root.join(rel);
-            if let Err(e) = std::fs::write(&abs, &stash.content) {
-                self.status = format!(
-                    "kill-ring restore: paragraph created at `{}` but body write failed: {e}",
-                    created.slug
-                );
-                self.reload_hierarchy();
-                return;
-            }
-        }
-        let mut updated = created.clone();
-        updated.tags = stash.tags;
-        updated.linked_paragraphs = stash.linked_paragraphs;
-        updated.status = stash.status;
-        updated.target_words = stash.target_words;
-        if stash.content_type.is_some() {
-            updated.content_type = stash.content_type;
-        }
-        updated.event = stash.event;
-        updated.modified_at = chrono::Utc::now();
-        crate::store::reconcile_event_orphan_tag(&mut updated);
-        if let Err(e) = self
-            .store
-            .raw()
-            .update_metadata(updated.id, updated.to_json())
-        {
-            tracing::warn!(
-                target: "inkhaven::undo",
-                "kill-ring metadata restore failed for {}: {e}",
-                updated.id
-            );
-        }
-        self.reload_hierarchy();
+        let meta_str = meta_err
+            .map(|e| format!(" · metadata (tags/status/links) not restored: {e}"))
+            .unwrap_or_default();
         self.status = format!(
-            "↺ restored `{}` from kill-ring (new uuid {} — cross-refs to old uuid stay broken)",
+            "↺ restored `{}` from kill-ring (new uuid {} — cross-refs to old uuid stay broken){meta_str}",
             updated.title,
             updated.id.simple()
         );
@@ -26266,7 +26593,7 @@ impl App {
             Err(e) => return format!(" (session only: read config: {e})"),
         };
         match set_key_in_hjson_block(&raw, block, key, value_lit) {
-            Ok(updated) => match std::fs::write(&path, &updated) {
+            Ok(updated) => match crate::io_atomic::write(&path, updated.as_bytes()) {
                 Ok(()) => " · saved".to_string(),
                 Err(e) => format!(" (session only: write config: {e})"),
             },
@@ -26295,7 +26622,7 @@ impl App {
                 return;
             }
         };
-        if let Err(e) = std::fs::write(&config_path, &updated) {
+        if let Err(e) = crate::io_atomic::write(&config_path, updated.as_bytes()) {
             self.status =
                 format!("sound toggle aborted: write {}: {e}", config_path.display());
             return;
@@ -33378,7 +33705,7 @@ impl App {
     /// so the user always sees fresh numbers (the per-redraw
     /// path stays cheap by reading the cache).
     fn open_progress_modal(&mut self) {
-        self.refresh_progress_cache();
+        self.refresh_progress_cache_full();
         self.modal = Modal::Progress { scroll: 0 };
         self.status = "progress: ↑↓ scroll · Esc close · r refresh".into();
     }
@@ -33395,7 +33722,7 @@ impl App {
             KeyCode::Home => *scroll = 0,
             KeyCode::End => *scroll += 100, // clamped by renderer
             KeyCode::Char('r') | KeyCode::Char('R') => {
-                self.refresh_progress_cache();
+                self.refresh_progress_cache_full();
                 self.status = "progress: refreshed".into();
             }
             KeyCode::Char('e') | KeyCode::Char('E') => {
@@ -33729,6 +34056,32 @@ impl App {
     /// rendering, same headers. Returns both the lines and per-turn
     /// `(line_start..line_end)` ranges so the chat-selection mode
     /// can highlight the active turn as a block.
+    /// 3.23 (audit P2) — `markdown::render` through a per-App cache keyed by
+    /// the text's hash (and length, against collisions). A streaming response
+    /// changes every frame and is re-rendered as before; everything else —
+    /// earlier chat turns, a finished answer, the Help page — is parsed once.
+    /// Bounded: the whole cache is dropped past 256 entries.
+    pub(in crate::tui::app) fn render_markdown_cached(&self, src: &str) -> Vec<Line<'static>> {
+        use std::hash::{Hash, Hasher};
+        if src.is_empty() {
+            return Vec::new();
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        src.hash(&mut h);
+        src.len().hash(&mut h);
+        let key = h.finish();
+        if let Some(lines) = self.md_cache.borrow().get(&key) {
+            return lines.clone();
+        }
+        let lines = super::markdown::render(src);
+        let mut cache = self.md_cache.borrow_mut();
+        if cache.len() >= 256 {
+            cache.clear();
+        }
+        cache.insert(key, lines.clone());
+        lines
+    }
+
     fn build_chat_history_lines(&self) -> (Vec<Line<'static>>, Vec<std::ops::Range<usize>>) {
         let mut lines: Vec<Line<'static>> = Vec::new();
         let mut turn_ranges: Vec<std::ops::Range<usize>> = Vec::new();
@@ -33758,7 +34111,7 @@ impl App {
                         "← Assistant".to_string(),
                         assistant_style,
                     )));
-                    let rendered = super::markdown::render(text);
+                    let rendered = self.render_markdown_cached(text);
                     if rendered.is_empty() {
                         for line in text.lines() {
                             lines.push(Line::from(format!("  {line}")));
@@ -34265,7 +34618,7 @@ impl App {
         let value_lit = format!("\"{}\"", hex);
         match set_key_in_hjson_block(&raw, "theme", field, &value_lit) {
             Ok(updated) => {
-                if let Err(e) = std::fs::write(&config_path, &updated) {
+                if let Err(e) = crate::io_atomic::write(&config_path, updated.as_bytes()) {
                     tracing::warn!(
                         target: "inkhaven::theme",
                         "theme persist: write {}: {e}",

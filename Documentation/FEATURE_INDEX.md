@@ -106,6 +106,7 @@ Legend: **CLI** = `inkhaven <verb>` · **Chord** = in-editor keystroke · **Doc*
 | Bund scripting | `bund` | (Script nodes) | [Bund/](Bund/README.md) | the whole `ink.*` surface |
 | AI cost dashboard | `cost` | `Ctrl+B $` | [MAINTENANCE.md](MAINTENANCE.md) | `ink.cost` |
 | Project doctor | `doctor` | `Ctrl+B Shift+0` | [MAINTENANCE.md](MAINTENANCE.md) | `ink.doctor` |
+| Project trust boundary | `trust` | — | [CONFIGURATION.md](CONFIGURATION.md#trust-boundary-323) | — |
 | Config editor | — | `Ctrl+B 0` | [CONFIGURATION.md](CONFIGURATION.md) | `ink.db` |
 | Keybindings | — | — | [KEYBINDING.md](KEYBINDING.md) · [KEYS_REASSIGNMENT.md](KEYS_REASSIGNMENT.md) | `ink.key` |
 | Backup / restore / reindex | `backup` · `reindex` | — | [MAINTENANCE.md](MAINTENANCE.md) | `ink.backup` `ink.db` |

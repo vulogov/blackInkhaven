@@ -259,11 +259,25 @@ pub fn scan_project(
     let ids = paragraph_ids_in_scope(hierarchy, scope);
     let bodies = ids.into_iter().filter_map(|id| {
         let node = hierarchy.get(id)?;
-        let bytes = store.get_content(id).ok().flatten()?;
-        let body = String::from_utf8_lossy(&bytes).into_owned();
+        let body = paragraph_body(store, node)?;
         Some((id, node.title.clone(), hierarchy.slug_path(node), body))
     });
     scan_bodies(bodies, pattern, repl, opts)
+}
+
+/// 3.23 (audit C12) — the text a replacement is computed from and written
+/// back to is the SAME side: the paragraph file (what the editor shows and
+/// what `apply_project` overwrites), with the store blob only for paragraphs
+/// that have no file. Scanning the blob while writing the file let the two
+/// diverge — the hit offsets were taken in one text and spliced into another.
+fn paragraph_body(store: &crate::store::Store, node: &crate::store::node::Node) -> Option<String> {
+    if let Some(rel) = node.file.as_deref() {
+        if let Ok(s) = std::fs::read_to_string(store.project_root().join(rel)) {
+            return Some(s);
+        }
+    }
+    let bytes = store.get_content(node.id).ok().flatten()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Outcome of applying a set of `ParaMatches`.
@@ -286,6 +300,29 @@ pub fn apply_project(
     annotation: &str,
 ) -> Result<ApplyReport, String> {
     let mut report = ApplyReport::default();
+    // 3.23 (audit C12) — every hit was computed against `pm.body`; a paragraph
+    // whose file no longer reads the same (saved in another window, synced,
+    // edited outside) would take the splice at stale offsets. Check them all
+    // before the first write so a stale set leaves nothing half-applied.
+    for pm in matches {
+        if pm.hits.is_empty() {
+            continue;
+        }
+        let Some(node) = hierarchy.get(pm.para_id) else { continue };
+        if node.file.is_none() {
+            continue;
+        }
+        match paragraph_body(store, node) {
+            Some(now) if now == pm.body => {}
+            Some(_) => {
+                return Err(format!(
+                    "`{}` changed since the scan — nothing applied; run the scan again",
+                    pm.title
+                ));
+            }
+            None => return Err(format!("`{}` could not be read — nothing applied", pm.title)),
+        }
+    }
     for pm in matches {
         if pm.hits.is_empty() {
             continue;
@@ -608,5 +645,72 @@ mod tests {
             },
         );
         assert!(matches!(bad, Err(ReplaceError::BadRegex(_))));
+    }
+}
+
+/// 3.23 (audit C12) — `scan_project` and `apply_project` work on the paragraph
+/// file, and a file that changed between the two is refused.
+#[cfg(test)]
+mod same_side_tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::project::ProjectLayout;
+    use crate::store::hierarchy::Hierarchy;
+    use crate::store::{InsertPosition, NodeKind, Store};
+
+    #[test]
+    fn scan_reads_the_file_and_apply_refuses_a_changed_one() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.images.preview_enabled = false;
+        cfg.sync_interval_seconds = 0;
+        let layout = ProjectLayout::new(tmp.path());
+        layout.create_layout().unwrap();
+        cfg.save(&layout.config_path()).unwrap();
+        let store = Store::open(layout.clone(), &cfg).unwrap();
+        let h = Hierarchy::load(&store).unwrap();
+        let book = store.create_node(&cfg, &h, NodeKind::Book, "Novel", None, None, InsertPosition::End).unwrap();
+        let h = Hierarchy::load(&store).unwrap();
+        let chapter =
+            store.create_node(&cfg, &h, NodeKind::Chapter, "One", Some(&book), None, InsertPosition::End).unwrap();
+        let h = Hierarchy::load(&store).unwrap();
+        let mut para =
+            store.create_node(&cfg, &h, NodeKind::Paragraph, "Para", Some(&chapter), None, InsertPosition::End).unwrap();
+        let rel = para.file.clone().expect("file-backed paragraph");
+        let abs = tmp.path().join(&rel);
+        // The two sides diverge: the store blob is stale, the file is current.
+        store.update_paragraph_content(&mut para, b"= Para\n\nold blob text, colour grey\n").unwrap();
+        std::fs::write(&abs, "= Para\n\nthe harbour wall, colour grey, colour of slate\n").unwrap();
+        let h = Hierarchy::load(&store).unwrap();
+
+        let matches = scan_project(&store, &h, &ScanScope::UserBooks, "colour", "color", opts(false)).unwrap();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].hits.len(), 2, "both hits come from the file, not the blob's single one");
+        assert!(matches[0].body.contains("harbour wall"), "the scanned body is the file's");
+
+        // A change on disk between scan and apply is refused before any write.
+        std::fs::write(&abs, "= Para\n\nrewritten meanwhile, colour grey\n").unwrap();
+        let err = apply_project(&store, &h, &matches, "replace: colour → color").unwrap_err();
+        assert!(err.contains("changed since the scan"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(&abs).unwrap(),
+            "= Para\n\nrewritten meanwhile, colour grey\n",
+            "nothing was written"
+        );
+
+        // A fresh scan applies to the file and the store alike.
+        let matches = scan_project(&store, &h, &ScanScope::UserBooks, "colour", "color", opts(false)).unwrap();
+        let report = apply_project(&store, &h, &matches, "replace: colour → color").unwrap();
+        assert_eq!((report.paragraphs, report.occurrences), (1, 1));
+        let on_disk = std::fs::read_to_string(&abs).unwrap();
+        assert_eq!(on_disk, "= Para\n\nrewritten meanwhile, color grey\n");
+        let blob = store.get_content(para.id).unwrap().unwrap();
+        assert_eq!(String::from_utf8_lossy(&blob), on_disk, "the store now carries the same text");
+    }
+
+    fn opts(regex: bool) -> ReplaceOpts {
+        ReplaceOpts { regex, word_boundary: false, ignore_case: false }
     }
 }

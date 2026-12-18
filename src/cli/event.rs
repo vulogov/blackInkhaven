@@ -191,6 +191,17 @@ fn link_entity(store: &Store, path: &str, name: &str, is_place: bool) -> Result<
     Ok(())
 }
 
+/// What `add_event` created, for the caller's own message.
+pub(crate) struct AddedEvent {
+    pub id: uuid::Uuid,
+    pub title: String,
+    pub book: String,
+    pub start: String,
+    pub end: Option<String>,
+    pub precision: String,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn add(
     cfg: &Config,
     store: &Store,
@@ -202,6 +213,31 @@ fn add(
     track: Option<&str>,
     book_name: Option<&str>,
 ) -> Result<()> {
+    let added = add_event(cfg, store, calendar, title, start, end, precision_override, track, book_name)?;
+    let end_label = added.end.as_deref().map(|e| format!(" → {e}")).unwrap_or_default();
+    println!(
+        "event `{}` added under `{}` at {}{end_label} (precision {})",
+        added.title, added.book, added.start, added.precision
+    );
+    Ok(())
+}
+
+/// Create an event paragraph in `book_name`'s Timeline chapter (the one user
+/// book when `None`), stamp its `EventData`, sync, and fire
+/// `hook.on_event_added`. The shared path of `inkhaven event add` and the
+/// research assistant's `/event` (3.23 RESRCH-LOOP E).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn add_event(
+    cfg: &Config,
+    store: &Store,
+    calendar: &Calendar,
+    title: &str,
+    start: &str,
+    end: Option<&str>,
+    precision_override: Option<&str>,
+    track: Option<&str>,
+    book_name: Option<&str>,
+) -> Result<AddedEvent> {
     let (start_point, inferred_prec) = calendar
         .parse(start)
         .map_err(|e| anyhow!("--start: {e}"))?;
@@ -277,23 +313,14 @@ fn add(
         )],
     );
 
-    let end_label = end_point
-        .map(|t| {
-            format!(
-                " → {}",
-                calendar.format(crate::timeline::TimelinePoint::from_ticks(t), precision)
-            )
-        })
-        .unwrap_or_default();
-    println!(
-        "event `{title}` added under `{book}` at {start}{end_label} (precision {prec})",
-        title = title,
-        book = book.title,
-        start = calendar.format(start_point, precision),
-        end_label = end_label,
-        prec = precision.as_str(),
-    );
-    Ok(())
+    Ok(AddedEvent {
+        id: node.id,
+        title: title.to_string(),
+        book: book.title.clone(),
+        start: calendar.format(start_point, precision),
+        end: end_point.map(|t| calendar.format(crate::timeline::TimelinePoint::from_ticks(t), precision)),
+        precision: precision.as_str().to_string(),
+    })
 }
 
 fn list(

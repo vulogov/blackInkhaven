@@ -137,6 +137,14 @@ Three save triggers:
 3. **Implicit on focus / paragraph switch** — autosaves a dirty
    paragraph when you switch panes or open another paragraph.
 
+Two guards sit behind those triggers (3.23). Operations that close
+and reopen the buffer — the `Ctrl+B T` type cycle, the project
+find-and-replace — save it first; if that save fails they are
+cancelled and the buffer is kept. And idle autosave never writes
+over a file that changed outside the editor since you opened it:
+the status bar warns, your edits stay in the buffer, and `Ctrl+S`
+is the explicit overwrite.
+
 The title chip `[modified]` appears when dirty:
 
 ```

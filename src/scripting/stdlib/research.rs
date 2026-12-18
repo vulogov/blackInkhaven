@@ -10,6 +10,11 @@
 //! - `ink.research.provenance` ( node-id -- dict | NODATA )  where a fact came from.
 //! - `ink.research.sources`    ( query k -- list )  source chunks near `query` {name, body}.
 //! - `ink.research.report`     ( -- string )     the persisted SCHOLAR report.
+//! - `ink.research.used`       ( fact -- list )  3.23 RESRCH-LOOP: the manuscript
+//!   paragraphs that cite a fact (path or id) as {paragraph, path, first_line, via}.
+//! - `ink.research.unsupported` ( scope -- list ) 3.23 RESRCH-LOOP: paragraphs under
+//!   a book / chapter path (or `all`) that make a checkable claim and cite no fact,
+//!   as {paragraph, path, claims, quantities, dates, names, sample}.
 
 use std::collections::HashMap;
 
@@ -36,6 +41,8 @@ pub fn register(vm: &mut VM) -> Result<()> {
         ("ink.research.provenance", w_provenance),
         ("ink.research.sources", w_sources),
         ("ink.research.report", w_report),
+        ("ink.research.used", w_used),
+        ("ink.research.unsupported", w_unsupported),
     ];
     for (name, f) in words {
         vm.register_inline(name.to_string(), *f).map_err(|e| anyhow!("register {name}: {e}"))?;
@@ -150,6 +157,62 @@ fn do_sources(vm: &mut VM) -> Result<&mut VM> {
             Value::from_dict(m)
         })
         .collect();
+    push(vm, Value::from_list(items));
+    Ok(vm)
+}
+
+word!(w_used, do_used);
+fn do_used(vm: &mut VM) -> Result<&mut VM> {
+    use crate::research::manuscript as ms;
+    let tag = "ink.research.used";
+    require_depth(vm, 1, tag)?;
+    let reference = value_to_string(pull(vm, tag)?, "fact", tag)?;
+    let store = active_store(tag)?;
+    let layout = ProjectLayout::new(store.project_root());
+    let h = Hierarchy::load(store).map_err(|e| anyhow!("{tag}: {e}"))?;
+    let fact = ms::resolve_fact(&h, &reference).map_err(|e| anyhow!("{tag}: {e}"))?;
+    let rows = ms::users_of(store, &layout, &h, fact).map_err(|e| anyhow!("{tag}: {e}"))?;
+    let items: Vec<Value> = rows
+        .iter()
+        .map(|r| {
+            let mut m: HashMap<String, Value> = HashMap::new();
+            m.insert("paragraph".into(), Value::from_string(&r.paragraph));
+            m.insert("path".into(), Value::from_string(&r.path));
+            m.insert("first_line".into(), Value::from_string(&r.first_line));
+            m.insert("via".into(), Value::from_string(&r.via));
+            Value::from_dict(m)
+        })
+        .collect();
+    push(vm, Value::from_list(items));
+    Ok(vm)
+}
+
+word!(w_unsupported, do_unsupported);
+fn do_unsupported(vm: &mut VM) -> Result<&mut VM> {
+    use crate::research::manuscript as ms;
+    let tag = "ink.research.unsupported";
+    require_depth(vm, 1, tag)?;
+    let scope = value_to_string(pull(vm, tag)?, "scope", tag)?;
+    let store = active_store(tag)?;
+    let cfg = active_config(tag)?;
+    let layout = ProjectLayout::new(store.project_root());
+    let h = Hierarchy::load(store).map_err(|e| anyhow!("{tag}: {e}"))?;
+    let roots = ms::resolve_scan_roots(&h, &scope).map_err(|e| anyhow!("{tag}: {e}"))?;
+    let ctx = ms::ClaimContext::build(store, &layout, &h, &cfg);
+    let mut items: Vec<Value> = Vec::new();
+    for root in roots {
+        for r in ms::unsupported(store, &layout, &h, &ctx, root).map_err(|e| anyhow!("{tag}: {e}"))? {
+            let mut m: HashMap<String, Value> = HashMap::new();
+            m.insert("paragraph".into(), Value::from_string(&r.paragraph));
+            m.insert("path".into(), Value::from_string(&r.path));
+            m.insert("claims".into(), Value::from_int(r.claims as i64));
+            m.insert("quantities".into(), Value::from_int(r.quantities as i64));
+            m.insert("dates".into(), Value::from_int(r.dates as i64));
+            m.insert("names".into(), Value::from_int(r.names as i64));
+            m.insert("sample".into(), Value::from_string(&r.sample));
+            items.push(Value::from_dict(m));
+        }
+    }
     push(vm, Value::from_list(items));
     Ok(vm)
 }

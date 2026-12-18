@@ -519,6 +519,22 @@ pub fn report(project: &Path) -> Result<String> {
         };
         kv(out, "trust", outcome_label);
         kv(out, "trust_decision (HJSON)", &cfg.scripting.trust_decision);
+        // 3.23 — privileged keys the (untrusted) project set and the loader
+        // dropped. Empty is the normal case; a list means inkhaven.hjson is
+        // asking for more than an unaudited project gets.
+        if cfg.quarantined.is_empty() {
+            kv(out, "quarantined keys", "none");
+        } else {
+            kv(out, "quarantined keys", &cfg.quarantined.len().to_string());
+            for q in &cfg.quarantined {
+                pl!(out, "      · {q}");
+            }
+            scripting_notes.push(format!(
+                "inkhaven.hjson sets {} privileged key(s) this project is not trusted to set; they are                  ignored. {}",
+                cfg.quarantined.len(),
+                crate::project_trust::REMEDY
+            ));
+        }
         let bootstrap = cfg.scripting.bootstrap.trim();
         let hooks_in_bootstrap = bootstrap.matches("\"hook.").count();
         kv(
@@ -647,6 +663,73 @@ pub fn report(project: &Path) -> Result<String> {
                                     ));
                                 }
                             }
+                        }
+                    }
+                }
+            }
+            pl!(out);
+        }
+    }
+
+    // ── Research (3.23 RESRCH-LOOP) ───────────────────────────
+    // The corpus and its link to the prose: how many facts, how many paragraphs
+    // cite one, and how many make a checkable claim and cite none. Deterministic.
+    if layout.is_initialized() {
+        if let Some(cfg) = cfg_opt.as_ref() {
+            section(out, "Research");
+            let opened = Store::open(layout.clone(), cfg)
+                .map_err(|e| e.to_string())
+                .and_then(|s| Hierarchy::load(&s).map(|h| (s, h)).map_err(|e| e.to_string()));
+            match opened {
+                Err(e) => pl!(out, "  research: ERROR {e}"),
+                Ok((store, h)) => {
+                    use crate::research::manuscript as ms;
+                    use crate::storage::edge_store::{EdgeKind, EndpointRef};
+                    match ms::facts_book(&h) {
+                        None => pl!(out, "  Facts book: none yet (`inkhaven research` starts the corpus)"),
+                        Some(book) => {
+                            let facts = h
+                                .collect_subtree(book)
+                                .into_iter()
+                                .filter(|id| h.get(*id).is_some_and(|n| n.kind == NodeKind::Paragraph))
+                                .count();
+                            kv(out, "facts", &facts.to_string());
+                            let links = store
+                                .edges_of_kind(EdgeKind::Cites)
+                                .map(|v| {
+                                    v.iter()
+                                        .filter(|e| {
+                                            matches!(e.src, EndpointRef::Node(_))
+                                                && matches!(e.dst, EndpointRef::Node(d) if ms::is_fact(&h, d))
+                                        })
+                                        .count()
+                                })
+                                .unwrap_or(0);
+                            kv(out, "paragraph → fact links", &links.to_string());
+                            let changed = ms::stale_links(&store, &layout, &h).map(|v| v.len()).unwrap_or(0);
+                            kv(
+                                out,
+                                "  … whose paragraph changed",
+                                &format!("{changed}{}", if changed > 0 { "  (inkhaven research --stale)" } else { "" }),
+                            );
+                            let ctx = ms::ClaimContext::build(&store, &layout, &h, cfg);
+                            let mut with_claims = 0usize;
+                            let mut unsupported = 0usize;
+                            for book in ms::user_books(&h) {
+                                if let Ok(rows) = ms::claim_rows(&store, &layout, &h, &ctx, book) {
+                                    with_claims += rows.len();
+                                    unsupported += rows.iter().filter(|r| r.cited == 0).count();
+                                }
+                            }
+                            kv(out, "paragraphs with claims", &with_claims.to_string());
+                            kv(
+                                out,
+                                "  … citing no fact",
+                                &format!(
+                                    "{unsupported}{}",
+                                    if unsupported > 0 { "  (inkhaven research --unsupported all)" } else { "" }
+                                ),
+                            );
                         }
                     }
                 }

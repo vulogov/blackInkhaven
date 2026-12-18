@@ -1,10 +1,10 @@
 [package]
 name = "inkhaven"
-version = "3.22.0"
+version = "3.23.0"
 edition = "2024"
 # Rust 1.85 stabilised edition 2024. Bump alongside any toolchain-only
 # feature usage (let-else / chained-comparisons / etc. are already stable).
-rust-version = "1.85"
+rust-version = "1.89"
 license = "Apache-2.0 AND MIT"
 description = "Inkhaven — TUI literary work editor for Typst books"
 authors = ["Vladimir Ulogov <vulogov@gmail.com>"]
@@ -117,11 +117,16 @@ duckdb = { version = "1", features = ["bundled", "r2d2"] }
 fastembed = "5"
 # RESRCH-2 (R2-B) — text extraction from imported PDF research sources. The
 # only new runtime crate; the MD/text import path needs none.
-pdf-extract = "0.9"
+pdf-extract = "0.12"
 # RESRCH-2 (R2-C) — HTTP client for web search & fetch (`/web`). Already in the
 # tree transitively via genai; pinned to rustls to avoid a native-TLS / OpenSSL
 # system dep. Only used when `research.web` is configured.
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+# Research adapters — decode a non-UTF-8 plain-text body (a Latin-1 or KOI8-R
+# Project Gutenberg edition, an archive.org OCR file) by its declared charset
+# instead of reading it lossily as UTF-8. Already in the tree transitively
+# (pdf-extract, calamine); this makes the dependency explicit.
+encoding_rs = "0.8"
 # HNSW library backing our owned vector index (src/storage/hnsw_store.rs).
 # We call it directly — load the persisted graph on open, insert incrementally
 # on save — rather than through the abandoned `vecstore` wrapper that rebuilt
@@ -229,7 +234,7 @@ regex = "1"
 # is already vendored). `lopdf` is trimmed with default-features=false to
 # drop the redundant `jiff` date lib — inkhaven already has time + chrono.
 # `barcoders` (EAN-13) is kept rather than hand-rolling the encoder.
-lopdf = { version = "0.41", default-features = false, features = ["chrono", "rayon", "time"] }
+lopdf = { version = "0.42", default-features = false, features = ["chrono", "rayon", "time"] }
 barcoders = "2"
 # Snowball stemmers (English, Russian, and 17 other languages). Used by the
 # editor's Place/Character highlight overlay so a paragraph named
@@ -254,7 +259,7 @@ pulldown-cmark = { version = "0.13", default-features = false }
 # Zip backup / restore commands and the TUI auto-backup-on-exit path.
 # Also reused by the `inkhaven export epub` pipeline to assemble the
 # EPUB3 container — same `deflate` feature flag, no extra dep cost.
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 # Pure-Rust Typst→LaTeX converter for `inkhaven export tex` and the
 # Ctrl+B O extra-format pipeline. `default-features = false` drops
 # the bundled clap CLI; we only consume the library API
@@ -274,7 +279,7 @@ similar = { version = "2", default-features = false, features = ["text"] }
 # panics) on malformed input, so the importer no longer
 # pre-decodes anything (issue #3). Both pure Rust — single binary
 # stays single.
-quick-xml = "0.36"
+quick-xml = "0.42"
 rtf-parser-tt = "0.6"
 # Human-friendly duration parsing for the auto-backup `max_age` config knob.
 humantime = "2"
@@ -387,7 +392,7 @@ nu-parser   = "0.112"
 nu-command  = "0.112"
 # Per-project shell command history (`.inkhaven/shell_history.db`).
 # Bundled SQLite — no system dependency.  Tiny (~1 MB linked).
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 
 # 1.2.20+ Phase G — cross-platform free-disk-space query for the
 # low-disk pre-flight warning.  Tiny (a thin statvfs / GetDiskFreeSpace

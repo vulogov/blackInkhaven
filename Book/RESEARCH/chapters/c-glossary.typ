@@ -23,11 +23,17 @@ up.
 
 #gloss("BibTeX")[A plain-text format for bibliographic entries — author, title, year, identifier — read by nearly every citation tool. What `/bibliography` produces.]
 
+#gloss("Citation (manuscript)")[A recorded link from a manuscript paragraph to a fact in the Facts book — *this prose rests on that claim* (`Ctrl+V @` then `Tab`). It remembers the paragraph's fingerprint, never edits the text, and lets `/used`, `/unsupported`, `/stale` and `Ctrl+V =` answer for each other.]
+
+#gloss("Claim")[A sentence a reader could check: it carries a quantity, a date, or a name the project knows beside one of those. `/unsupported` lists the paragraphs whose claims cite no fact; `/questions` turns them into research.]
+
 #gloss("Confirmation gate")[The mandatory pause between the Assistant proposing a fact and the fact entering your book. You edit, accept, or discard; nothing reaches your Facts without it. The Assistant proposes; you dispose.]
 
 #gloss("Corpus")[The whole body of research material gathered for a project — Facts, Notes, Sources, and imported documents. It grows as you work, and you can search and compose from it.]
 
 #gloss("CSL-JSON")[The JSON citation format of the Citation Style Language ecosystem — what Zotero and most modern reference managers read and write. Where BibTeX serves LaTeX, CSL-JSON is the interchange format between citation tools; `inkhaven sources export --format csl-json` produces it.]
+
+#gloss("Dead source")[A `web` URL or `document` file a fact's provenance points at that no longer resolves — HTTP 404/410, an unreachable host, a missing file. `/deadsources` sweeps for them; bot-blocks, server errors and timeouts are deliberately *not* counted.]
 
 #gloss("Deterministic")[Following from inputs by a fixed rule, so anyone who runs the same computation gets the same answer. Deterministic facts (computed, simulated) are the firmest rung — you trust arithmetic, not a source.]
 
@@ -49,6 +55,8 @@ up.
 
 #gloss("Internal coherence")[Consistency within an invented frame, judged without reference to the real world. `/undisputed` checks authorial facts for self-contradiction; it never rewrites them.]
 
+#gloss("Mention")[A recorded link from a fact to a name the project knows — a Glossary term, Character, Place or declared World place — made when the fact is inserted. `/about <name>` reads them; `--reindex-mentions` rebuilds them.]
+
 #gloss("Preprint")[A scholarly paper shared publicly before formal peer review — fast and current, but less settled than a published article. arXiv is the largest preprint server.]
 
 #gloss("Provenance")[The recorded origin of a fact — its rung on the trust ladder and the specific source. It travels with the fact silently and answers "how do you know?" any time.]
@@ -59,7 +67,9 @@ up.
 
 #gloss("Research-to-writing bridge")[The plank across the gap between having done the reading and facing the blank page. An `/outline` turns your verified corpus into a shape you can write into, each point backed by a cited fact.]
 
-#gloss("Staleness")[When enough time has passed that a fact's grounding may no longer hold. `/stale` surfaces the soft, aging facts (model / web) for a second look.]
+#gloss("Stale citation")[A paragraph → fact link whose paragraph has changed since it was made. Flagged on save (never deleted), listed by `/stale` and `Ctrl+V =`, cleared by re-citing or reverting the text.]
+
+#gloss("Staleness")[When enough time has passed that a fact's grounding may no longer hold. `/stale` surfaces the soft, aging facts (model / web) for a second look — and, since 3.23, the cited paragraphs whose text has moved.]
 
 #gloss("Structured data")[Information stored as discrete, labelled facts — subject, property, value — each with a stable identifier, rather than free-flowing prose. Nothing to misread, everything to cite.]
 

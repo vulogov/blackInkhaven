@@ -22,6 +22,8 @@ use super::thread::RagMode;
 /// One question's outcome, for the report. Reused by the RESRCH-6 agentic loop.
 pub(crate) struct Outcome {
     pub question: String,
+    /// The `→ path` the line carried (3.23 RESRCH-LOOP C), for the report.
+    pub target: Option<String>,
     pub title: String,
     pub fact: String,
     pub confidence: f64,
@@ -29,6 +31,27 @@ pub(crate) struct Outcome {
     /// The node id of the emitted Fact (when one was inserted) — the agentic
     /// contradiction gate scans these.
     pub inserted_id: Option<uuid::Uuid>,
+    /// The question did not get a verdict at all — the provider was unreachable,
+    /// extraction / scoring / insertion failed, or there is no Facts book. Not
+    /// set for the model's own answers (inserted, candidate, below threshold).
+    pub failed: bool,
+}
+
+/// The run-level verdict: `Some(error)` when *nothing* succeeded and at least
+/// one question failed outright — the run must exit non-zero so a cron / CI
+/// caller notices (an unreachable provider used to report `✓` with an empty
+/// report). A run where every candidate merely fell below the threshold is a
+/// legitimate, successful "nothing cleared the bar".
+fn run_verdict(outcomes: &[Outcome]) -> Option<anyhow::Error> {
+    let failed: Vec<&Outcome> = outcomes.iter().filter(|o| o.failed).collect();
+    if failed.is_empty() || failed.len() < outcomes.len() {
+        return None;
+    }
+    let first = failed.first().map(|o| o.action.as_str()).unwrap_or("");
+    Some(anyhow!(
+        "batch: all {} question(s) failed — first: {first} (see the report for each reason)",
+        failed.len()
+    ))
 }
 
 /// Run a batch file. `auto_confirm` + `threshold` gate insertion; `out` is the
@@ -43,14 +66,17 @@ pub(crate) fn run(
     out: Option<&str>,
 ) -> Result<()> {
     let raw = std::fs::read_to_string(path).map_err(|e| anyhow!("read {path}: {e}"))?;
-    let questions: Vec<String> = raw
+    // 3.23 RESRCH-LOOP C — a line may carry `→ facts/<chapter>[/<sub>]`: where
+    // the answer is filed (the shape `--questions-from` emits).
+    let questions: Vec<super::manuscript::QuestionLine> = raw
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(str::to_string)
+        .map(super::manuscript::split_arrow)
+        .filter(|q| !q.question.is_empty())
         .collect();
     if questions.is_empty() {
-        return Err(anyhow!("no questions in {path} (one per line; # comments ignored)"));
+        return Err(anyhow!("no questions in {path} (one per line; # comments ignored; `→ path` optional)"));
     }
 
     let ai = crate::ai::AiClient::from_config(&cfg.llm).map_err(|e| anyhow!("no LLM provider: {e}"))?;
@@ -58,7 +84,7 @@ pub(crate) fn run(
     let (lang, _note) = crate::prose::resolve_prose_language(None, &cfg.language);
     let language = extract::language_name(&lang);
 
-    let hierarchy = Hierarchy::load(store)?;
+    let mut hierarchy = Hierarchy::load(store)?;
     let facts_book = hierarchy
         .iter()
         .find(|n| n.kind == NodeKind::Book && n.system_tag.as_deref() == Some(SYSTEM_TAG_FACTS))
@@ -66,14 +92,42 @@ pub(crate) fn run(
 
     let mut outcomes: Vec<Outcome> = Vec::new();
     let mut inserted = 0usize;
-    for q in &questions {
+    for line in &questions {
+        let q = line.question.as_str();
         eprintln!("· {q}");
-        let outcome = process_one(
+        // Resolve the target before any provider call. On an inserting run a
+        // missing `facts/<chapter>[/<sub>]` is created; a path outside the Facts
+        // book (or deeper) fails this question only, never the run.
+        let target = match line.target.as_deref() {
+            None => None,
+            Some(p) if auto_confirm => {
+                match super::manuscript::ensure_facts_target(store, cfg, &mut hierarchy, p) {
+                    Ok(id) => Some(id),
+                    Err(e) => {
+                        let mut o = skipped(q, format!("target `{p}`: {e}"));
+                        o.target = line.target.clone();
+                        outcomes.push(o);
+                        continue;
+                    }
+                }
+            }
+            Some(p) => super::manuscript::resolve_facts_target(&hierarchy, p).ok(),
+        };
+        let mut outcome = process_one(
             layout, cfg, store, &hierarchy, facts_book, &ai, &model, language, q, auto_confirm,
-            threshold,
+            threshold, target,
         );
-        if outcome.action.starts_with("inserted") {
+        outcome.target = line.target.clone();
+        if outcome.inserted_id.is_some() {
             inserted += 1;
+            // Reload after every insert: `create_node` derives the sibling slugs
+            // and `order` from the hierarchy it is handed, so a stale one gives
+            // every fact of the run the same `order` and lets two same-titled
+            // facts land on one path (the second overwriting the first's file).
+            match Hierarchy::load(store) {
+                Ok(h) => hierarchy = h,
+                Err(e) => eprintln!("! hierarchy reload after insert failed: {e}"),
+            }
         }
         outcomes.push(outcome);
     }
@@ -82,11 +136,20 @@ pub(crate) fn run(
     match out {
         Some(p) => {
             std::fs::write(p, &report).map_err(|e| anyhow!("write {p}: {e}"))?;
-            eprintln!("report → {p}  ({inserted}/{} inserted)", questions.len());
+            eprintln!("report → {p}");
         }
         None => print!("{report}"),
     }
-    Ok(())
+    let failed = outcomes.iter().filter(|o| o.failed).count();
+    eprintln!(
+        "{} question(s) · {inserted} inserted · {} candidate / below threshold · {failed} failed",
+        questions.len(),
+        questions.len() - inserted - failed
+    );
+    match run_verdict(&outcomes) {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
 }
 
 /// Research one question, distil a candidate fact, score it, and (under
@@ -107,10 +170,11 @@ pub(crate) fn process_one(
     question: &str,
     auto_confirm: bool,
     threshold: f64,
+    target: Option<uuid::Uuid>,
 ) -> Outcome {
     process_one_tagged(
         layout, cfg, store, hierarchy, facts_book, ai, model, language, question, auto_confirm,
-        threshold, "batch",
+        threshold, "batch", target,
     )
 }
 
@@ -129,6 +193,7 @@ pub(crate) fn process_one_tagged(
     auto_confirm: bool,
     threshold: f64,
     provenance_thread: &str,
+    target: Option<uuid::Uuid>,
 ) -> Outcome {
     // 1. Research the answer, grounded on the Facts corpus (RAG).
     let (rag, _sources) =
@@ -155,24 +220,41 @@ pub(crate) fn process_one_tagged(
     if fact.text.trim().is_empty() {
         return Outcome {
             question: question.to_string(),
+            target: None,
             title: fact.title.clone(),
             fact: String::new(),
             confidence: 0.0,
             action: "skipped (no fact extracted)".to_string(),
             inserted_id: None,
+            failed: true,
         };
     }
 
-    // 3. Score the model's confidence in the candidate fact.
-    let confidence = score_confidence(ai, model, language, &fact.text);
+    // 3. Score the model's confidence in the candidate fact. A failed scoring
+    // call is a failure, not a 0.0 to compare against the threshold.
+    let confidence = match score_confidence(ai, model, language, &fact.text) {
+        Ok(c) => c,
+        Err(e) => {
+            return Outcome {
+                question: question.to_string(),
+                target: None,
+                title: fact.title,
+                fact: fact.text,
+                confidence: 0.0,
+                action: format!("skipped (confidence check failed: {e})"),
+                inserted_id: None,
+                failed: true,
+            };
+        }
+    };
 
     // 4. Insert only under the explicit flag + threshold.
-    let (action, inserted_id) = if !auto_confirm {
-        ("candidate (run with --auto-confirm to insert)".to_string(), None)
+    let (action, inserted_id, failed) = if !auto_confirm {
+        ("candidate (run with --auto-confirm to insert)".to_string(), None, false)
     } else if confidence < threshold {
-        (format!("skipped (confidence {confidence:.2} < {threshold:.2})"), None)
+        (format!("skipped (confidence {confidence:.2} < {threshold:.2})"), None, false)
     } else if let Some(book_id) = facts_book {
-        match super::insert::insert_paragraph(store, cfg, hierarchy, book_id, None, &fact.title, &fact.text) {
+        match super::insert::insert_paragraph(store, cfg, hierarchy, book_id, target, &fact.title, &fact.text) {
             Ok(new_id) => {
                 let now = chrono::Utc::now().to_rfc3339();
                 let prov_note = super::provenance::Provenance::record(
@@ -185,31 +267,49 @@ pub(crate) fn process_one_tagged(
                 .unwrap_or_default();
                 let path =
                     Hierarchy::load(store).ok().and_then(|h| h.get(new_id).map(|n| h.slug_path(n))).unwrap_or_default();
-                (format!("inserted → {path}{prov_note}"), Some(new_id))
+                (format!("inserted → {path}{prov_note}"), Some(new_id), false)
             }
-            Err(e) => (format!("skipped (insert failed: {e})"), None),
+            Err(e) => (format!("skipped (insert failed: {e})"), None, true),
         }
     } else {
-        ("skipped (no Facts book)".to_string(), None)
+        ("skipped (no Facts book)".to_string(), None, true)
     };
 
-    Outcome { question: question.to_string(), title: fact.title, fact: fact.text, confidence, action, inserted_id }
+    Outcome {
+        question: question.to_string(),
+        target: None,
+        title: fact.title,
+        fact: fact.text,
+        confidence,
+        action,
+        inserted_id,
+        failed,
+    }
 }
 
 fn skipped(question: &str, reason: String) -> Outcome {
-    Outcome { question: question.to_string(), title: String::new(), fact: String::new(), confidence: 0.0, action: format!("skipped ({reason})"), inserted_id: None }
+    Outcome {
+        question: question.to_string(),
+        target: None,
+        title: String::new(),
+        fact: String::new(),
+        confidence: 0.0,
+        action: format!("skipped ({reason})"),
+        inserted_id: None,
+        failed: true,
+    }
 }
 
-/// Ask the model for a 0..1 confidence that the statement is accurate.
-fn score_confidence(ai: &crate::ai::AiClient, model: &str, language: &str, fact: &str) -> f64 {
+/// Ask the model for a 0..1 confidence that the statement is accurate. A failed
+/// call is an error for the caller to report — never a silent 0.0.
+fn score_confidence(ai: &crate::ai::AiClient, model: &str, language: &str, fact: &str) -> Result<f64> {
     let system = format!(
         "Rate your confidence that the following statement is factually accurate, as a single number \
          between 0.0 and 1.0. Reply with ONLY the number, no words. (Reasoning language: {language}.)"
     );
-    match collect_blocking(ai.client.clone(), model.to_string(), Some(system), fact.to_string()) {
-        Ok(r) => parse_confidence(&r),
-        Err(_) => 0.0,
-    }
+    let reply = collect_blocking(ai.client.clone(), model.to_string(), Some(system), fact.to_string())
+        .map_err(|e| anyhow!("{e}"))?;
+    Ok(parse_confidence(&reply))
 }
 
 /// Extract the confidence the model reported. The prompt asks for a single
@@ -247,6 +347,9 @@ fn render_report(outcomes: &[Outcome], auto_confirm: bool, threshold: f64, inser
     ));
     for (i, o) in outcomes.iter().enumerate() {
         s.push_str(&format!("## {}. {}\n\n", i + 1, o.question));
+        if let Some(t) = &o.target {
+            s.push_str(&format!("_→ {t}_\n\n"));
+        }
         if !o.title.is_empty() {
             s.push_str(&format!("**{}**\n\n", o.title));
         }
@@ -262,7 +365,43 @@ fn render_report(outcomes: &[Outcome], auto_confirm: bool, threshold: f64, inser
 
 #[cfg(test)]
 mod tests {
-    use super::parse_confidence;
+    use super::{Outcome, parse_confidence, run_verdict};
+
+    fn outcome(action: &str, failed: bool) -> Outcome {
+        Outcome {
+            question: "q".into(),
+            target: None,
+            title: String::new(),
+            fact: String::new(),
+            confidence: 0.0,
+            action: action.into(),
+            inserted_id: None,
+            failed,
+        }
+    }
+
+    #[test]
+    fn run_fails_only_when_nothing_succeeded() {
+        // Every question failed outright → the run is an error (non-zero exit).
+        let all_failed = vec![
+            outcome("skipped (research failed: connection refused)", true),
+            outcome("skipped (no Facts book)", true),
+        ];
+        let err = run_verdict(&all_failed).expect("all-failed run must error");
+        assert!(err.to_string().contains("connection refused"), "{err}");
+
+        // One real verdict among the failures → still a successful run.
+        let mixed = vec![
+            outcome("skipped (research failed: timeout)", true),
+            outcome("candidate (run with --auto-confirm to insert)", false),
+        ];
+        assert!(run_verdict(&mixed).is_none());
+
+        // Below-threshold skips are the model's answer, not failures.
+        let below = vec![outcome("skipped (confidence 0.40 < 0.70)", false)];
+        assert!(run_verdict(&below).is_none());
+        assert!(run_verdict(&[]).is_none());
+    }
 
     #[test]
     fn parses_confidence_forms() {

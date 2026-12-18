@@ -267,6 +267,10 @@ pub(super) fn probe_app_with(tweak: impl FnOnce(&mut Config)) -> (tempfile::Temp
     let layout = ProjectLayout::new(tmp.path());
     layout.create_layout().unwrap();
     cfg.save(&layout.config_path()).unwrap();
+    // 3.23 — a probe authored this project; mark it trusted so a tweak that
+    // sets a privileged key (project trust for the hooks probe) survives any
+    // config reload through the trust boundary.
+    crate::project_trust::grant(tmp.path()).unwrap();
     let store = Store::open(layout.clone(), &cfg).expect("open store");
     let h = Hierarchy::load(&store).unwrap();
     let book = store
@@ -706,10 +710,12 @@ fn modal_probe() {
                 a.kill_ring.push_back(super::super::state::DeletedParagraphStash {
                     parent_id: None,
                     anchor_id: None,
+                    before_id: None,
                     title: format!("Stash {i}"),
                     slug: format!("stash-{i}"),
                     word_count: 3,
                     content: format!("= Stash {i}\n\nbody {i}\n").into_bytes(),
+                    comments: None,
                     tags: vec![],
                     linked_paragraphs: vec![],
                     status: None,

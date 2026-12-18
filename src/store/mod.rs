@@ -2,7 +2,7 @@ pub mod graph;
 pub mod hierarchy;
 pub mod node;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::storage::{DocumentStorage, EmbeddingEngine, Model};
@@ -224,6 +224,55 @@ impl Drop for SyncBatch<'_> {
     }
 }
 
+/// 3.23 (audit C4) — the files that sit beside a paragraph and are keyed
+/// by its stem: today the inline-comment sidecar `<stem>.comments.json`.
+/// Every rename or removal of a paragraph's entry goes through
+/// `rename_with_companions` / `remove_companions` so these follow it.
+pub(crate) fn companion_paths(abs: &Path) -> Vec<PathBuf> {
+    vec![crate::tui::comments::sidecar_path(abs)]
+}
+
+/// Rename a node's filesystem entry and bring its companions along. The
+/// entry's rename is the operation and its error is the caller's; a
+/// companion that cannot follow is logged and left where it was (the prose
+/// is intact, `doctor --scan` can find it). Directories carry no
+/// companions — their sidecars live inside and move with them.
+fn rename_with_companions(old_abs: &Path, new_abs: &Path) -> std::io::Result<()> {
+    std::fs::rename(old_abs, new_abs)?;
+    if new_abs.is_dir() {
+        return Ok(());
+    }
+    for (o, n) in companion_paths(old_abs).into_iter().zip(companion_paths(new_abs)) {
+        if o == n || !o.exists() {
+            continue;
+        }
+        if let Err(e) = std::fs::rename(&o, &n) {
+            tracing::warn!(
+                target: "inkhaven::store",
+                "companion `{}` could not follow `{}`: {e}",
+                o.display(),
+                new_abs.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Remove a deleted paragraph's companions (best effort; see above).
+fn remove_companions(abs: &Path) {
+    for c in companion_paths(abs) {
+        if c.is_file() {
+            if let Err(e) = std::fs::remove_file(&c) {
+                tracing::warn!(
+                    target: "inkhaven::store",
+                    "companion `{}` could not be removed: {e}",
+                    c.display()
+                );
+            }
+        }
+    }
+}
+
 impl Store {
     /// The project layout this store was opened on (the exporters that read
     /// paragraph content from the store still need the filesystem projection
@@ -232,7 +281,11 @@ impl Store {
         &self.layout
     }
 
-    pub fn open(layout: ProjectLayout, cfg: &Config) -> Result<Self> {
+    /// 3.23 (audit P4) — open the store and hand back the hierarchy the
+    /// system-book seeding ended with, so the TUI's startup can reuse it
+    /// instead of reloading every node (`list_metadata` + a JSON parse per
+    /// node) several more times before the first frame.
+    pub fn open_with_hierarchy(layout: ProjectLayout, cfg: &Config) -> Result<(Self, Hierarchy)> {
         let root = layout
             .store_root()
             .to_str()
@@ -275,7 +328,7 @@ impl Store {
         // now that config is in hand (the save path has no cfg of its own).
         store.inner.canon().set_harvest_on_save(cfg.canon.harvest_on_save);
         let t2 = std::time::Instant::now();
-        store.ensure_system_books(cfg)?;
+        let hierarchy = store.ensure_system_books(cfg)?;
         perf_mark(perf, "store.open.ensure_system_books", t2.elapsed());
         store.ensure_artefacts_directory(cfg)?;
         // Arm the scripting layer for every path that opens a
@@ -283,7 +336,13 @@ impl Store {
         // `inkhaven reindex`, etc. Idempotent in practice
         // (single-project-per-process).
         crate::scripting::configure(cfg.scripting.clone(), store.clone(), cfg.clone());
-        Ok(store)
+        Ok((store, hierarchy))
+    }
+
+    /// Open the store (see [`Store::open_with_hierarchy`] for the loading
+    /// path). Most callers want only the store.
+    pub fn open(layout: ProjectLayout, cfg: &Config) -> Result<Self> {
+        Self::open_with_hierarchy(layout, cfg).map(|(s, _)| s)
     }
 
     /// Create the per-project artefacts root if it doesn't exist yet.
@@ -646,8 +705,11 @@ symbol/motif proposals you can accept straight into this book.";
     /// `system_tag`, and marked `protected=true`. Help is additionally read-
     /// only — enforced by the editor layer, not the store, so the underlying
     /// content can still be authored by tooling or future bundled-help logic.
-    fn ensure_system_books(&self, cfg: &Config) -> Result<()> {
+    /// Returns the hierarchy as it stands after seeding and healing (audit
+    /// P4: the caller reuses it instead of loading again).
+    fn ensure_system_books(&self, cfg: &Config) -> Result<Hierarchy> {
         let hierarchy = Hierarchy::load(self)?;
+        let mut created_any = false;
         let mut existing_by_tag: std::collections::HashMap<String, Node> =
             std::collections::HashMap::new();
         for node in hierarchy.iter() {
@@ -669,6 +731,7 @@ symbol/motif proposals you can accept straight into this book.";
                     // those shifts on every project open.
                     if !node.protected {
                         node.protected = true;
+                        created_any = true;
                         self.inner
                             .update_metadata(node.id, node.to_json())
                             .map_err(|e| {
@@ -705,6 +768,7 @@ symbol/motif proposals you can accept straight into this book.";
                     }
                     let h = Hierarchy::load(self)?;
 
+                    created_any = true;
                     let mut node = self.create_node(
                         cfg,
                         &h,
@@ -737,7 +801,7 @@ symbol/motif proposals you can accept straight into this book.";
         // and bump anything else above them. This is conservative —
         // it only fires when there's a clear collision, so a user
         // who deliberately reordered system books isn't surprised.
-        let healed = Hierarchy::load(self)?;
+        let healed = if created_any { Hierarchy::load(self)? } else { hierarchy };
         let mut by_order: std::collections::HashMap<u32, Vec<Node>> =
             std::collections::HashMap::new();
         for n in healed.children_of(None) {
@@ -766,7 +830,9 @@ symbol/motif proposals you can accept straight into this book.";
         }
 
         self.sync()?;
-        Ok(())
+        // A heal re-stamped orders, so the snapshot must be taken again;
+        // otherwise `healed` is current.
+        if any_collision { Hierarchy::load(self) } else { Ok(healed) }
     }
 
     pub fn raw(&self) -> &DocumentStorage {
@@ -1000,13 +1066,41 @@ symbol/motif proposals you can accept straight into this book.";
         body: &[u8],
         content_type: Option<&str>,
     ) -> Result<Node> {
+        self.create_paragraph_with_body_slug(
+            cfg,
+            hierarchy,
+            title,
+            parent,
+            None,
+            position,
+            body,
+            content_type,
+        )
+    }
+
+    /// 3.23 (audit C3) — `create_paragraph_with_body` with the slug the
+    /// paragraph had before it was deleted, for the kill-ring restore. The
+    /// body is written before the node is stored, so a failed write leaves
+    /// no empty paragraph behind and the caller still holds the stash.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_paragraph_with_body_slug(
+        &self,
+        cfg: &Config,
+        hierarchy: &Hierarchy,
+        title: &str,
+        parent: Option<&Node>,
+        slug: Option<&str>,
+        position: InsertPosition,
+        body: &[u8],
+        content_type: Option<&str>,
+    ) -> Result<Node> {
         let node = self.create_node_inner(
             cfg,
             hierarchy,
             NodeKind::Paragraph,
             title,
             parent,
-            None,
+            slug,
             position,
             Some((body, content_type)),
         )?;
@@ -1329,7 +1423,7 @@ symbol/motif proposals you can accept straight into this book.";
                     new_abs.display()
                 )));
             }
-            std::fs::rename(&old_abs, &new_abs)?;
+            rename_with_companions(&old_abs, &new_abs)?;
         }
 
         let new_rel = new_abs
@@ -1401,7 +1495,7 @@ symbol/motif proposals you can accept straight into this book.";
                         let new_rel = parent_rel.join(&new_name);
                         let new_abs = self.layout.root.join(&new_rel);
                         if old_abs != new_abs {
-                            if let Err(e) = std::fs::rename(&old_abs, &new_abs) {
+                            if let Err(e) = rename_with_companions(&old_abs, &new_abs) {
                                 // Don't surface a hard error here:
                                 // the metadata update can still
                                 // happen, and `inkhaven reindex`
@@ -1513,20 +1607,20 @@ symbol/motif proposals you can accept straight into this book.";
         let tmp_a = parent_dir.join(format!(".inkhaven-mv-a-{}", a.id.as_simple()));
         let tmp_b = parent_dir.join(format!(".inkhaven-mv-b-{}", b.id.as_simple()));
 
-        std::fs::rename(&a_old_abs, &tmp_a)?;
-        if let Err(e) = std::fs::rename(&b_old_abs, &tmp_b) {
+        rename_with_companions(&a_old_abs, &tmp_a)?;
+        if let Err(e) = rename_with_companions(&b_old_abs, &tmp_b) {
             // Roll back the first rename so we don't leave the project broken.
-            let _ = std::fs::rename(&tmp_a, &a_old_abs);
+            let _ = rename_with_companions(&tmp_a, &a_old_abs);
             return Err(Error::Io(e));
         }
-        if let Err(e) = std::fs::rename(&tmp_a, &a_new_abs) {
-            let _ = std::fs::rename(&tmp_a, &a_old_abs);
-            let _ = std::fs::rename(&tmp_b, &b_old_abs);
+        if let Err(e) = rename_with_companions(&tmp_a, &a_new_abs) {
+            let _ = rename_with_companions(&tmp_a, &a_old_abs);
+            let _ = rename_with_companions(&tmp_b, &b_old_abs);
             return Err(Error::Io(e));
         }
-        if let Err(e) = std::fs::rename(&tmp_b, &b_new_abs) {
-            let _ = std::fs::rename(&a_new_abs, &a_old_abs);
-            let _ = std::fs::rename(&tmp_b, &b_old_abs);
+        if let Err(e) = rename_with_companions(&tmp_b, &b_new_abs) {
+            let _ = rename_with_companions(&a_new_abs, &a_old_abs);
+            let _ = rename_with_companions(&tmp_b, &b_old_abs);
             return Err(Error::Io(e));
         }
 
@@ -1647,9 +1741,9 @@ symbol/motif proposals you can accept straight into this book.";
             if m.old_abs == m.new_abs {
                 continue;
             }
-            if let Err(e) = std::fs::rename(&m.old_abs, &m.tmp_abs) {
+            if let Err(e) = rename_with_companions(&m.old_abs, &m.tmp_abs) {
                 for j in renamed {
-                    let _ = std::fs::rename(&moves[j].tmp_abs, &moves[j].old_abs);
+                    let _ = rename_with_companions(&moves[j].tmp_abs, &moves[j].old_abs);
                 }
                 return Err(Error::Io(e));
             }
@@ -1667,16 +1761,16 @@ symbol/motif proposals you can accept straight into this book.";
                     m.new_abs.display()
                 )))
             } else {
-                std::fs::rename(&m.tmp_abs, &m.new_abs).err().map(Error::Io)
+                rename_with_companions(&m.tmp_abs, &m.new_abs).err().map(Error::Io)
             };
             if let Some(e) = failed {
                 // Undo: finished entries back to their temporary names, then
                 // every temporary name back to the original.
                 for &j in &finalised {
-                    let _ = std::fs::rename(&moves[j].new_abs, &moves[j].tmp_abs);
+                    let _ = rename_with_companions(&moves[j].new_abs, &moves[j].tmp_abs);
                 }
                 for &j in &renamed {
-                    let _ = std::fs::rename(&moves[j].tmp_abs, &moves[j].old_abs);
+                    let _ = rename_with_companions(&moves[j].tmp_abs, &moves[j].old_abs);
                 }
                 return Err(e);
             }
@@ -1798,7 +1892,7 @@ symbol/motif proposals you can accept straight into this book.";
         if let Some(parent_dir) = new_abs.parent() {
             std::fs::create_dir_all(parent_dir)?;
         }
-        std::fs::rename(&old_abs, &new_abs)?;
+        rename_with_companions(&old_abs, &new_abs)?;
 
         let new_rel_str = new_rel
             .strip_prefix(&self.layout.root)
@@ -2143,7 +2237,7 @@ symbol/motif proposals you can accept straight into this book.";
                     .with_extension(&node.image_ext.clone().unwrap_or_default()),
             );
         if abs_typ != abs_image && abs_typ.exists() {
-            let _ = std::fs::rename(&abs_typ, &abs_image);
+            let _ = rename_with_companions(&abs_typ, &abs_image);
         }
         // Update node.file to reflect the new extension.
         if let Some(rel) = node.file.as_ref() {
@@ -2199,6 +2293,7 @@ symbol/motif proposals you can accept straight into this book.";
             std::fs::remove_dir_all(&abs)?;
         } else if abs.is_file() {
             std::fs::remove_file(&abs)?;
+            remove_companions(&abs);
         }
         for id in ids {
             if let Err(e) = self.inner.delete_document(*id) {
@@ -2388,7 +2483,7 @@ symbol/motif proposals you can accept straight into this book.";
                     new_abs.display()
                 )));
             }
-            std::fs::rename(&old_abs, &new_abs)?;
+            rename_with_companions(&old_abs, &new_abs)?;
             let new_rel = new_abs
                 .strip_prefix(&self.layout.root)
                 .unwrap_or(&new_abs)

@@ -104,6 +104,9 @@ The graph starts empty. Three actions fill it:
    project language (if installed): links the words your manuscript uses to their
    senses, the local semantic net (hypernym / hyponym / antonym), and the
    cross-lingual ILI. Run `inkhaven wordnet fetch <lang>` first. Idempotent.
+   (3.23) The re-import clears only the bridge's own `imported` edges: the
+   research index's `derived` mention edges and any judged or authorial
+   relation of the same kinds stay.
 3. **Confront, live** — the editor's `Ctrl+V ?` confront (and `/relate`) persist
    their judged stance as `judged` edges as you work — accumulating, so a second
    confront doesn't repeat the first. Promote the ones that stick; dismiss the rest.

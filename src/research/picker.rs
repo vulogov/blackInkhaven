@@ -134,14 +134,29 @@ fn centered(area: Rect, w: u16, h: u16) -> Rect {
     Rect { x, y, width: w.min(area.width), height: h.min(area.height) }
 }
 
+/// 3.23 — the window of thread rows that keeps `cursor` visible in `visible`
+/// rows: the first index to draw.
+fn list_top(cursor: usize, visible: usize) -> usize {
+    cursor.saturating_sub(visible.saturating_sub(1))
+}
+
 fn draw(frame: &mut ratatui::Frame, p: &Picker) {
     let area = frame.area();
     let h = (p.summaries.len() as u16 + 6).min(area.height);
     let modal = centered(area, 64.min(area.width), h);
+    // 3.23 — clamp to the frame (ratatui's `Clear` panics off-screen); skip
+    // the modal entirely when the frame cannot hold one.
+    let Some(modal) = super::render::modal_rect(modal, area) else { return };
     frame.render_widget(Clear, modal);
 
+    // 3.23 — scroll the list so the selected row stays visible: the inner
+    // height minus the blank line above, the blank line below and the footer.
+    let inner_h = modal.height.saturating_sub(2) as usize;
+    let visible = inner_h.saturating_sub(3).max(1);
+    let top = list_top(p.cursor, visible);
+
     let mut lines: Vec<Line> = vec![Line::from("")];
-    for (i, s) in p.summaries.iter().enumerate() {
+    for (i, s) in p.summaries.iter().enumerate().skip(top).take(visible) {
         let date = s.last_active.get(0..10).unwrap_or(&s.last_active);
         let label = format!(" {:<20} {:<11} {:>3} turns  ${:.2}", s.display_name, date, s.turns, s.cost);
         if i == p.cursor {
@@ -163,4 +178,23 @@ fn draw(frame: &mut ratatui::Frame, p: &Picker) {
 
     let block = Block::default().borders(Borders::ALL).title(" Research threads ");
     frame.render_widget(Paragraph::new(Text::from(lines)).block(block), modal);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::list_top;
+
+    #[test]
+    fn list_scrolls_to_keep_the_cursor_visible() {
+        // Fits: no scroll.
+        assert_eq!(list_top(0, 5), 0);
+        assert_eq!(list_top(4, 5), 0);
+        // One past the window → the window slides by one.
+        assert_eq!(list_top(5, 5), 1);
+        assert_eq!(list_top(12, 5), 8);
+        // A one-row window shows the cursor row itself.
+        assert_eq!(list_top(7, 1), 7);
+        // A degenerate zero-row window never underflows.
+        assert_eq!(list_top(3, 0), 3);
+    }
 }

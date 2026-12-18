@@ -136,13 +136,19 @@ pub(super) struct ChatSelectionState {
 #[derive(Debug, Clone)]
 pub(super) struct DeletedParagraphStash {
     pub parent_id: Option<Uuid>,
-    pub anchor_id: Option<Uuid>, // sibling to insert after; None = end of parent
+    pub anchor_id: Option<Uuid>, // sibling to insert after; None = it was the first child
+    /// 3.23 (audit C3) — the sibling that followed it, so a first child goes
+    /// back to the front (`InsertPosition::Before`) instead of the end.
+    pub before_id: Option<Uuid>,
     pub title: String,
     pub slug: String,
     /// STRUCT-2 (B-4) — the deleted paragraph's word count, surfaced when it's
     /// restored so the author sees what came back.
     pub word_count: u64,
     pub content: Vec<u8>,
+    /// 3.23 (audit C4) — the raw `<stem>.comments.json` sidecar, when the
+    /// paragraph had one; removed with the file, written back on restore.
+    pub comments: Option<Vec<u8>>,
     pub tags: Vec<String>,
     pub linked_paragraphs: Vec<Uuid>,
     pub status: Option<String>,

@@ -142,7 +142,7 @@ mod tests {
         let bytes = bundle(&meta, &memory, &lexicon).unwrap();
 
         let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
-        let names: Vec<String> = (0..zip.len()).map(|i| zip.by_index(i).unwrap().name().to_string()).collect();
+        let names: Vec<String> = (0..zip.len()).map(|i| zip.by_index(i).unwrap().name().unwrap().into_owned()).collect();
         assert!(names.contains(&"manifest.hjson".to_string()));
         assert!(names.contains(&"memory.tsv".to_string()));
         assert!(names.contains(&"lexicon.tsv".to_string()));

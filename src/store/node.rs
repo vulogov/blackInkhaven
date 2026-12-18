@@ -254,6 +254,46 @@ pub struct AiMemoryTurn {
     pub text: String,
 }
 
+/// 3.23 (audit S3) — a node's `slug` is a path segment (`fs_name`) and its
+/// `file` is joined straight onto the project root by the store, the research
+/// assistant and the exporters. Both come back from the DB unvalidated, so a
+/// crafted row (`slug: "../../etc"`, `file: "/etc/passwd"`) would have made
+/// every rename, write and delete land outside the project. `from_json` is the
+/// only place a stored node becomes a `Node`; reject the bad shapes here.
+fn slug_is_fs_safe(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug != "."
+        && slug != ".."
+        && !slug.contains(['/', '\\', '\0'])
+}
+
+fn sanitise_slug(id: Uuid, raw: &str) -> String {
+    if slug_is_fs_safe(raw) {
+        return raw.to_string();
+    }
+    let fallback = {
+        let s = slug::slugify(raw);
+        if s.is_empty() { id.simple().to_string() } else { s }
+    };
+    tracing::warn!(
+        target: "inkhaven::security",
+        "node {id}: slug {raw:?} is not a plain path segment — using {fallback:?}"
+    );
+    fallback
+}
+
+fn sanitise_file(id: Uuid, raw: &str) -> Option<String> {
+    if crate::path_safety::is_confined_relative(std::path::Path::new(raw)) {
+        return Some(raw.to_string());
+    }
+    tracing::warn!(
+        target: "inkhaven::security",
+        "node {id}: stored file path {raw:?} escapes the project root — ignored, \
+         the path is derived from the hierarchy instead"
+    );
+    None
+}
+
 impl Node {
     pub fn to_json(&self) -> JsonValue {
         json!({
@@ -307,8 +347,8 @@ impl Node {
         let slug = obj
             .get("slug")
             .and_then(|v| v.as_str())
-            .ok_or_else(|| Error::Store(format!("node {id}: missing `slug`")))?
-            .to_string();
+            .ok_or_else(|| Error::Store(format!("node {id}: missing `slug`")))?;
+        let slug = sanitise_slug(id, slug);
 
         let path = obj
             .get("path")
@@ -337,7 +377,7 @@ impl Node {
         let file = obj
             .get("file")
             .and_then(|v| v.as_str())
-            .map(str::to_owned);
+            .and_then(|f| sanitise_file(id, f));
 
         let word_count = obj
             .get("word_count")
@@ -481,5 +521,57 @@ impl Node {
             NodeKind::Script => format!("{:02}-{}.bund", self.order, self.slug),
             _ => format!("{:02}-{}", self.order, self.slug),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn raw(slug: &str, file: Option<&str>) -> JsonValue {
+        let mut v = json!({ "kind": "paragraph", "title": "T", "slug": slug, "order": 1 });
+        if let Some(f) = file {
+            v["file"] = json!(f);
+        }
+        v
+    }
+
+    #[test]
+    fn plain_slug_and_confined_file_pass_through() {
+        let id = Uuid::new_v4();
+        let n = Node::from_json(id, &raw("morning-light", Some("books/a/01-morning-light.typ"))).unwrap();
+        assert_eq!(n.slug, "morning-light");
+        assert_eq!(n.file.as_deref(), Some("books/a/01-morning-light.typ"));
+        // Slugs the store itself produces (digits, dots) are left alone.
+        let n = Node::from_json(id, &raw("2024.review", None)).unwrap();
+        assert_eq!(n.slug, "2024.review");
+    }
+
+    #[test]
+    fn slug_with_a_separator_or_dot_segment_is_replaced() {
+        let id = Uuid::new_v4();
+        for bad in ["../etc", "a/b", "a\\b", "..", ".", ""] {
+            let n = Node::from_json(id, &raw(bad, None)).unwrap();
+            assert!(slug_is_fs_safe(&n.slug), "{bad:?} → {:?}", n.slug);
+            assert!(!n.slug.contains('/') && !n.slug.contains('\\'), "{bad:?} → {:?}", n.slug);
+        }
+        // Nothing slug-able left → the node id, so the name is still unique.
+        let n = Node::from_json(id, &raw("..", None)).unwrap();
+        assert_eq!(n.slug, id.simple().to_string());
+        let n = Node::from_json(id, &raw("../etc", None)).unwrap();
+        assert_eq!(n.slug, "etc");
+        assert_eq!(n.fs_name(), "01-etc.typ");
+    }
+
+    #[test]
+    fn escaping_file_path_is_dropped() {
+        let id = Uuid::new_v4();
+        for bad in ["/etc/passwd", "../../outside.typ", "books/../../x.typ"] {
+            let n = Node::from_json(id, &raw("ok", Some(bad))).unwrap();
+            assert_eq!(n.file, None, "{bad:?} must not survive the load");
+        }
+        // A `..` that stays under the root is a clumsy but confined path.
+        let n = Node::from_json(id, &raw("ok", Some("books/a/../b/01-ok.typ"))).unwrap();
+        assert_eq!(n.file.as_deref(), Some("books/a/../b/01-ok.typ"));
     }
 }

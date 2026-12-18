@@ -2858,10 +2858,11 @@ impl super::super::App {
         f: &mut ratatui::Frame,
         area: Rect,
     ) {
-        let Modal::CitePicker { input, entries, cursor, scroll } = &self.modal
+        let Modal::CitePicker { input, entries, cursor, scroll, facts, .. } = &self.modal
         else {
             return;
         };
+        let facts = *facts;
         let matches = fuzzy_filter_entries(entries, input.as_str());
 
         let width = area.width.saturating_sub(8).max(60);
@@ -2871,7 +2872,11 @@ impl super::super::App {
         let rect = Rect { x, y, width, height }.intersection(area);
         f.render_widget(ratatui::widgets::Clear, rect);
 
-        let header = format!(" Cite ({}/{}) ", matches.len(), entries.len());
+        let header = if facts {
+            format!(" Facts behind this paragraph ({}/{}) · Tab → Sources ", matches.len(), entries.len())
+        } else {
+            format!(" Cite ({}/{}) · Tab → Facts ", matches.len(), entries.len())
+        };
         let block = Block::default()
             .borders(Borders::ALL)
             .title(header)
@@ -2918,7 +2923,7 @@ impl super::super::App {
             .take(body_h)
             .filter_map(|(i, idx)| {
                 let e = entries.get(*idx)?;
-                let head = format!(" @{}", e.title);
+                let head = if facts { format!(" ◆ {}", e.title) } else { format!(" @{}", e.title) };
                 let desc = format!("    {}", e.slug_path);
                 let spans: Vec<Span> = vec![
                     Span::raw(head),
@@ -2933,7 +2938,11 @@ impl super::super::App {
             .collect();
         f.render_widget(Paragraph::new(lines), body_rect);
 
-        let hint = " ↑↓ select · Enter inserts @key · Esc closes ";
+        let hint = if facts {
+            " ↑↓ select · Enter cites the fact · Tab sources · Esc closes "
+        } else {
+            " ↑↓ select · Enter inserts @key · Tab facts · Esc closes "
+        };
         f.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 hint,

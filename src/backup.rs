@@ -239,7 +239,7 @@ pub fn restore_backup(archive: &Path, dest: &Path) -> Result<()> {
     // content into the destination directory.
     let has_marker = (0..zip.len()).any(|i| {
         zip.by_index(i)
-            .map(|f| f.name() == "inkhaven.hjson")
+            .map(|f| f.name().is_ok_and(|n| n == "inkhaven.hjson"))
             .unwrap_or(false)
     });
     if !has_marker {
@@ -262,7 +262,7 @@ pub fn restore_backup(archive: &Path, dest: &Path) -> Result<()> {
             .map_err(|e| Error::Store(format!("restore: read entry: {e}")))?;
         let name = entry
             .enclosed_name()
-            .ok_or_else(|| Error::Store(format!("restore: unsafe entry: {}", entry.name())))?
+            .ok_or_else(|| Error::Store(format!("restore: unsafe entry: {}", String::from_utf8_lossy(entry.name_raw()))))?
             .to_path_buf();
         let out_path = dest.join(&name);
         if entry.is_dir() {

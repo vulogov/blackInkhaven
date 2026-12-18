@@ -229,7 +229,11 @@ pub fn build_bundle(
         if assigned.contains_key(&path) {
             continue;
         }
-        match std::fs::read(layout.root.join(&path)) {
+        // 3.23 (audit S6) — figure paths come from paragraph prose; one that is
+        // absolute or climbs out of the project is treated as missing rather
+        // than read into the bundle.
+        let abs = crate::path_safety::resolve_within_str(&layout.root, &path);
+        match abs.and_then(std::fs::read) {
             Ok(bytes) => {
                 let dest = unique_basename(&path, &mut used_names);
                 figure_files.push((dest.clone(), bytes));

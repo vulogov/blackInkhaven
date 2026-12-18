@@ -33,8 +33,7 @@ locally; after that it compiles offline.
 
 ## Status
 
-**Complete first draft** — all eight parts, fifteen chapters, three appendices, and
-an afterword (~99 pages):
+**Complete** — nine parts, eighteen chapters, three appendices, and an afterword:
 
 - **I — Grounding Your Book** *(written)*: why ground your book · the Research
   Assistant · your first fact
@@ -57,6 +56,9 @@ an afterword (~99 pages):
   the `/gaps` loop), `--import`, `--sync`, and the CLI twins
 - **VIII — A Complete Walkthrough** *(written)*: one fact, end to end (novelist +
   historian in concert)
+- **IX — Closing the Loop** *(written, 3.23)*: the manuscript cites its facts
+  (`Ctrl+V @` → Tab, `Ctrl+V =`) · `/used` · `/unsupported` · `/questions` · stale
+  citations · `/event` · `/about`
 - **Appendices** *(written)*: command reference · the trust ladder & provenance ·
   glossary
 - **About the author** afterword
@@ -65,6 +67,7 @@ an afterword (~99 pages):
 - **V — Fiction's Own Facts**: undisputed (authorial) facts
 - **VI — Composing Out**: synthesize · outline · gaps · bibliography
 - **VII — Working at Scale**: headless research (`--batch`, `--import`, `--sync`)
-- **VIII — A Complete Walkthrough** + reference appendices
+- **VIII — A Complete Walkthrough**
+- **IX — Closing the Loop**: the manuscript cites its facts + reference appendices
 
 Closes with an **About the author** afterword.

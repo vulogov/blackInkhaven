@@ -96,7 +96,24 @@ know well) may grant that project the ability to:
     (`scripting.fs_unsandboxed: true`) those words can read
     or write anywhere your user account can reach.  Do not
     set `fs_unsandboxed: true` on a project you did not
-    author.
+    author.  Since 3.23 the sandbox also follows symlinks:
+    a path whose real location (or whose deepest existing
+    ancestor) is outside the project, or that passes through
+    a dangling link, is refused by every fs word.
+
+  * **Run a `bund:` text-expansion snippet.**  Snippet
+    bodies live in `inkhaven.hjson`; since 3.23 a `bund:`
+    body is evaluated only in a trusted project — in any
+    other the trigger is left as typed and the status line
+    says why.
+
+  * **Re-import folders on launch.**  The research sync
+    manifest (`.inkhaven/research-sync.json`) travels with
+    the project.  Since 3.23 an untrusted project re-imports
+    only folders inside its own tree; a registered folder
+    elsewhere on your machine is skipped and reported until
+    you run `inkhaven research --sync <folder>` yourself or
+    grant trust.
 
   * **Display arbitrary text in input modals.**  A Bund
     script can pop a modal with any prompt string.  A
@@ -107,13 +124,22 @@ know well) may grant that project the ability to:
 3.3 **Treat HJSON config fields as untrusted input** if the
 config came from an untrusted source.  Inkhaven 1.2.15
 filters `..` traversal on `prompts_file` and
-`artefacts_directory`, but absolute paths are honoured per
-documented intent — opening a malicious config could still
-cause Inkhaven to read or write outside the project tree.
+`artefacts_directory`.  Since 3.23 the loader also refuses
+the *privileged* keys from a project that is not trusted
+(`<project>/.inkhaven/trust`): script trust and sandbox
+width, provider `base_url` / `api_key_env`, docs-verify
+runners, TTS binaries, and absolute `artefacts_directory` /
+`backup.out_dir` values.  They are dropped, logged, and
+listed by `inkhaven trust` and `inkhaven doctor`.  Run
+`inkhaven trust --grant` only after reading the config and
+the Scripts book.  See `CONFIGURATION.md` § *Trust boundary*.
 
 3.4 **Keep your LLM API keys in environment variables, never
-in committed config.**  Inkhaven reads keys only from env
-vars by design.  Pasting keys into the AI prompt pane risks
+in committed config.**  Inkhaven reads LLM keys only from env
+vars by design, and since 3.23 the research web key too:
+set `TAVILY_API_KEY` (or the variable named by
+`research.web.api_key_env`) instead of `research.web.api_key`,
+which would otherwise be copied into every backup zip.  Pasting keys into the AI prompt pane risks
 their inclusion in a crash report (see §4.1 below).
 
 3.5 **Review crash reports before sharing them.**  The
@@ -165,6 +191,23 @@ These were identified during the audit and patched before the
   `inkhaven.hjson` were joined onto the project root with no
   `..` validation.  Now validated via
   `path_safety::resolve_within_or_absolute`.
+
+### 4.1a Fixed in 3.23
+
+* **H5 — Project HJSON could grant itself privilege (FIXED).**
+  The 1.2.15 gate left one admitted hole: a shared project's
+  `inkhaven.hjson` could set `scripting.trust_decision:
+  "trust"` (running its own scripts at open), widen the Bund
+  sandbox, redirect every prompt and a named environment
+  secret to its own `llm.providers.*.base_url`, name the
+  shell commands `inkhaven docs verify` runs, pick the TTS
+  executable, or point `artefacts_directory` at an absolute
+  path that the build pipeline recreates.  Now those keys are
+  honoured from the project layer only when the project is
+  trusted; an untrusted project's values are dropped before
+  the merge and reported.  The global `~/.config/inkhaven/`
+  files are the user's own and are never filtered.  Full
+  ledger: `PROPOSALS/3.23.0_AUDIT_LEDGER.md`.
 
 ### 4.2 Pending — Not Fixed at Time of Writing
 

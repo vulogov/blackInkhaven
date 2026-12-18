@@ -520,6 +520,29 @@ impl EdgeStore {
         })
     }
 
+    /// 3.23 (audit C5) — delete `delete` and insert `insert` in one
+    /// transaction: the store has no in-place edge update, so "replace this
+    /// edge with a fresh one" (a re-cite, a staleness flag, a mention
+    /// re-index) used to be a delete followed by an insert, and a failure or
+    /// crash between the two lost the edge. Either both happen or neither.
+    pub fn replace(&self, delete: &[Uuid], insert: &[Edge]) -> Result<()> {
+        if delete.is_empty() && insert.is_empty() {
+            return Ok(());
+        }
+        self.engine.transaction(|conn| {
+            for id in delete {
+                let id_s = id.to_string();
+                let params: Vec<&dyn duckdb::ToSql> = vec![&id_s];
+                conn.execute("DELETE FROM edges WHERE id = ?", duckdb::params_from_iter(params))
+                    .map_err(|e| anyhow!("edge delete failed: {e}"))?;
+            }
+            for e in insert {
+                bind_insert(conn, e)?;
+            }
+            Ok(())
+        })
+    }
+
     // ── reads ──────────────────────────────────────────────────────
 
     pub fn by_id(&self, id: Uuid) -> Result<Option<Edge>> {
@@ -655,6 +678,28 @@ impl EdgeStore {
             let n = conn
                 .execute(&sql, duckdb::params_from_iter(params))
                 .map_err(|e| anyhow!("edge kind-delete failed: {e}"))?;
+            Ok(n)
+        })
+    }
+
+    /// 3.23 (audit C6) — delete every edge of the given kinds *and* origin,
+    /// so a cache rebuild clears only its own edges: the WordNet bridge owns
+    /// the `Imported` lexical edges, not the research index's `Derived`
+    /// mentions or a user's `Judged` / `Authorial` ones of the same kind.
+    pub fn delete_by_kinds_and_origin(&self, kinds: &[EdgeKind], origin: EdgeOrigin) -> Result<usize> {
+        if kinds.is_empty() {
+            return Ok(0);
+        }
+        let names: Vec<&'static str> = kinds.iter().map(|k| k.as_str()).collect();
+        let o = origin.as_str();
+        let placeholders = vec!["?"; names.len()].join(",");
+        let sql = format!("DELETE FROM edges WHERE kind IN ({placeholders}) AND origin = ?");
+        self.engine.transaction(|conn| {
+            let mut params: Vec<&dyn duckdb::ToSql> = names.iter().map(|n| n as &dyn duckdb::ToSql).collect();
+            params.push(&o);
+            let n = conn
+                .execute(&sql, duckdb::params_from_iter(params))
+                .map_err(|e| anyhow!("edge kind+origin delete failed: {e}"))?;
             Ok(n)
         })
     }
@@ -980,6 +1025,54 @@ mod tests {
         let removed = s.delete_nodes(&HashSet::from([x])).unwrap();
         assert_eq!(removed, 2);
         assert_eq!(s.count().unwrap(), 1, "only the y→z edge survives");
+    }
+
+    #[test]
+    fn replace_is_all_or_nothing() {
+        // 3.23 (audit C5) — a re-cite replaces the edge; when the insert
+        // fails the old edge must still be there.
+        let (_d, s) = store();
+        let (a, b) = (Uuid::now_v7(), Uuid::now_v7());
+        let old = link(a, b).with_attrs(json!({"fingerprint": "old"}));
+        s.insert(&old).unwrap();
+        // The second insert collides with the first on the primary key, so
+        // the whole transaction — the delete included — must roll back.
+        let dup = link(a, b).with_attrs(json!({"fingerprint": "new"}));
+        assert!(s.replace(&[old.id], &[dup.clone(), dup]).is_err());
+        let kept = s.by_id(old.id).unwrap().expect("old edge survives the failed replace");
+        assert_eq!(kept.attrs, json!({"fingerprint": "old"}));
+
+        let fresh = link(a, b).with_attrs(json!({"fingerprint": "new"}));
+        s.replace(&[old.id], &[fresh.clone()]).unwrap();
+        assert!(s.by_id(old.id).unwrap().is_none());
+        assert_eq!(s.by_id(fresh.id).unwrap().unwrap().attrs, json!({"fingerprint": "new"}));
+        assert_eq!(s.count().unwrap(), 1);
+        // Delete-only and no-op forms.
+        s.replace(&[fresh.id], &[]).unwrap();
+        assert_eq!(s.count().unwrap(), 0);
+        s.replace(&[], &[]).unwrap();
+    }
+
+    #[test]
+    fn delete_by_kinds_and_origin_spares_other_origins() {
+        // 3.23 (audit C6) — the lexical rebuild clears only its Imported
+        // edges; a Derived research mention of the same kind stays.
+        let (_d, s) = store();
+        let (a, b) = (Uuid::now_v7(), Uuid::now_v7());
+        let imported = Edge::new(EndpointRef::Node(a), EdgeKind::Mentions, EndpointRef::Node(b), EdgeOrigin::Imported);
+        let derived = Edge::new(EndpointRef::Node(a), EdgeKind::Mentions, EndpointRef::Node(b), EdgeOrigin::Derived);
+        let judged = Edge::new(EndpointRef::Node(a), EdgeKind::Mentions, EndpointRef::Node(b), EdgeOrigin::Judged);
+        let hyper = Edge::new(EndpointRef::Node(a), EdgeKind::Hypernym, EndpointRef::Node(b), EdgeOrigin::Imported);
+        s.insert_batch(&[imported.clone(), derived.clone(), judged.clone(), hyper.clone()]).unwrap();
+        let n = s
+            .delete_by_kinds_and_origin(&[EdgeKind::Mentions, EdgeKind::Hypernym], EdgeOrigin::Imported)
+            .unwrap();
+        assert_eq!(n, 2);
+        assert!(s.by_id(imported.id).unwrap().is_none());
+        assert!(s.by_id(hyper.id).unwrap().is_none());
+        assert!(s.by_id(derived.id).unwrap().is_some(), "derived mention survives");
+        assert!(s.by_id(judged.id).unwrap().is_some(), "judged mention survives");
+        assert_eq!(s.delete_by_kinds_and_origin(&[], EdgeOrigin::Imported).unwrap(), 0);
     }
 
     #[test]

@@ -113,6 +113,19 @@ pub fn run(path: &Path, force: bool, template: &str) -> Result<()> {
 /// and the F-key uses the user's prompt instead of the
 /// embedded default.
 pub(crate) fn seed_prompt_examples(cfg: &Config, store: &Store) -> Result<()> {
+    let hierarchy = crate::store::hierarchy::Hierarchy::load(store)?;
+    seed_prompt_examples_with(cfg, store, &hierarchy).map(|_| ())
+}
+
+/// 3.23 (audit P4) — the seeding pass against a hierarchy the caller already
+/// holds. Reloads only after it created a paragraph (so the next pass sees
+/// the new sibling); the steady-state open, where every example exists,
+/// loads nothing. Returns whether anything was created.
+pub(crate) fn seed_prompt_examples_with(
+    cfg: &Config,
+    store: &Store,
+    hierarchy: &crate::store::hierarchy::Hierarchy,
+) -> Result<bool> {
     use crate::store::hierarchy::Hierarchy;
     use crate::store::{
         InsertPosition, NodeKind, SYSTEM_TAG_PROMPTS,
@@ -176,7 +189,6 @@ pub(crate) fn seed_prompt_examples(cfg: &Config, store: &Store) -> Result<()> {
         ),
     ];
 
-    let hierarchy = Hierarchy::load(store)?;
     // Find the Prompts system book.
     let prompts_book = hierarchy
         .iter()
@@ -189,11 +201,15 @@ pub(crate) fn seed_prompt_examples(cfg: &Config, store: &Store) -> Result<()> {
             Error::Store("Prompts system book missing after Store::open".into())
         })?;
 
+    let mut created_any = false;
+    let mut fresh: Option<Hierarchy> = None;
     for (title, body) in &seeds {
-        // Reload hierarchy each pass so subsequent lookups see
-        // freshly-added siblings (mirrors the typst-skeleton
-        // seeding pattern in store/mod.rs).
-        let h = Hierarchy::load(store)?;
+        // Reload only after a creation, so subsequent lookups see the
+        // freshly-added sibling (audit P4: this used to load every pass).
+        if created_any && fresh.is_none() {
+            fresh = Some(Hierarchy::load(store)?);
+        }
+        let h: &Hierarchy = fresh.as_ref().unwrap_or(hierarchy);
         let already = h.iter().any(|n| {
             n.kind == NodeKind::Paragraph
                 && n.parent_id == Some(prompts_book.id)
@@ -204,13 +220,15 @@ pub(crate) fn seed_prompt_examples(cfg: &Config, store: &Store) -> Result<()> {
         }
         let mut created = store.create_node(
             cfg,
-            &h,
+            h,
             NodeKind::Paragraph,
             title,
             Some(&prompts_book),
             None,
             InsertPosition::End,
         )?;
+        created_any = true;
+        fresh = None;
         // Overwrite the auto-`= Title\n\n` skeleton with the
         // embedded prompt.
         if let Some(rel) = &created.file {
@@ -219,7 +237,7 @@ pub(crate) fn seed_prompt_examples(cfg: &Config, store: &Store) -> Result<()> {
             store.update_paragraph_content(&mut created, body.as_bytes())?;
         }
     }
-    Ok(())
+    Ok(created_any)
 }
 
 /// Interactive y/N prompt on stderr. Returns true only when the user types

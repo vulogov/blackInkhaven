@@ -31,13 +31,18 @@ pub(crate) enum RagMode {
     FactsPlusFull,
     FactsOnly,
     FullOnly,
+    /// A mode this build doesn't know (a thread file written by a newer
+    /// Inkhaven). Behaves as `FactsPlusFull` everywhere — the point is that the
+    /// thread still *loads*, instead of the whole history being unreadable.
+    #[serde(other)]
+    Unknown,
 }
 
 impl RagMode {
     /// F10 cycle: Facts+Full → Facts only → Full only → Facts+Full.
     pub(crate) fn next(self) -> RagMode {
         match self {
-            RagMode::FactsPlusFull => RagMode::FactsOnly,
+            RagMode::FactsPlusFull | RagMode::Unknown => RagMode::FactsOnly,
             RagMode::FactsOnly => RagMode::FullOnly,
             RagMode::FullOnly => RagMode::FactsPlusFull,
         }
@@ -46,7 +51,7 @@ impl RagMode {
     /// The status-bar label.
     pub(crate) fn label(self) -> &'static str {
         match self {
-            RagMode::FactsPlusFull => "Facts+Full",
+            RagMode::FactsPlusFull | RagMode::Unknown => "Facts+Full",
             RagMode::FactsOnly => "Facts only",
             RagMode::FullOnly => "Full only",
         }
@@ -88,6 +93,10 @@ pub(crate) enum TurnKind {
     Query,
     FactInsertion,
     NoteInsertion,
+    /// A kind written by a newer build: the turn is kept and replayed as
+    /// nothing, so the rest of the history still loads.
+    #[serde(other)]
+    Unknown,
 }
 
 impl ResearchTurn {
@@ -166,8 +175,18 @@ impl ResearchThread {
     }
 
     /// The thread's JSON path under a project.
-    pub(crate) fn path(layout: &ProjectLayout, slug: &str) -> PathBuf {
-        threads_dir(layout).join(format!("{slug}.json"))
+    ///
+    /// 3.23 (audit S3) — the slug reaches here from a thread file's own `name`
+    /// field (via the picker's delete) as well as from `thread_slug`, so it is
+    /// validated as a single plain file stem before it becomes a save or
+    /// delete path: no separators, no `.`/`..`, confined to the threads dir.
+    pub(crate) fn path(layout: &ProjectLayout, slug: &str) -> Result<PathBuf> {
+        if slug.is_empty() || slug == "." || slug == ".." || slug.contains(['/', '\\', '\0']) {
+            anyhow::bail!("thread name {slug:?} is not a plain file name");
+        }
+        let dir = threads_dir(layout);
+        crate::path_safety::resolve_within_str(&dir, &format!("{slug}.json"))
+            .with_context(|| format!("thread {slug:?}"))
     }
 
     /// Total cost across all turns.
@@ -175,11 +194,34 @@ impl ResearchThread {
         self.turns.iter().filter_map(|t| t.cost).sum()
     }
 
-    /// Load a thread by slug, or `None` if the file is absent / unreadable.
+    /// Load a thread by slug, or `None` if the file is absent. A present-but-
+    /// unparsable file is backed up as `<slug>.json.corrupt-<unix ts>` (and
+    /// `None` returned) — `open_or_create` would otherwise save a fresh thread
+    /// over it and destroy the history.
     pub(crate) fn load(layout: &ProjectLayout, slug: &str) -> Option<ResearchThread> {
-        let path = ResearchThread::path(layout, slug);
-        let raw = std::fs::read_to_string(path).ok()?;
-        serde_json::from_str(&raw).ok()
+        let path = ResearchThread::path(layout, slug).ok()?;
+        let raw = std::fs::read_to_string(&path).ok()?;
+        match serde_json::from_str::<ResearchThread>(&raw) {
+            Ok(mut t) => {
+                // The file stem is the thread's identity on disk; a `name`
+                // field that disagrees (hand-edited, or crafted to point the
+                // picker's delete elsewhere) is overridden, not trusted.
+                if t.name != slug {
+                    tracing::warn!(
+                        target: "inkhaven::security",
+                        "research thread {}: name field {:?} differs from the file stem — using the stem",
+                        path.display(),
+                        t.name
+                    );
+                    t.name = slug.to_string();
+                }
+                Some(t)
+            }
+            Err(e) => {
+                super::backup_corrupt_sidecar(&path, "research thread", &e);
+                None
+            }
+        }
     }
 
     /// Open the named thread, creating it (and the threads dir) if absent.
@@ -198,7 +240,7 @@ impl ResearchThread {
     pub(crate) fn save(&self, layout: &ProjectLayout) -> Result<()> {
         let dir = threads_dir(layout);
         std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
-        let path = ResearchThread::path(layout, &self.name);
+        let path = ResearchThread::path(layout, &self.name)?;
         let json = serde_json::to_string_pretty(self).context("serialise thread")?;
         crate::io_atomic::write(&path, json.as_bytes())
             .with_context(|| format!("write {}", path.display()))?;
@@ -252,7 +294,7 @@ pub(crate) fn list_threads(layout: &ProjectLayout) -> Vec<ThreadSummary> {
 
 /// Delete a thread file. Returns whether a file was removed.
 pub(crate) fn delete_thread(layout: &ProjectLayout, slug: &str) -> Result<bool> {
-    let path = ResearchThread::path(layout, slug);
+    let path = ResearchThread::path(layout, slug)?;
     if path.exists() {
         std::fs::remove_file(&path).with_context(|| format!("remove {}", path.display()))?;
         Ok(true)
@@ -278,6 +320,33 @@ mod tests {
     fn slug_is_filesystem_safe() {
         assert_eq!(thread_slug("Ancient Rome!"), "ancient-rome");
         assert_eq!(thread_slug(""), "default");
+    }
+
+    #[test]
+    fn thread_path_refuses_anything_but_a_plain_stem() {
+        let layout = tmp_layout("path");
+        let dir = threads_dir(&layout);
+        assert_eq!(ResearchThread::path(&layout, "rome").unwrap(), dir.join("rome.json"));
+        for bad in ["../rome", "a/b", "..", ".", "", "/etc/x", "a\\b"] {
+            assert!(ResearchThread::path(&layout, bad).is_err(), "{bad:?} must be refused");
+            assert!(delete_thread(&layout, bad).is_err(), "{bad:?} must be refused by delete too");
+        }
+        // A thread whose `name` field disagrees with its file stem is pinned to
+        // the stem, so the picker's delete removes the file it listed.
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut t = ResearchThread::new("Rome", "now".into());
+        t.name = "rome".into();
+        t.save(&layout).unwrap();
+        let raw = std::fs::read_to_string(dir.join("rome.json")).unwrap().replace("\"name\": \"rome\"", "\"name\": \"../../escape\"");
+        assert!(raw.contains("escape"), "fixture edit missed");
+        std::fs::write(dir.join("rome.json"), raw).unwrap();
+        let loaded = ResearchThread::load(&layout, "rome").unwrap();
+        assert_eq!(loaded.name, "rome");
+        let listed = list_threads(&layout);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].name, "rome");
+        assert!(delete_thread(&layout, &listed[0].name).unwrap());
+        assert!(!dir.join("rome.json").exists());
     }
 
     #[test]
@@ -337,6 +406,49 @@ mod tests {
         assert_eq!(turn.extracted_title.as_deref(), Some("Aqua Claudia Capacity"));
         assert_eq!(turn.target_book.as_deref(), Some("Facts"));
         assert_eq!(turn.insertion_path.as_deref(), Some("facts/rome/aqua-claudia"));
+    }
+
+    #[test]
+    fn corrupt_thread_is_backed_up_not_overwritten() {
+        let layout = tmp_layout("corrupt");
+        let dir = threads_dir(&layout);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = ResearchThread::path(&layout, "rome").unwrap();
+        std::fs::write(&path, b"{ this is not json").unwrap();
+
+        let t = ResearchThread::open_or_create(&layout, "Rome", "2026-07-15T14:32:00Z".into()).unwrap();
+        assert_eq!(t.turns.len(), 0);
+        assert!(path.exists(), "a fresh thread is saved under the slug");
+
+        // The unreadable original survives beside it, byte-for-byte.
+        let backups: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("rome.json.corrupt-"))
+            .collect();
+        assert_eq!(backups.len(), 1, "{backups:?}");
+        assert_eq!(std::fs::read(dir.join(&backups[0])).unwrap(), b"{ this is not json");
+    }
+
+    #[test]
+    fn unknown_rag_mode_still_loads_the_history() {
+        let layout = tmp_layout("unknown-rag");
+        let dir = threads_dir(&layout);
+        std::fs::create_dir_all(&dir).unwrap();
+        let json = r#"{
+            "name": "rome", "display_name": "Rome",
+            "created_at": "2026-07-15T14:32:00Z", "last_active": "2026-07-15T14:32:00Z",
+            "rag_mode": "HolographicOnly",
+            "turns": [{"id": "1", "kind": "query", "timestamp": "2026-07-15T14:32:00Z",
+                       "prompt": "q?", "response": "a.", "cost": 0.01}]
+        }"#;
+        std::fs::write(ResearchThread::path(&layout, "rome").unwrap(), json).unwrap();
+        let t = ResearchThread::load(&layout, "rome").expect("a newer rag_mode must not make the thread unreadable");
+        assert_eq!(t.turns.len(), 1);
+        assert_eq!(t.rag_mode, RagMode::Unknown);
+        assert_eq!(t.rag_mode.label(), "Facts+Full");
+        assert_eq!(t.rag_mode.next(), RagMode::FactsOnly);
     }
 
     #[test]

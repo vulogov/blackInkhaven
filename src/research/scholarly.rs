@@ -250,7 +250,12 @@ static TAG_DOI: LazyLock<regex::Regex> =
 static WS: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"\s+").unwrap());
 
 fn parse_arxiv_atom(xml: &str) -> Option<Paper> {
-    let entry = ENTRY.captures(xml)?.get(1)?.as_str();
+    // arXiv reports a malformed query as a feed whose single entry is titled
+    // `Error` with an `/api/errors` id — not a paper; skip such entries.
+    let entry = ENTRY
+        .captures_iter(xml)
+        .filter_map(|c| c.get(1).map(|m| m.as_str()))
+        .find(|e| !is_arxiv_error_entry(e))?;
     let title = cap(&TAG_TITLE, entry).unwrap_or_default();
     let abstract_ = cap(&TAG_SUMMARY, entry).unwrap_or_default();
     let published = cap(&TAG_PUBLISHED, entry).unwrap_or_default();
@@ -264,6 +269,13 @@ fn parse_arxiv_atom(xml: &str) -> Option<Paper> {
         return None;
     }
     Some(Paper { source: "arxiv", id, doi, title, authors, year, abstract_, url: id_url, referenced_works: Vec::new() })
+}
+
+/// Whether an Atom `<entry>` body is arXiv's error placeholder
+/// (`<title>Error</title>` + an `http://export.arxiv.org/api/errors#…` id).
+fn is_arxiv_error_entry(entry: &str) -> bool {
+    cap(&TAG_TITLE, entry).is_some_and(|t| t.eq_ignore_ascii_case("error"))
+        && cap(&TAG_ID, entry).is_some_and(|id| id.contains("/api/errors"))
 }
 
 fn cap(re: &regex::Regex, s: &str) -> Option<String> {
@@ -362,6 +374,37 @@ mod tests {
         assert!(p.abstract_.contains("recurrence"));
         assert_eq!(p.cite_detail(), "arxiv:1706.03762v5");
         assert_eq!(p.to_bibentry().key, "vaswani2017");
+    }
+
+    #[test]
+    fn arxiv_error_feed_is_not_a_paper() {
+        let err = r#"<feed><title>ArXiv Query: search_query=all:</title>
+          <entry>
+            <id>http://export.arxiv.org/api/errors#incorrect_id_format_for_x</id>
+            <title>Error</title>
+            <summary>incorrect id format for x</summary>
+            <updated>2024-01-01T00:00:00Z</updated>
+            <link href="http://export.arxiv.org/api/errors#incorrect_id_format_for_x" rel="alternate" type="text/html"/>
+            <author><name>arXiv api core</name></author>
+          </entry></feed>"#;
+        assert!(parse_arxiv_atom(err).is_none());
+        // A real paper titled "Error" (plausible in statistics) is still accepted
+        // because its id is a /abs/ one.
+        let real = r#"<feed><entry>
+            <id>http://arxiv.org/abs/2401.00001v1</id>
+            <published>2024-01-02T00:00:00Z</published>
+            <title>Error</title>
+            <summary>On the nature of error.</summary>
+            <author><name>A. Author</name></author>
+          </entry></feed>"#;
+        assert_eq!(parse_arxiv_atom(real).unwrap().id, "2401.00001v1");
+        // An error entry followed by a real one → the real one.
+        let mixed = format!(
+            "<feed>{}{}</feed>",
+            &err[err.find("<entry>").unwrap()..err.find("</entry>").unwrap() + 8],
+            &real[real.find("<entry>").unwrap()..real.find("</entry>").unwrap() + 8]
+        );
+        assert_eq!(parse_arxiv_atom(&mixed).unwrap().id, "2401.00001v1");
     }
 
     #[test]

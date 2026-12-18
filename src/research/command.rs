@@ -53,6 +53,21 @@ pub(super) enum Command {
     Upgrade(Option<String>),
     /// `/stale [days]` — list `model`/`web` facts older than N days (R5-F).
     Stale(Option<String>),
+    /// `/used [facts/path]` — the manuscript paragraphs that cite a fact
+    /// (3.23 RESRCH-LOOP); bare → the selected fact.
+    Used(Option<String>),
+    /// `/unsupported [book|book/chapter|all]` — manuscript paragraphs that make
+    /// a checkable claim and cite no fact (3.23 RESRCH-LOOP, deterministic).
+    Unsupported(Option<String>),
+    /// `/questions [book|book/chapter|all]` — write a `--batch` questions file
+    /// from the manuscript's claims (3.23 RESRCH-LOOP C).
+    Questions(Option<String>),
+    /// `/event [facts/path] [--book name] [--track name] [--start date]` — a
+    /// dated fact becomes a Timeline event with an evidence edge (3.23 RESRCH-LOOP E).
+    Event(String),
+    /// `/about <name>` — every fact that mentions a glossary term, character or
+    /// place, with provenance and the paragraphs that rest on it (3.23 RESRCH-LOOP F).
+    About(String),
     /// `/deadsources` — check each `web` URL / `document` file source and report
     /// the ones that no longer resolve (R5-F, dead-source detection).
     DeadSources,
@@ -142,6 +157,11 @@ pub(super) const SPECS: &[CommandSpec] = &[
     CommandSpec { name: "bibliography", summary: "Sources Research chapter → BibTeX", usage: "/bibliography" },
     CommandSpec { name: "upgrade", summary: "re-ground a model fact on a structured source", usage: "/upgrade [facts/path]" },
     CommandSpec { name: "stale", summary: "list aging model/web facts", usage: "/stale [days]" },
+    CommandSpec { name: "used", summary: "which paragraphs rest on a fact", usage: "/used [facts/path]" },
+    CommandSpec { name: "unsupported", summary: "claims in the manuscript that cite no fact", usage: "/unsupported [book|book/chapter|all]" },
+    CommandSpec { name: "questions", summary: "write a --batch questions file from the manuscript", usage: "/questions [book|book/chapter|all]" },
+    CommandSpec { name: "event", summary: "a dated fact becomes a Timeline event", usage: "/event [facts/path] [--book name] [--track name] [--start date]" },
+    CommandSpec { name: "about", summary: "every fact about a character, place or term", usage: "/about <name>" },
     CommandSpec { name: "deadsources", summary: "check web/document sources for link rot", usage: "/deadsources" },
     CommandSpec { name: "whatswrong", summary: "explain a flagged fact (AI)", usage: "/whatswrong [facts/path]" },
     CommandSpec { name: "sources", summary: "list each fact's provenance", usage: "/sources" },
@@ -199,7 +219,8 @@ pub(super) fn hint_for(input: &str) -> Option<String> {
 }
 
 /// Split a command argument into its first quoted string and an optional
-/// `→ path` (the arrow may be the unicode `→` or the ASCII `->`).
+/// `→ path` (the arrow may be the unicode `→` or the ASCII `->`). An arrow
+/// *inside* the quotes is prompt text (`/fact "convert C->F"`), never a path.
 fn split_prompt_and_path(rest: &str) -> (Option<String>, Option<String>) {
     let prompt = first_quoted(rest);
     let path = arrow_tail(rest);
@@ -215,10 +236,26 @@ fn first_quoted(s: &str) -> Option<String> {
     if inner.is_empty() { None } else { Some(inner.to_string()) }
 }
 
-/// The text after the first `→` / `->`, trimmed (the insertion path).
+/// The byte offset and width of the first `→` / `->` that is *outside* any
+/// `"…"` quoted span — so an arrow inside the quoted prompt is never taken as
+/// the separator. `None` when there is no such arrow (an unclosed quote swallows
+/// the rest of the line).
+fn arrow_outside_quotes(s: &str) -> Option<(usize, usize)> {
+    let mut in_quote = false;
+    for (i, c) in s.char_indices() {
+        match c {
+            '"' => in_quote = !in_quote,
+            '→' if !in_quote => return Some((i, '→'.len_utf8())),
+            '-' if !in_quote && s[i + 1..].starts_with('>') => return Some((i, 2)),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The text after the first unquoted `→` / `->`, trimmed (the insertion path).
 fn arrow_tail(s: &str) -> Option<String> {
-    let idx = s.find('→').map(|i| (i, '→'.len_utf8())).or_else(|| s.find("->").map(|i| (i, 2)));
-    let (i, w) = idx?;
+    let (i, w) = arrow_outside_quotes(s)?;
     let tail = s[i + w..].trim();
     if tail.is_empty() { None } else { Some(tail.to_string()) }
 }
@@ -261,6 +298,11 @@ pub(super) fn parse(input: &str) -> Option<Command> {
         "bibliography" | "bib" => Command::Bibliography,
         "upgrade" => Command::Upgrade(if rest.is_empty() { None } else { Some(rest.to_string()) }),
         "stale" => Command::Stale(if rest.is_empty() { None } else { Some(rest.to_string()) }),
+        "used" => Command::Used(if rest.is_empty() { None } else { Some(rest.to_string()) }),
+        "unsupported" => Command::Unsupported(if rest.is_empty() { None } else { Some(rest.to_string()) }),
+        "questions" => Command::Questions(if rest.is_empty() { None } else { Some(rest.to_string()) }),
+        "event" => Command::Event(rest.to_string()),
+        "about" => Command::About(rest.to_string()),
         "deadsources" | "deadlinks" => Command::DeadSources,
         "sources" => Command::Sources,
         "import" => Command::Import(if rest.is_empty() { None } else { Some(rest.to_string()) }),
@@ -316,12 +358,10 @@ pub(super) fn parse(input: &str) -> Option<Command> {
     Some(cmd)
 }
 
-/// The portion of `rest` before any `→` (for a bare unquoted `/fact` prompt).
+/// The portion of `rest` before any unquoted `→` (for a bare unquoted `/fact`
+/// prompt). Never splits inside a `"…"` span.
 fn arrow_head(s: &str) -> String {
-    let cut = s
-        .find('→')
-        .or_else(|| s.find("->"))
-        .unwrap_or(s.len());
+    let cut = arrow_outside_quotes(s).map(|(i, _)| i).unwrap_or(s.len());
     s[..cut].trim().to_string()
 }
 
@@ -354,6 +394,32 @@ mod tests {
                 path: Some("Facts/Rome/Engineering".into()),
             }
         );
+    }
+
+    #[test]
+    fn arrow_inside_quotes_is_prompt_text_not_a_path() {
+        // `C->F` is part of the instruction — the old parser took `F"` as the path.
+        assert_eq!(
+            parse("/fact \"convert C->F\"").unwrap(),
+            Command::Fact { prompt: Some("convert C->F".into()), path: None }
+        );
+        // A unicode arrow inside the quotes, and a real one after them.
+        assert_eq!(
+            parse("/fact \"map a → b\" → facts/x").unwrap(),
+            Command::Fact { prompt: Some("map a → b".into()), path: Some("facts/x".into()) }
+        );
+        assert_eq!(
+            parse("/note \"derive x -> y\" -> notes/ideas").unwrap(),
+            Command::Note { prompt: Some("derive x -> y".into()), path: Some("notes/ideas".into()) }
+        );
+        // Bare (unquoted) prompt with an ASCII arrow still splits.
+        assert_eq!(
+            parse("/fact prompt -> path").unwrap(),
+            Command::Fact { prompt: Some("prompt".into()), path: Some("path".into()) }
+        );
+        // The head helper itself never cuts inside quotes.
+        assert_eq!(arrow_head("\"a -> b\" -> c"), "\"a -> b\"");
+        assert_eq!(arrow_tail("\"a -> b\""), None);
     }
 
     #[test]

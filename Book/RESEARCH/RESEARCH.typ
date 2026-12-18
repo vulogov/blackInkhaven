@@ -49,6 +49,9 @@
   part(number: "VIII", title: "A Complete Walkthrough"),
   include "chapters/17-walkthrough.typ",
 
+  part(number: "IX", title: "Closing the Loop"),
+  include "chapters/18-closing-the-loop.typ",
+
   include "chapters/a-command-reference.typ",
   include "chapters/b-provenance-reference.typ",
   include "chapters/c-glossary.typ",

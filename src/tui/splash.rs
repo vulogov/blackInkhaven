@@ -20,7 +20,6 @@ use std::path::Path;
 
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::Terminal;
-use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
@@ -53,17 +52,17 @@ pub(super) fn open_store_with_splash<B: ratatui::backend::Backend>(
     terminal: &mut Terminal<B>,
     layout: ProjectLayout,
     cfg: Config,
-) -> std::result::Result<Store, StartupError> {
+) -> std::result::Result<(Store, crate::store::hierarchy::Hierarchy), StartupError> {
     use std::sync::mpsc;
 
     let project_display = layout.root.display().to_string();
-    let (tx, rx) = mpsc::channel::<crate::error::Result<Store>>();
+    let (tx, rx) = mpsc::channel::<crate::error::Result<(Store, crate::store::hierarchy::Hierarchy)>>();
     let layout_for_thread = layout.clone();
     let cfg_for_thread = cfg.clone();
     let _ = std::thread::Builder::new()
         .name("store-open".into())
         .spawn(move || {
-            let result = Store::open(layout_for_thread, &cfg_for_thread);
+            let result = Store::open_with_hierarchy(layout_for_thread, &cfg_for_thread);
             let _ = tx.send(result);
         });
 
@@ -97,7 +96,7 @@ pub(super) fn open_store_with_splash<B: ratatui::backend::Backend>(
         }
 
         match rx.try_recv() {
-            Ok(Ok(store)) => return Ok(store),
+            Ok(Ok(pair)) => return Ok(pair),
             Ok(Err(e)) => return Err(StartupError::Store(anyhow::Error::from(e))),
             Err(mpsc::TryRecvError::Empty) => continue,
             Err(mpsc::TryRecvError::Disconnected) => {
@@ -119,9 +118,9 @@ pub(super) fn draw_splash(
     // Center a small panel.
     let width = area.width.saturating_sub(8).clamp(40, 80);
     let height: u16 = 9;
-    let x = area.x + (area.width.saturating_sub(width)) / 2;
-    let y = area.y + (area.height.saturating_sub(height)) / 2;
-    let rect = Rect { x, y, width, height };
+    let Some(rect) = crate::modal_fit::centered(area, width, height) else {
+        return;
+    };
 
     f.render_widget(ratatui::widgets::Clear, rect);
     let block = Block::default()
@@ -176,9 +175,9 @@ pub(super) fn draw_pulse_splash(
     let area = f.area();
     let width = area.width.saturating_sub(8).clamp(50, 90);
     let height: u16 = 15;
-    let x = area.x + (area.width.saturating_sub(width)) / 2;
-    let y = area.y + (area.height.saturating_sub(height)) / 2;
-    let rect = Rect { x, y, width, height };
+    let Some(rect) = crate::modal_fit::centered(area, width, height) else {
+        return;
+    };
 
     f.render_widget(ratatui::widgets::Clear, rect);
     let block = Block::default()
@@ -259,9 +258,9 @@ pub(super) fn draw_backup_splash(
     let area = f.area();
     let width = area.width.saturating_sub(8).clamp(50, 90);
     let height: u16 = if done_dest.is_some() { 11 } else { 9 };
-    let x = area.x + (area.width.saturating_sub(width)) / 2;
-    let y = area.y + (area.height.saturating_sub(height)) / 2;
-    let rect = Rect { x, y, width, height };
+    let Some(rect) = crate::modal_fit::centered(area, width, height) else {
+        return;
+    };
     f.render_widget(ratatui::widgets::Clear, rect);
     let (title, border_fg) = match done_dest {
         None => (" Inkhaven · backup ", Color::Cyan),
@@ -393,9 +392,9 @@ pub(super) fn draw_import_splash(
     let area = f.area();
     let width = area.width.saturating_sub(8).clamp(50, 100);
     let height: u16 = 11;
-    let x = area.x + (area.width.saturating_sub(width)) / 2;
-    let y = area.y + (area.height.saturating_sub(height)) / 2;
-    let rect = Rect { x, y, width, height };
+    let Some(rect) = crate::modal_fit::centered(area, width, height) else {
+        return;
+    };
     f.render_widget(ratatui::widgets::Clear, rect);
     let block = Block::default()
         .borders(Borders::ALL)
@@ -483,9 +482,9 @@ pub(super) fn draw_assembly_splash(
     let area = f.area();
     let width = area.width.saturating_sub(8).clamp(50, 100);
     let height: u16 = 11;
-    let x = area.x + (area.width.saturating_sub(width)) / 2;
-    let y = area.y + (area.height.saturating_sub(height)) / 2;
-    let rect = Rect { x, y, width, height };
+    let Some(rect) = crate::modal_fit::centered(area, width, height) else {
+        return;
+    };
     f.render_widget(ratatui::widgets::Clear, rect);
     let block = Block::default()
         .borders(Borders::ALL)
@@ -571,9 +570,9 @@ pub(super) fn draw_take_extras_splash(
     let area = f.area();
     let height: u16 = (formats.len() as u16).saturating_add(7).min(20);
     let width = area.width.saturating_sub(8).clamp(50, 100);
-    let x = area.x + (area.width.saturating_sub(width)) / 2;
-    let y = area.y + (area.height.saturating_sub(height)) / 2;
-    let rect = Rect { x, y, width, height };
+    let Some(rect) = crate::modal_fit::centered(area, width, height) else {
+        return;
+    };
     f.render_widget(ratatui::widgets::Clear, rect);
     let block = Block::default()
         .borders(Borders::ALL)
@@ -647,9 +646,9 @@ pub(super) fn draw_typst_compile_splash(
     let area = f.area();
     let width = area.width.saturating_sub(8).clamp(50, 100);
     let height: u16 = 11;
-    let x = area.x + (area.width.saturating_sub(width)) / 2;
-    let y = area.y + (area.height.saturating_sub(height)) / 2;
-    let rect = Rect { x, y, width, height };
+    let Some(rect) = crate::modal_fit::centered(area, width, height) else {
+        return;
+    };
     f.render_widget(ratatui::widgets::Clear, rect);
     let (title, border_fg) = match done {
         None => (" Inkhaven · typst compile ", Color::Cyan),
@@ -706,4 +705,75 @@ pub(super) fn draw_typst_compile_splash(
         )),
     ];
     f.render_widget(Paragraph::new(body).wrap(Wrap { trim: false }), inner);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+
+    /// Draw every splash once on a `w`×`h` terminal. Before 3.23 the fixed
+    /// panel sizes (`clamp(50, 90)` wide, up to 15 tall) overflowed a small
+    /// frame and ratatui's `Clear` panicked indexing off-screen cells (C11).
+    fn draw_every_splash(w: u16, h: u16) -> Terminal<TestBackend> {
+        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+        let mut by_status = std::collections::BTreeMap::new();
+        by_status.insert("draft".to_string(), 3usize);
+        let formats = vec!["epub".to_string(), "html".to_string(), "md".to_string()];
+        let statuses = vec!['✓', '▶', '·'];
+        let dest = std::path::PathBuf::from("/tmp/backup.zip");
+        term.draw(|f| draw_splash(f, "/tmp/p", '⠋', 3)).unwrap();
+        term.draw(|f| draw_pulse_splash(f, "/tmp/p", None, 12, &by_status, 4)).unwrap();
+        term.draw(|f| draw_backup_splash(f, "/tmp/p", 3, 10, None)).unwrap();
+        term.draw(|f| draw_backup_splash(f, "/tmp/p", 10, 10, Some(Some(&dest)))).unwrap();
+        term.draw(|f| draw_backup_splash(f, "/tmp/p", 10, 10, Some(None))).unwrap();
+        term.draw(|f| draw_import_splash(f, "/tmp/src", 1, 2, "chapter/one.md")).unwrap();
+        term.draw(|f| draw_assembly_splash(f, "Book", 1, 2, "book/ch1/index.typ")).unwrap();
+        term.draw(|f| draw_take_extras_splash(f, "Book", 1, &formats, &statuses)).unwrap();
+        term.draw(|f| draw_typst_compile_splash(f, "Book", "typst", 2, '⠙', None)).unwrap();
+        term.draw(|f| draw_typst_compile_splash(f, "Book", "typst", 2, '⠙', Some(true))).unwrap();
+        term.draw(|f| draw_typst_compile_splash(f, "Book", "typst", 2, '⠙', Some(false))).unwrap();
+        term
+    }
+
+    #[test]
+    fn every_splash_survives_a_small_terminal() {
+        // Narrower than the forced minimum width, shorter than the panel,
+        // and degenerate 1-cell / 0-cell frames.
+        for (w, h) in [(1u16, 1u16), (0, 0), (9, 2), (10, 3), (20, 5), (40, 8), (49, 14), (60, 10)] {
+            let _ = draw_every_splash(w, h);
+        }
+    }
+
+    #[test]
+    fn a_splash_on_a_roomy_terminal_still_paints_its_panel() {
+        let mut term = Terminal::new(TestBackend::new(120, 40)).unwrap();
+        term.draw(|f| draw_typst_compile_splash(f, "Book", "typst", 2, '⠙', Some(true))).unwrap();
+        let text: String = term
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(text.contains("Build complete."), "panel body missing: {text}");
+        assert!(text.contains("typst compile · done"), "panel title missing");
+    }
+
+    #[test]
+    fn a_splash_clipped_to_a_short_terminal_keeps_its_header() {
+        // 10 rows for a 15-row pulse panel: clipped to the frame, header row
+        // still drawn, nothing painted outside the buffer.
+        let mut term = Terminal::new(TestBackend::new(70, 10)).unwrap();
+        let by_status = std::collections::BTreeMap::new();
+        term.draw(|f| draw_pulse_splash(f, "p", None, 1, &by_status, 2)).unwrap();
+        let text: String = term
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(text.contains("Today's pulse"), "clipped panel lost its body: {text}");
+    }
 }

@@ -191,8 +191,16 @@ static POLICY: OnceLock<Policy> = OnceLock::new();
 /// script logs a WARN and skips that script; the others still
 /// run, and Adam still finishes constructing.
 pub fn init_adam() -> Result<()> {
+    init_adam_with(None).map(|_| ())
+}
+
+/// 3.23 (audit P4) — `init_adam` against a hierarchy the caller already
+/// holds (the TUI's startup), so the Script-node scan does not reload every
+/// node. Returns whether any project Bund code ran (bootstrap or Script
+/// nodes) — a caller holding a hierarchy snapshot reloads it only then.
+pub fn init_adam_with(hierarchy: Option<&crate::store::hierarchy::Hierarchy>) -> Result<bool> {
     if ADAM.get().is_some() {
-        return Ok(());
+        return Ok(false);
     }
     // 3.22 — the bootstrap and the Script nodes run before `ADAM` is set. A
     // store mutation inside them (`ink.tree.add` with `store_write` enabled)
@@ -201,6 +209,7 @@ pub fn init_adam() -> Result<()> {
     // overflowed at project open. Marking this thread "in eval" makes those
     // hooks short-circuit exactly as they do for an interactive script.
     let _initialising = EvalGuard::enter();
+    let mut ran_project_code = false;
     let mut bund = Bund::new();
     stdlib::register_ink_stdlib(&mut bund.vm)
         .map_err(|e| anyhow!("register ink stdlib: {e}"))?;
@@ -222,6 +231,7 @@ pub fn init_adam() -> Result<()> {
             None => true,
         };
         if allowed {
+            ran_project_code = true;
             if let Err(e) = bund.eval(p.bootstrap.clone()) {
                 tracing::warn!(
                     target: "inkhaven::scripting",
@@ -239,9 +249,9 @@ pub fn init_adam() -> Result<()> {
             );
         }
     }
-    load_store_scripts(&mut bund);
+    ran_project_code |= load_store_scripts(&mut bund, hierarchy);
     let _ = ADAM.set(RwLock::new(bund));
-    Ok(())
+    Ok(ran_project_code)
 }
 
 /// Walk the active store for every `NodeKind::Script` node, read
@@ -257,25 +267,33 @@ pub fn init_adam() -> Result<()> {
 /// trust_decision` + `<project>/.inkhaven/trust`
 /// file).  Opening an untrusted project no longer
 /// silently runs arbitrary Bund code.
-fn load_store_scripts(bund: &mut Bund) {
-    let Some(store) = active_store() else { return };
-    let hierarchy = match crate::store::hierarchy::Hierarchy::load(store) {
-        Ok(h) => h,
-        Err(e) => {
-            tracing::warn!(
-                target: "inkhaven::scripting",
-                "load_store_scripts: hierarchy load failed: {}",
-                e
-            );
-            return;
-        }
+/// Returns whether any script was evaluated.
+fn load_store_scripts(bund: &mut Bund, snapshot: Option<&crate::store::hierarchy::Hierarchy>) -> bool {
+    let Some(store) = active_store() else { return false };
+    let loaded;
+    let hierarchy: &crate::store::hierarchy::Hierarchy = match snapshot {
+        Some(h) => h,
+        None => match crate::store::hierarchy::Hierarchy::load(store) {
+            Ok(h) => {
+                loaded = h;
+                &loaded
+            }
+            Err(e) => {
+                tracing::warn!(
+                    target: "inkhaven::scripting",
+                    "load_store_scripts: hierarchy load failed: {}",
+                    e
+                );
+                return false;
+            }
+        },
     };
     let script_count = hierarchy
         .iter()
         .filter(|n| n.kind == crate::store::NodeKind::Script)
         .count();
     if script_count == 0 {
-        return;
+        return false;
     }
     let policy = POLICY.get().cloned().unwrap_or_default();
     let decision = trust_decision(&policy, store.project_root());
@@ -286,7 +304,7 @@ fn load_store_scripts(bund: &mut Bund) {
                 "{} script(s) NOT auto-loaded — scripting.trust_decision = \"deny\"",
                 script_count,
             );
-            return;
+            return false;
         }
         TrustOutcome::PendingOptIn => {
             tracing::warn!(
@@ -297,7 +315,7 @@ fn load_store_scripts(bund: &mut Bund) {
                  authored / audited these scripts.",
                 script_count,
             );
-            return;
+            return false;
         }
         TrustOutcome::Trusted => {
             tracing::info!(
@@ -338,6 +356,7 @@ fn load_store_scripts(bund: &mut Bund) {
             );
         }
     }
+    true
 }
 
 /// 1.2.15+ Phase S.6 (H1) — outcome of the
@@ -350,6 +369,16 @@ pub(crate) enum TrustOutcome {
     PendingOptIn,
     /// Scripts do NOT run; HJSON explicitly denies.
     Deny,
+}
+
+/// 3.23 (audit S2) — the one-line form of [`trust_decision`] for callers that
+/// hold a project root and want "may project-authored Bund run right now?":
+/// the active policy's `trust_decision` plus the `.inkhaven/trust` marker.
+/// Used by the editor before it evaluates a `bund:` snippet, whose program
+/// comes from the project's `inkhaven.hjson`.
+pub(crate) fn scripts_trusted_for(project_root: &std::path::Path) -> bool {
+    let policy = POLICY.get().cloned().unwrap_or_default();
+    matches!(trust_decision(&policy, project_root), TrustOutcome::Trusted)
 }
 
 /// Decide whether to auto-load scripts in this
@@ -385,12 +414,9 @@ pub(crate) fn trust_decision(policy: &Policy, project_root: &std::path::Path) ->
 /// line `trust` (case-insensitive).  Any other
 /// state is "not trusted".
 fn read_trust_file(project_root: &std::path::Path) -> bool {
-    let path = project_root.join(".inkhaven").join("trust");
-    let Ok(body) = std::fs::read_to_string(&path) else {
-        return false;
-    };
-    body.lines()
-        .any(|line| line.trim().eq_ignore_ascii_case("trust"))
+    // 3.23 — one marker, one reader: the same file now also lifts the
+    // config trust boundary (`crate::project_trust`).
+    crate::project_trust::is_trusted(project_root)
 }
 
 #[cfg(test)]

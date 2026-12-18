@@ -88,6 +88,11 @@ Without `--yes` it refuses to write and just reports the count, so a bare
   matching.
 - **Always reversible** — every touched paragraph is snapshotted before
   the write, so `F6` is your undo.
+- **Same text in, same text out** (3.23) — the scan reads each paragraph's
+  file (what the editor shows), and the apply re-reads every paragraph it
+  is about to change. If one changed between the two — saved in another
+  window, synced, edited outside — nothing is applied and the status asks
+  you to scan again; no splice ever lands at stale offsets.
 - **Per-match review is the editor's** — the CLI is preview + apply-all
   (the scripted path); the in-editor flow is where you skip individual
   matches.

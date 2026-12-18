@@ -530,6 +530,11 @@ pub(crate) struct ResearchApp {
     pub(super) show_help: bool,
 
     should_quit: bool,
+    /// 3.23 (audit P3) — something changed since the last frame. Set by every
+    /// key and by any frame that started with work in flight (a poll result
+    /// may have landed); cleared after a draw. With nothing in flight and no
+    /// input the loop no longer redraws every 100 ms.
+    dirty: bool,
 }
 
 impl crate::tui_host::TuiHost for ResearchApp {
@@ -538,7 +543,19 @@ impl crate::tui_host::TuiHost for ResearchApp {
     }
 
     fn poll_async(&mut self) {
+        let was_busy = self.is_busy();
         self.poll_all();
+        if was_busy || self.is_busy() {
+            self.dirty = true;
+        }
+    }
+
+    fn needs_redraw(&self) -> bool {
+        self.dirty || self.is_busy()
+    }
+
+    fn after_draw(&mut self) {
+        self.dirty = false;
     }
 
     fn tick(&mut self) {
@@ -559,6 +576,7 @@ impl crate::tui_host::TuiHost for ResearchApp {
     }
 
     fn on_key(&mut self, key: KeyEvent) {
+        self.dirty = true;
         self.handle_key(key);
     }
 }
@@ -655,6 +673,7 @@ impl ResearchApp {
             ctrl_b_pending: false,
             show_help: false,
             should_quit: false,
+            dirty: true,
         })
     }
 
@@ -680,12 +699,35 @@ impl ResearchApp {
             || self.gutenberg_state.is_some()
             || self.archive_state.is_some()
             || self.wikisource_state.is_some()
+            || self.scripture_state.is_some()
+            || self.deadlinks_state.is_some()
             || self.scholarly_state.is_some()
             || self.triangulate.is_some()
             || self.tri_gate.is_some()
             || self.upgrade.is_some()
             || self.fc_confirm.is_some()
             || self.refute_confirm.is_some()
+    }
+
+    /// 3.23 — is a chat *answer* in flight: a live stream, or a `/web` or
+    /// `/triangulate` gather whose second phase will open one? Only one answer
+    /// streams at a time: a second `stream_rx` assignment would orphan the
+    /// first turn (`streaming = true` forever, never saved to the thread).
+    fn answer_in_flight(&self) -> bool {
+        self.stream_rx.is_some() || self.web.is_some() || self.triangulate.is_some()
+    }
+
+    /// 3.23 — a `/web` or `/triangulate` gather finished while another answer
+    /// is streaming (should be unreachable now that the starters refuse, but
+    /// the async gap makes it worth guarding): record the gathered material as
+    /// a finished turn instead of spawning a second stream over the first.
+    fn note_results_kept(&mut self, prompt: String, body: String) {
+        self.chat_history.push(ChatTurn::with_response(
+            prompt,
+            format!("another answer was streaming; web results kept above\n\n{body}"),
+        ));
+        self.chat_scroll = 0;
+        self.status_message = Some("another answer was streaming — results kept in the chat".to_string());
     }
 
     /// The synchronous event loop: draw, then block up to 100 ms for a key.
@@ -1109,6 +1151,15 @@ impl ResearchApp {
         use super::command::Command;
         match cmd {
             Command::Clear => {
+                // 3.23 — every in-flight worker addresses its turn by index
+                // (`streaming_turn`, the fact-check / contradict / extraction /
+                // upgrade / relate previews…); emptying the transcript under it
+                // would re-point the worker at a future turn or orphan it.
+                if self.is_busy() {
+                    self.status_message =
+                        Some("finish or cancel the running work before /clear".to_string());
+                    return;
+                }
                 self.chat_history.clear();
                 self.chat_scroll = 0;
                 self.status_message = Some("chat cleared".to_string());
@@ -1141,6 +1192,11 @@ impl ResearchApp {
             Command::Bibliography => self.run_bibliography(),
             Command::Upgrade(path) => self.start_upgrade(path.as_deref()),
             Command::Stale(arg) => self.run_stale(arg.as_deref()),
+            Command::Used(arg) => self.run_used(arg.as_deref()),
+            Command::Unsupported(arg) => self.run_unsupported(arg.as_deref()),
+            Command::Questions(arg) => self.run_questions(arg.as_deref()),
+            Command::Event(raw) => self.run_event(&raw),
+            Command::About(name) => self.run_about(&name),
             Command::DeadSources => self.start_deadlinks(),
             Command::Sources => self.run_sources(),
             Command::Promote { note, path } => self.start_promote(note, path),
@@ -1179,7 +1235,13 @@ impl ResearchApp {
             return;
         }
         let target = match path {
-            Some(p) if !p.trim().is_empty() => self.resolve_insertion_target(TargetBook::Facts, Some(p)),
+            Some(p) if !p.trim().is_empty() => match self.resolve_insertion_target(TargetBook::Facts, Some(p)) {
+                Ok(t) => t,
+                Err(e) => {
+                    self.status_message = Some(e);
+                    return;
+                }
+            },
             _ => self.facts_tree.selected(),
         };
         let Some(id) = target else {
@@ -1343,39 +1405,231 @@ impl ResearchApp {
         self.status_message = Some(format!("{n} citation(s) · y to copy the BibTeX"));
     }
 
+    /// 3.23 RESRCH-LOOP — `/used [facts/path]`: the manuscript paragraphs that
+    /// cite a fact (incoming `Cites` edges). Bare → the fact selected in the tree.
+    fn run_used(&mut self, arg: Option<&str>) {
+        use super::manuscript as ms;
+        let fact = match arg.map(str::trim).filter(|a| !a.is_empty()) {
+            Some(a) => match ms::resolve_fact(&self.hierarchy, a) {
+                Ok(id) => id,
+                Err(e) => {
+                    self.status_message = Some(e);
+                    return;
+                }
+            },
+            None => match self
+                .facts_tree
+                .selected()
+                .filter(|id| {
+                    self.hierarchy.get(*id).is_some_and(|n| n.kind == crate::store::node::NodeKind::Paragraph)
+                })
+            {
+                Some(id) => id,
+                None => {
+                    self.status_message =
+                        Some("usage: /used <facts/path> (or select a fact in the tree)".to_string());
+                    return;
+                }
+            },
+        };
+        let path = self.hierarchy.get(fact).map(|n| self.hierarchy.slug_path(n)).unwrap_or_default();
+        let body = match ms::users_of(&self.store, &self.layout, &self.hierarchy, fact) {
+            Ok(rows) => ms::render_used(&path, &rows),
+            Err(e) => {
+                self.status_message = Some(format!("/used: {e}"));
+                return;
+            }
+        };
+        self.chat_history.push(ChatTurn::with_response(format!("/used {path}"), body));
+        self.chat_scroll = 0;
+    }
+
+    /// 3.23 RESRCH-LOOP — `/unsupported [book|book/chapter|all]`: manuscript
+    /// paragraphs with a checkable claim (number, date, a known name beside one)
+    /// and no cited fact. Deterministic — no provider, no network.
+    fn run_unsupported(&mut self, arg: Option<&str>) {
+        use super::manuscript as ms;
+        let scope = arg.map(str::trim).unwrap_or("").to_string();
+        let roots = match ms::resolve_scan_roots(&self.hierarchy, &scope) {
+            Ok(r) => r,
+            Err(e) => {
+                self.status_message = Some(format!("/unsupported: {e}"));
+                return;
+            }
+        };
+        let ctx = ms::ClaimContext::build(&self.store, &self.layout, &self.hierarchy, &self.cfg);
+        let mut rows = Vec::new();
+        for root in roots {
+            match ms::unsupported(&self.store, &self.layout, &self.hierarchy, &ctx, root) {
+                Ok(r) => rows.extend(r),
+                Err(e) => {
+                    self.status_message = Some(format!("/unsupported: {e}"));
+                    return;
+                }
+            }
+        }
+        let label = if scope.is_empty() || scope.eq_ignore_ascii_case("all") || scope == "*" {
+            "the manuscript".to_string()
+        } else {
+            format!("`{scope}`")
+        };
+        let body = ms::render_unsupported(&label, &rows);
+        let shown = if scope.is_empty() { "/unsupported".to_string() } else { format!("/unsupported {scope}") };
+        self.chat_history.push(ChatTurn::with_response(shown, body));
+        self.chat_scroll = 0;
+    }
+
+    /// 3.23 RESRCH-LOOP F — `/about <name>`: the facts that mention a glossary
+    /// term, character, place or declared World place, with provenance and the
+    /// paragraphs and events that rest on each. Indexes the corpus on first use.
+    fn run_about(&mut self, name: &str) {
+        use super::manuscript as ms;
+        if name.trim().is_empty() {
+            self.status_message = Some("usage: /about <name>".to_string());
+            return;
+        }
+        match ms::about(&self.store, &self.layout, &self.hierarchy, name) {
+            Ok(a) => {
+                if a.facts.is_empty() {
+                    self.status_message = Some(format!(
+                        "/about {}: nothing in the corpus mentions it{}",
+                        a.name,
+                        if a.kinds.is_empty() { " (and the project knows no such name)" } else { "" }
+                    ));
+                    return;
+                }
+                self.chat_history.push(ChatTurn::with_response(format!("/about {}", name.trim()), ms::render_about(&a)));
+                self.chat_scroll = 0;
+            }
+            Err(e) => self.status_message = Some(format!("/about: {e}")),
+        }
+    }
+
+    /// 3.23 RESRCH-LOOP E — `/event [fact] [--book] [--track] [--start]`: the
+    /// fact's first date (or `--start`) becomes a Timeline event in the user
+    /// book, through the same path as `inkhaven event add`, with an evidence
+    /// edge back to the fact. Bare → the fact selected in the tree.
+    fn run_event(&mut self, raw: &str) {
+        use super::manuscript as ms;
+        let (fact_ref, book, track, start) = ms::parse_event_args(raw);
+        let fact = if fact_ref.is_empty() {
+            match self.facts_tree.selected().filter(|id| {
+                self.hierarchy.get(*id).is_some_and(|n| n.kind == crate::store::node::NodeKind::Paragraph)
+            }) {
+                Some(id) => id,
+                None => {
+                    self.status_message =
+                        Some("usage: /event <facts/path> [--book name] [--track name] [--start date] (or select a fact)".to_string());
+                    return;
+                }
+            }
+        } else {
+            match ms::resolve_fact(&self.hierarchy, &fact_ref) {
+                Ok(id) => id,
+                Err(e) => {
+                    self.status_message = Some(e);
+                    return;
+                }
+            }
+        };
+        let opts = ms::EventOptions { book: book.as_deref(), track: track.as_deref(), start: start.as_deref() };
+        match ms::promote_to_event(&self.cfg, &self.store, &self.layout, &self.hierarchy, fact, opts) {
+            Ok(p) => {
+                self.reload_hierarchy();
+                let shown = if raw.trim().is_empty() { "/event".to_string() } else { format!("/event {}", raw.trim()) };
+                self.chat_history.push(ChatTurn::with_response(shown, ms::render_event(&p)));
+                self.chat_scroll = 0;
+                self.status_message = Some(format!("event `{}` at {} · open the Timeline in the editor to see it", p.title, p.start));
+            }
+            Err(e) => self.status_message = Some(format!("/event: {e}")),
+        }
+    }
+
+    /// 3.23 RESRCH-LOOP C — `/questions [scope]`: the manuscript's claim-bearing
+    /// sentences as a `--batch` file under `.inkhaven/`, each line targeted at
+    /// `facts/<book>/<chapter>`. Deterministic; the file is the deliverable.
+    fn run_questions(&mut self, arg: Option<&str>) {
+        use super::manuscript as ms;
+        let scope = arg.map(str::trim).unwrap_or("").to_string();
+        let roots = match ms::resolve_scan_roots(&self.hierarchy, &scope) {
+            Ok(r) => r,
+            Err(e) => {
+                self.status_message = Some(format!("/questions: {e}"));
+                return;
+            }
+        };
+        let ctx = ms::ClaimContext::build(&self.store, &self.layout, &self.hierarchy, &self.cfg);
+        let mut lines = Vec::new();
+        for root in roots {
+            match ms::questions_for(&self.store, &self.layout, &self.hierarchy, &ctx, root) {
+                Ok(l) => lines.extend(l),
+                Err(e) => {
+                    self.status_message = Some(format!("/questions: {e}"));
+                    return;
+                }
+            }
+        }
+        let label = if scope.is_empty() || scope.eq_ignore_ascii_case("all") || scope == "*" {
+            "the manuscript".to_string()
+        } else {
+            format!("`{scope}`")
+        };
+        if lines.is_empty() {
+            self.status_message = Some(format!("/questions: nothing to ask — no checkable claims in {label}"));
+            return;
+        }
+        let slug: String = if scope.is_empty() || scope.eq_ignore_ascii_case("all") || scope == "*" {
+            "all".into()
+        } else {
+            scope.chars().map(|c| if c.is_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect()
+        };
+        let dir = self.layout.root.join(".inkhaven");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join(format!("questions-{slug}.txt"));
+        if let Err(e) = std::fs::write(&path, ms::render_questions_file(&label, &lines)) {
+            self.status_message = Some(format!("/questions: write {}: {e}", path.display()));
+            return;
+        }
+        let shown = path.display().to_string();
+        let mut body = format!(
+            "[/questions — {} question{} from {label} → {shown}]\n",
+            lines.len(),
+            if lines.len() == 1 { "" } else { "s" }
+        );
+        for l in lines.iter().take(8) {
+            body.push_str(&format!("· {}  → {}\n", l.question, l.target.as_deref().unwrap_or("")));
+        }
+        if lines.len() > 8 {
+            body.push_str(&format!("· … {} more in the file\n", lines.len() - 8));
+        }
+        body.push_str(&format!("\nRun: inkhaven research --batch {shown} [--auto-confirm --confidence 0.8]"));
+        let cmd = if scope.is_empty() { "/questions".to_string() } else { format!("/questions {scope}") };
+        self.chat_history.push(ChatTurn::with_response(cmd, body));
+        self.chat_scroll = 0;
+    }
+
     /// RESRCH-5 (R5-F) — `/stale [days]`: list `model` / `web` facts older than
     /// `days` (default 90) from their provenance `created_at`, so you can
     /// re-verify aging claims. Read-only.
     fn run_stale(&mut self, arg: Option<&str>) {
-        let days: i64 = arg.and_then(|a| a.trim().parse().ok()).unwrap_or(90);
-        let now = chrono::Utc::now();
-        let mut rows: Vec<(i64, String, String)> = Vec::new();
-        for (id, rec) in &self.fact_provenance.facts {
-            if !matches!(rec.origin.as_str(), "model" | "web") {
-                continue;
-            }
-            let Ok(ts) = chrono::DateTime::parse_from_rfc3339(&rec.created_at) else { continue };
-            let age = (now - ts.with_timezone(&chrono::Utc)).num_days();
-            if age <= days {
-                continue;
-            }
-            let loc = uuid::Uuid::parse_str(id)
-                .ok()
-                .and_then(|u| self.hierarchy.get(u))
-                .map(|n| self.hierarchy.slug_path(n))
-                .unwrap_or_else(|| id.clone());
-            rows.push((age, loc, rec.origin.clone()));
-        }
-        rows.sort_by(|a, b| b.0.cmp(&a.0));
-        let body = if rows.is_empty() {
-            format!("No model/web facts older than {days} days — the corpus is fresh.")
-        } else {
-            let mut s = format!("[/stale — {} fact(s) older than {days} days · re-verify or /upgrade]\n", rows.len());
-            for (age, loc, origin) in &rows {
-                s.push_str(&format!("· {age}d  [{origin}]  {loc}\n"));
-            }
-            s
+        // 3.23 — strict: a missing argument means 90 days; anything that is not
+        // a positive integer is a usage error, not a silent 90.
+        let days: i64 = match arg.map(str::trim).filter(|a| !a.is_empty()) {
+            None => 90,
+            Some(a) => match a.parse::<i64>() {
+                Ok(n) if n >= 1 => n,
+                _ => {
+                    self.status_message = Some("usage: /stale [days ≥ 1]".to_string());
+                    return;
+                }
+            },
         };
+        // 3.23 RESRCH-LOOP (LOOP-D) — two halves: aging model/web facts, then
+        // citations whose paragraph changed after it was cited.
+        use super::manuscript as ms;
+        let aging = ms::aging_facts(&self.fact_provenance, &self.hierarchy, days);
+        let changed = ms::stale_links(&self.store, &self.layout, &self.hierarchy).unwrap_or_default();
+        let body = ms::render_stale_report(days, &aging, &changed);
         self.chat_history.push(ChatTurn::with_response(format!("/stale {days}"), body));
         self.chat_scroll = 0;
     }
@@ -1390,7 +1644,13 @@ impl ResearchApp {
             return;
         }
         let target = match path {
-            Some(p) if !p.trim().is_empty() => self.resolve_insertion_target(TargetBook::Facts, Some(p)),
+            Some(p) if !p.trim().is_empty() => match self.resolve_insertion_target(TargetBook::Facts, Some(p)) {
+                Ok(t) => t,
+                Err(e) => {
+                    self.status_message = Some(e);
+                    return;
+                }
+            },
             _ => self.facts_tree.selected(),
         };
         let Some(id) = target else {
@@ -1891,6 +2151,10 @@ impl ResearchApp {
             self.status_message = Some("a web search is already running".to_string());
             return;
         }
+        if self.answer_in_flight() {
+            self.status_message = Some("a query is still streaming…".to_string());
+            return;
+        }
         let query = query.trim().to_string();
         if query.is_empty() {
             self.status_message = Some("usage: /web [--ingest|--chat] <query>".to_string());
@@ -2043,6 +2307,10 @@ impl ResearchApp {
             }
             None => (text.to_string(), String::new()),
         };
+        // `research.gutenberg.max_chars` applies AFTER chapter selection (fetch
+        // returns the whole book), so `--chapter N` reaches late chapters of a
+        // long book instead of only what fell inside the first `max_chars`.
+        let body_text = super::gutenberg::cap_chars(&body_text, self.cfg.research.gutenberg.max_chars);
         let text = body_text.as_str();
         let chunk_chars = self.cfg.research.import_chunk_chars.max(200);
         let now = chrono::Utc::now().to_rfc3339();
@@ -2626,36 +2894,18 @@ impl ResearchApp {
             self.status_message = Some("a dead-source sweep is already running".to_string());
             return;
         }
-        let root = self.layout.root.clone();
-        let mut immediate: Vec<super::deadlinks::DeadLink> = Vec::new();
-        let mut web: Vec<(String, String)> = Vec::new(); // (loc, url)
-        let mut doc_examined = 0usize;
-        for (id, rec) in &self.fact_provenance.facts {
-            let loc = uuid::Uuid::parse_str(id)
+        // 3.23 — gather + sweep + report are shared with the headless twin
+        // (`inkhaven research --deadsources`) in `deadlinks`.
+        let h = &self.hierarchy;
+        let loc_of = |id: &str| {
+            uuid::Uuid::parse_str(id)
                 .ok()
-                .and_then(|u| self.hierarchy.get(u))
-                .map(|n| self.hierarchy.slug_path(n))
-                .unwrap_or_else(|| id.clone());
-            match rec.origin.as_str() {
-                "web" if rec.detail.starts_with("http") => web.push((loc, rec.detail.clone())),
-                "document" if !rec.detail.is_empty() => {
-                    doc_examined += 1;
-                    let p = std::path::Path::new(&rec.detail);
-                    let abs = if p.is_absolute() { p.to_path_buf() } else { root.join(p) };
-                    if !abs.exists() {
-                        immediate.push(super::deadlinks::DeadLink {
-                            loc,
-                            origin: "document".into(),
-                            target: rec.detail.clone(),
-                            reason: "file missing".into(),
-                        });
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        let checked = web.len() + doc_examined;
+                .and_then(|u| h.get(u))
+                .map(|n| h.slug_path(n))
+                .unwrap_or_else(|| id.to_string())
+        };
+        let sweep = super::deadlinks::collect(&self.fact_provenance, &self.layout.root, loc_of);
+        let checked = sweep.checked;
         if checked == 0 {
             self.chat_history.push(ChatTurn::with_response(
                 "/deadsources".to_string(),
@@ -2667,23 +2917,7 @@ impl ResearchApp {
 
         let (tx, rx) = mpsc::unbounded_channel();
         tokio::spawn(async move {
-            let out = async {
-                let client = super::deadlinks::client().map_err(|e| e.to_string())?;
-                let mut dead = immediate;
-                for (loc, url) in web {
-                    if let Some(reason) = super::deadlinks::check_web(&client, &url).await {
-                        dead.push(super::deadlinks::DeadLink {
-                            loc,
-                            origin: "web".into(),
-                            target: url,
-                            reason,
-                        });
-                    }
-                }
-                Ok::<_, String>(dead)
-            }
-            .await;
-            let _ = tx.send(out);
+            let _ = tx.send(super::deadlinks::sweep(sweep).await);
         });
         self.deadlinks_state = Some(DeadLinksState { rx, checked });
         self.status_message = Some(format!("Checking {checked} source(s) for link rot…"));
@@ -2704,18 +2938,7 @@ impl ResearchApp {
         let checked = self.deadlinks_state.take().unwrap().checked;
         match result {
             Ok(dead) => {
-                let body = if dead.is_empty() {
-                    format!("[/deadsources] checked {checked} source(s) — all resolve. No link rot.")
-                } else {
-                    let mut s = format!(
-                        "[/deadsources — {} dead of {checked} checked · re-source or /upgrade]\n",
-                        dead.len()
-                    );
-                    for d in &dead {
-                        s.push_str(&format!("· [{}] {}  {}  ({})\n", d.origin, d.reason, d.target, d.loc));
-                    }
-                    s
-                };
+                let body = super::deadlinks::render(checked, &dead);
                 self.status_message = Some(format!("dead-source sweep: {} dead of {checked}", dead.len()));
                 self.chat_history.push(ChatTurn::with_response("/deadsources".to_string(), body));
                 self.chat_scroll = 0;
@@ -2796,8 +3019,8 @@ impl ResearchApp {
     /// judge each source SUPPORTS / CONTRADICTS / SILENT — a far stronger check
     /// than the model grading its own output.
     fn start_triangulate(&mut self, claim: String) {
-        if self.triangulate.is_some() || self.stream_rx.is_some() {
-            self.status_message = Some("a response is already in flight".to_string());
+        if self.answer_in_flight() {
+            self.status_message = Some("a query is still streaming…".to_string());
             return;
         }
         let claim = if claim.trim().is_empty() {
@@ -2863,6 +3086,18 @@ impl ResearchApp {
         let TriangulateState { claim, .. } = self.triangulate.take().unwrap();
         if evidence.is_empty() {
             self.status_message = Some("triangulate: no source returned evidence".to_string());
+            return;
+        }
+        if self.stream_rx.is_some() {
+            // 3.23 — never take over a live stream: keep the evidence as a
+            // finished turn instead of orphaning the streaming one.
+            let short: String = claim.chars().take(60).collect();
+            let body = evidence
+                .iter()
+                .map(|(label, text)| format!("[{label}]\n{}", text.chars().take(600).collect::<String>().trim()))
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            self.note_results_kept(format!("/triangulate {short}"), body);
             return;
         }
         let ai = match crate::ai::AiClient::from_config(&self.cfg.llm) {
@@ -3025,6 +3260,17 @@ impl ResearchApp {
     /// The turn is marked web-grounded so a `/fact` from it is fact-checked
     /// before it commits (WC-P3).
     fn web_chat(&mut self, query: &str, results: &[super::web::WebResult]) {
+        if self.stream_rx.is_some() {
+            // 3.23 — never take over a live stream: keep the fetched sources as
+            // a finished turn instead of orphaning the streaming one.
+            let body = results
+                .iter()
+                .map(|r| format!("• {}\n    {}", r.title, r.url))
+                .collect::<Vec<_>>()
+                .join("\n");
+            self.note_results_kept(format!("/web {query}"), body);
+            return;
+        }
         let ai = match crate::ai::AiClient::from_config(&self.cfg.llm) {
             Ok(a) => a,
             Err(e) => {
@@ -3210,9 +3456,13 @@ impl ResearchApp {
             )
         };
 
+        // 3.23 — on a provider error drop the live preview turn too (as
+        // `contradict_error` does); it would otherwise spin forever.
+        let preview_idx = self.factcheck.as_ref().and_then(|fc| fc.preview_idx);
         let ai = match crate::ai::AiClient::from_config(&self.cfg.llm) {
             Ok(a) => a,
             Err(e) => {
+                self.drop_preview(preview_idx);
                 self.status_message = Some(format!("no LLM provider: {e}"));
                 self.factcheck = None;
                 return;
@@ -3221,13 +3471,13 @@ impl ResearchApp {
         let (model, _env) = match ai.resolve_provider(&self.cfg.llm, None) {
             Ok(m) => m,
             Err(e) => {
+                self.drop_preview(preview_idx);
                 self.status_message = Some(format!("provider error: {e}"));
                 self.factcheck = None;
                 return;
             }
         };
         let rx = spawn_chat_stream(ai.client.clone(), model.to_string(), Some(system), Vec::new(), user, llm::CATEGORY);
-        let preview_idx = self.factcheck.as_ref().and_then(|fc| fc.preview_idx);
         if let Some(fc) = self.factcheck.as_mut() {
             fc.rx = Some(rx);
             fc.buf.clear();
@@ -4324,12 +4574,31 @@ impl ResearchApp {
     fn save_thread_as(&mut self, name: Option<&str>) {
         if let Some(name) = name.map(str::trim).filter(|s| !s.is_empty()) {
             let old_slug = self.thread.name.clone();
-            self.thread.display_name = name.to_string();
-            self.thread.name = thread::thread_slug(name);
-            if self.thread.save(&self.layout).is_ok() && self.thread.name != old_slug {
-                let _ = thread::delete_thread(&self.layout, &old_slug);
+            let old_display = self.thread.display_name.clone();
+            let new_slug = thread::thread_slug(name);
+            // 3.23 — never overwrite another thread's file (and then delete our
+            // own): a rename onto an existing slug is refused.
+            if new_slug != old_slug && ResearchThread::path(&self.layout, &new_slug).map(|p| p.exists()).unwrap_or(false) {
+                self.status_message = Some(format!("a thread named `{name}` already exists"));
+                return;
             }
-            self.status_message = Some(format!("saved as `{name}`"));
+            self.thread.display_name = name.to_string();
+            self.thread.name = new_slug.clone();
+            match self.thread.save(&self.layout) {
+                Ok(()) => {
+                    if new_slug != old_slug {
+                        let _ = thread::delete_thread(&self.layout, &old_slug);
+                    }
+                    self.status_message = Some(format!("saved as `{name}`"));
+                }
+                Err(e) => {
+                    // Revert the in-memory rename: the old file is still the
+                    // one on disk.
+                    self.thread.name = old_slug;
+                    self.thread.display_name = old_display;
+                    self.status_message = Some(format!("save failed: {e}"));
+                }
+            }
         } else {
             let _ = self.thread.save(&self.layout);
             self.status_message = Some("thread saved".to_string());
@@ -4339,8 +4608,9 @@ impl ResearchApp {
     /// R-P7 — start a streamed research query. Builds the system prompt (RAG
     /// context arrives in R-P8), replays the prior turns, and spawns the stream.
     fn start_query(&mut self, prompt: String) {
-        // Already streaming? Ignore (one in-flight query at a time).
-        if self.stream_rx.is_some() {
+        // Already streaming (or a `/web` / `/triangulate` gather about to)?
+        // Refuse — one in-flight answer at a time.
+        if self.answer_in_flight() {
             self.status_message = Some("a query is still streaming…".to_string());
             return;
         }
@@ -4532,10 +4802,15 @@ impl ResearchApp {
     /// inserting). Reuses the Facts-scoped retriever; dedups pinned nodes.
     fn run_diff(&mut self) {
         let diff_top_n = self.cfg.research.diff_top_n.max(1);
-        let Some(response) = self.chat_history.last().map(|t| t.response.clone()) else {
+        let Some(last) = self.chat_history.last() else {
             self.status_message = Some("no research response to compare".to_string());
             return;
         };
+        if last.streaming {
+            self.status_message = Some("wait for the answer to finish".to_string());
+            return;
+        }
+        let response = last.response.clone();
         let Some(book_id) = self.facts_tree.root else {
             self.status_message = Some("no Facts book".to_string());
             return;
@@ -4580,10 +4855,15 @@ impl ResearchApp {
             self.status_message = Some("a verification is already running".to_string());
             return;
         }
-        let Some(response) = self.chat_history.last().map(|t| t.response.clone()) else {
+        let Some(last) = self.chat_history.last() else {
             self.status_message = Some("no research response to verify".to_string());
             return;
         };
+        if last.streaming {
+            self.status_message = Some("wait for the answer to finish".to_string());
+            return;
+        }
+        let response = last.response.clone();
         let claims = super::verify::extract_claims(&response, min_words);
         if claims.is_empty() {
             self.status_message = Some("no specific claims found to verify".to_string());
@@ -4680,6 +4960,10 @@ impl ResearchApp {
             self.status_message = Some("no research response yet — ask a question first".to_string());
             return;
         };
+        if last.streaming {
+            self.status_message = Some("wait for the answer to finish".to_string());
+            return;
+        }
         let research = last.response.clone();
         let query = last.prompt.clone();
         // R3-B — a paper `/fact` queues a SOURCES-1 citation (written on confirm).
@@ -4742,7 +5026,15 @@ impl ResearchApp {
             self.status_message = Some(format!("no {} book in this project", book.label()));
             return;
         };
-        let target = self.resolve_insertion_target(book, path.as_deref());
+        // 3.23 — an explicit `→ path` that does not resolve inside the target
+        // book aborts here, before any LLM call (no silent root fallback).
+        let target = match self.resolve_insertion_target(book, path.as_deref()) {
+            Ok(t) => t,
+            Err(e) => {
+                self.status_message = Some(e);
+                return;
+            }
+        };
 
         let ai = match crate::ai::AiClient::from_config(&self.cfg.llm) {
             Ok(a) => a,
@@ -4805,29 +5097,76 @@ impl ResearchApp {
         }
     }
 
-    /// Resolve where an extraction inserts: an explicit `→ path` (resolved
-    /// against the whole hierarchy), else the Facts cursor (Facts only), else
-    /// the book root.
-    fn resolve_insertion_target(&self, book: TargetBook, path: Option<&str>) -> Option<Uuid> {
-        if let Some(p) = path {
-            // Accept an optional leading `facts/` or `notes/`.
-            let trimmed = p.trim().trim_start_matches('/');
-            if let Some(node) = self.hierarchy.find_by_path(trimmed) {
-                return Some(node.id);
-            }
-            let stripped = trimmed
-                .strip_prefix("facts/")
-                .or_else(|| trimmed.strip_prefix("notes/"))
-                .unwrap_or(trimmed);
-            if let Some(node) = self.hierarchy.find_by_path(stripped) {
-                return Some(node.id);
-            }
+    /// Resolve where an extraction inserts: an explicit `→ path`, else the Facts
+    /// cursor (Facts only), else the book root (`Ok(None)`).
+    ///
+    /// 3.23 — an explicit path is a contract, not a hint: it must resolve (exact,
+    /// then case-insensitively on the slug path, with or without the leading
+    /// `facts/` / `notes/`) **and** lie inside the target book, else `Err` with
+    /// the reason. Callers abort on `Err` before spawning anything — the old
+    /// `None` silently fell back to the book root (`insert.rs`), and a path in
+    /// another book inserted there.
+    fn resolve_insertion_target(
+        &self,
+        book: TargetBook,
+        path: Option<&str>,
+    ) -> std::result::Result<Option<Uuid>, String> {
+        let Some(p) = path else {
+            return Ok(match book {
+                TargetBook::Facts => self.facts_tree.selected(),
+                TargetBook::Notes => None,
+            });
+        };
+        let label = book.label();
+        let Some(book_id) = self.system_book_id(book.system_tag()) else {
+            return Err(format!("no {label} book in this project"));
+        };
+        let trimmed = p.trim().trim_start_matches('/');
+        if trimmed.is_empty() {
+            return Err(format!("no node at `{p}` in the {label} book"));
+        }
+        // Accept the path with or without the book prefix: as typed (from the
+        // books root), and relative to the target book.
+        let stripped = trimmed
+            .strip_prefix("facts/")
+            .or_else(|| trimmed.strip_prefix("notes/"))
+            .unwrap_or(trimmed);
+        let book_slug = self.hierarchy.get(book_id).map(|b| b.slug.clone()).unwrap_or_default();
+        let relative = format!("{book_slug}/{stripped}");
+        let candidates = [trimmed, relative.as_str()];
+        let node = candidates
+            .iter()
+            .find_map(|c| self.hierarchy.find_by_path(c))
+            .or_else(|| candidates.iter().find_map(|c| self.find_by_path_ci(c)));
+        let Some(node) = node else {
+            return Err(format!("no node at `{p}` in the {label} book"));
+        };
+        let inside = node.id == book_id || self.hierarchy.ancestors(node).iter().any(|a| a.id == book_id);
+        if !inside {
+            return Err(format!("`{p}` is outside the {label} book — insertion paths must stay inside it"));
+        }
+        Ok(Some(node.id))
+    }
+
+    /// 3.23 — `Hierarchy::find_by_path` with ASCII-case-insensitive slug
+    /// matching (a typed `Facts/Harbor` finds `facts/harbor`).
+    fn find_by_path_ci(&self, path: &str) -> Option<&crate::store::node::Node> {
+        let segments: Vec<&str> = path.split('/').map(str::trim).filter(|s| !s.is_empty()).collect();
+        if segments.is_empty() {
             return None;
         }
-        match book {
-            TargetBook::Facts => self.facts_tree.selected(),
-            TargetBook::Notes => None,
+        let mut parent: Option<Uuid> = None;
+        let mut current = None;
+        for seg in segments {
+            let next = self
+                .hierarchy
+                .children_of(parent)
+                .into_iter()
+                .find(|n| n.slug.eq_ignore_ascii_case(seg))?;
+            parent = Some(next.id);
+            current = Some(next);
         }
+        current
     }
 
     /// Drain the extraction stream; on completion, open the confirmation overlay.
@@ -5156,10 +5495,15 @@ impl ResearchApp {
         };
         let (model, _env) = match ai.resolve_provider(&self.cfg.llm, None) {
             Ok(m) => m,
-            Err(_) => {
+            Err(e) => {
+                // 3.23 — same visible outcome as the no-provider arm: the
+                // overlay shows why the gate was skipped before the next Ctrl+S
+                // inserts.
                 if let Some(c) = self.confirmation.as_mut() {
                     c.fc_checked = true;
+                    c.fc_verdict = Some(format!("unchecked (provider error: {e})"));
                 }
+                self.status_message = Some("fact-check skipped — Ctrl+S to insert".to_string());
                 return;
             }
         };
@@ -5241,10 +5585,13 @@ impl ResearchApp {
         };
         let (model, _env) = match ai.resolve_provider(&self.cfg.llm, None) {
             Ok(m) => m,
-            Err(_) => {
+            Err(e) => {
+                // 3.23 — mirror the no-provider arm: a visible verdict + status.
                 if let Some(c) = self.confirmation.as_mut() {
                     c.fc_checked = true;
+                    c.fc_verdict = Some(format!("unchecked (provider error: {e})"));
                 }
+                self.status_message = Some("refutation skipped — Ctrl+S to insert".to_string());
                 return;
             }
         };
@@ -5515,19 +5862,19 @@ impl ResearchApp {
     }
 
     fn history_forward(&mut self) {
-        match self.prompt_history_idx {
-            Some(0) | None => {
-                // Past the newest → restore the draft.
+        match history_step_forward(self.prompt_history_idx, self.prompt_history.len()) {
+            HistoryStep::Keep => {}
+            HistoryStep::RestoreDraft => {
                 self.prompt_history_idx = None;
                 let draft = self.draft_backup.clone();
                 self.set_query_text(&draft);
             }
-            Some(i) => {
-                let idx = i - 1;
+            HistoryStep::Load(idx) => {
                 self.prompt_history_idx = Some(idx);
                 let text = self.prompt_history[idx].clone();
                 self.set_query_text(&text);
             }
+            HistoryStep::Reset => self.prompt_history_idx = None,
         }
     }
 
@@ -6210,6 +6557,7 @@ fn build_prompt_history(thread: &ResearchThread) -> Vec<String> {
         let entry = match turn.kind {
             TurnKind::Query => turn.prompt.clone(),
             TurnKind::FactInsertion | TurnKind::NoteInsertion => turn.command.clone(),
+            TurnKind::Unknown => None,
         };
         if let Some(e) = entry {
             if !e.trim().is_empty() && !out.contains(&e) {
@@ -6551,6 +6899,8 @@ pub(crate) fn gutenberg_cli(layout: &ProjectLayout, cfg: &Config, store: &Store,
         }
         None => text,
     };
+    // `max_chars` caps the selected chapter (or the whole book), never the download.
+    let body = super::gutenberg::cap_chars(&body, cfg.research.gutenberg.max_chars);
     let chunks = imports::chunk_text(&body, cfg.research.import_chunk_chars.max(200));
     if chunks.is_empty() {
         anyhow::bail!("no text extracted");
@@ -7043,6 +7393,9 @@ fn export_markdown(thread: &ResearchThread) -> String {
                 let path = turn.insertion_path.as_deref().unwrap_or("");
                 let _ = writeln!(s, "> **[{book}] {title}** → `{path}`\n>\n> {text}\n");
             }
+            super::thread::TurnKind::Unknown => {
+                let _ = writeln!(s, "> _(turn of a kind this build does not know; kept as recorded)_\n");
+            }
         }
     }
     s
@@ -7157,8 +7510,57 @@ fn longest_common_prefix(items: &[String]) -> String {
     first.chars().take(end).collect()
 }
 
+/// 3.23 — what a `↓` at the bottom edge of the prompt does, as a pure function
+/// of the history cursor and the history length (the state machine behind
+/// `history_forward`). `Keep`: not recalling → leave the typed text alone
+/// (it used to be overwritten by a stale / empty draft backup). `RestoreDraft`:
+/// stepping past the newest entry. `Load(i)`: the next-newer entry. `Reset`: the
+/// cursor points past a history that shrank → drop the cursor, keep the text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HistoryStep {
+    Keep,
+    RestoreDraft,
+    Load(usize),
+    Reset,
+}
+
+fn history_step_forward(idx: Option<usize>, history_len: usize) -> HistoryStep {
+    match idx {
+        None => HistoryStep::Keep,
+        Some(0) => HistoryStep::RestoreDraft,
+        Some(i) if i - 1 < history_len => HistoryStep::Load(i - 1),
+        Some(_) => HistoryStep::Reset,
+    }
+}
+
 #[cfg(test)]
 mod probe;
+
+#[cfg(test)]
+mod history_tests {
+    use super::{HistoryStep, history_step_forward};
+
+    #[test]
+    fn down_on_fresh_text_keeps_it() {
+        assert_eq!(history_step_forward(None, 0), HistoryStep::Keep);
+        assert_eq!(history_step_forward(None, 5), HistoryStep::Keep);
+    }
+
+    #[test]
+    fn down_past_the_newest_restores_the_draft() {
+        assert_eq!(history_step_forward(Some(0), 3), HistoryStep::RestoreDraft);
+        assert_eq!(history_step_forward(Some(0), 0), HistoryStep::RestoreDraft);
+    }
+
+    #[test]
+    fn down_steps_to_the_newer_entry_or_resets_when_history_shrank() {
+        assert_eq!(history_step_forward(Some(2), 3), HistoryStep::Load(1));
+        assert_eq!(history_step_forward(Some(1), 3), HistoryStep::Load(0));
+        // The cursor points past a history that shrank → never index unchecked.
+        assert_eq!(history_step_forward(Some(4), 3), HistoryStep::Reset);
+        assert_eq!(history_step_forward(Some(1), 0), HistoryStep::Reset);
+    }
+}
 
 #[cfg(test)]
 mod contradiction_tests {

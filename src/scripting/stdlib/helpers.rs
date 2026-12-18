@@ -109,21 +109,41 @@ pub(crate) fn resolve_fs_path(tag: &str, raw: &str) -> Result<std::path::PathBuf
     // symlinked directory inside the project (`assets -> ~/Documents`) let
     // every fs *writer* land outside it; only `ink.fs.read` checked. Walk up
     // to the deepest existing ancestor and compare real paths.
-    let mut probe = resolved.clone();
+    confine_real_path(root, &resolved).map_err(|why| anyhow!("{tag} `{raw}`: rejected — {why}"))?;
+    Ok(resolved)
+}
+
+/// 3.23 (audit S8) — the symlink half of the fs sandbox, strict. `resolved` is
+/// the lexically confined target; this follows links on the filesystem and
+/// refuses the path when:
+///
+/// * the project root itself cannot be canonicalised (nothing to confine to);
+/// * the deepest existing ancestor of the target — or the target — really
+///   lives outside the root (a symlinked directory inside the project);
+/// * the target or one of its missing ancestors is a *dangling* symlink. The
+///   3.22 check treated "cannot canonicalise" as "nothing to escape through",
+///   so a dangling link at the target was let through to the writer.
+pub(crate) fn confine_real_path(root: &std::path::Path, resolved: &std::path::Path) -> std::result::Result<(), String> {
+    let real_root = root
+        .canonicalize()
+        .map_err(|e| format!("project root {} cannot be resolved: {e}", root.display()))?;
+    let mut probe = resolved.to_path_buf();
     while !probe.exists() {
+        if probe.symlink_metadata().map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+            return Err(format!("{} is a dangling symlink", probe.display()));
+        }
         match probe.parent() {
-            Some(p) if p != probe => probe = p.to_path_buf(),
+            Some(p) if p != probe && !p.as_os_str().is_empty() => probe = p.to_path_buf(),
             _ => break,
         }
     }
-    if let (Ok(real), Ok(real_root)) = (probe.canonicalize(), root.canonicalize()) {
-        if !real.starts_with(&real_root) {
-            return Err(anyhow!(
-                "{tag} `{raw}`: rejected — resolves outside the project via a symlink"
-            ));
-        }
+    let real = probe
+        .canonicalize()
+        .map_err(|e| format!("{} cannot be resolved: {e}", probe.display()))?;
+    if !real.starts_with(&real_root) {
+        return Err("resolves outside the project via a symlink".to_string());
     }
-    Ok(resolved)
+    Ok(())
 }
 
 /// Resolve a slug-path (`"book/chapter/paragraph"`) to a node
@@ -174,4 +194,56 @@ pub fn resolve_path(
         current = Some(found.id);
     }
     Ok(current)
+}
+
+#[cfg(test)]
+mod confine_tests {
+    use super::confine_real_path;
+
+    fn root() -> tempfile::TempDir {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(t.path().join("inside")).unwrap();
+        t
+    }
+
+    #[test]
+    fn plain_paths_pass_whether_or_not_they_exist() {
+        let t = root();
+        let r = t.path();
+        std::fs::write(r.join("inside/a.txt"), b"x").unwrap();
+        assert!(confine_real_path(r, &r.join("inside/a.txt")).is_ok());
+        assert!(confine_real_path(r, &r.join("inside/new.txt")).is_ok());
+        assert!(confine_real_path(r, &r.join("inside/deeper/newer.txt")).is_ok());
+    }
+
+    #[test]
+    fn unresolvable_root_is_an_error_not_a_pass() {
+        let t = root();
+        let gone = t.path().join("missing-root");
+        assert!(confine_real_path(&gone, &gone.join("x.txt")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_directory_and_dangling_link_are_refused() {
+        use std::os::unix::fs::symlink;
+        let t = root();
+        let r = t.path();
+        let outside = tempfile::tempdir().unwrap();
+        symlink(outside.path(), r.join("escape")).unwrap();
+        // Existing target through the link, and a new file through the link.
+        std::fs::write(outside.path().join("there.txt"), b"x").unwrap();
+        assert!(confine_real_path(r, &r.join("escape/there.txt")).is_err());
+        assert!(confine_real_path(r, &r.join("escape/fresh.txt")).is_err());
+        // A dangling link at the target: 3.22 let this through.
+        symlink(outside.path().join("nowhere/target.txt"), r.join("inside/dangling.txt")).unwrap();
+        let e = confine_real_path(r, &r.join("inside/dangling.txt")).unwrap_err();
+        assert!(e.contains("dangling"), "{e}");
+        // A dangling link as an ancestor of the target.
+        symlink(outside.path().join("nowhere-dir"), r.join("inside/dangling-dir")).unwrap();
+        assert!(confine_real_path(r, &r.join("inside/dangling-dir/x.txt")).is_err());
+        // A link that stays inside the project is fine.
+        symlink(r.join("inside"), r.join("alias")).unwrap();
+        assert!(confine_real_path(r, &r.join("alias/ok.txt")).is_ok());
+    }
 }

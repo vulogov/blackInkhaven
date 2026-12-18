@@ -651,6 +651,532 @@ fn research_probe() {
         reset(&mut app);
         out.push("[CONFIRM] Tab fields · title is one line · Ctrl+S inserts · Esc discards · empty body refused".into());
 
+        // ── 3.23 GUARDS: /clear + second query + /fact while a stream is live ─
+        // Hold a stream open by hand: a receiver whose sender we keep alive, fed
+        // to a `streaming` turn exactly as `start_query` would wire it.
+        reset(&mut app);
+        let (tx_hold, rx_hold) = mpsc::unbounded_channel::<StreamMsg>();
+        let mut held = ChatTurn::new("held question".into());
+        held.streaming = true;
+        app.chat_history.push(held);
+        app.streaming_turn = Some(app.chat_history.len() - 1);
+        app.stream_rx = Some(rx_hold);
+        let n = app.chat_history.len();
+        type_text(&mut app, "/clear");
+        press(&mut app, &[k(KeyCode::Enter)]);
+        let st = app.status_message.clone().unwrap_or_default();
+        if app.chat_history.len() != n || !st.contains("before /clear") {
+            problems.push(format!("[CLEAR] /clear during a stream: turns {n}→{} · {st:?}", app.chat_history.len()));
+        }
+        type_text(&mut app, "another question");
+        press(&mut app, &[k(KeyCode::Enter)]);
+        let st = app.status_message.clone().unwrap_or_default();
+        if app.chat_history.len() != n || !st.contains("still streaming") {
+            problems.push(format!("[STREAM] second query during a stream: turns {n}→{} · {st:?}", app.chat_history.len()));
+        }
+        for cmd in ["/fact \"x\"", "/diff", "/verify"] {
+            type_text(&mut app, cmd);
+            press(&mut app, &[k(KeyCode::Enter)]);
+            let st = app.status_message.clone().unwrap_or_default();
+            if app.chat_history.len() != n || app.extracting.is_some() || !st.contains("wait for the answer") {
+                problems.push(format!("[STREAM] {cmd} on a streaming turn: turns {n}→{} · {st:?}", app.chat_history.len()));
+            }
+        }
+        if app.stream_rx.is_none() || !app.chat_history.last().is_some_and(|t| t.streaming) {
+            problems.push("[STREAM] the held stream was dropped by a refused command".into());
+        }
+        drop(tx_hold);
+        app.stream_rx = None;
+        app.streaming_turn = None;
+        app.chat_history.pop();
+        out.push(format!("[GUARDS] /clear · query · /fact /diff /verify refused while streaming → {st:?}"));
+
+        // ── 3.23 — ↓ on fresh text leaves it intact ───────────────────────
+        reset(&mut app);
+        app.draft_backup = "stale draft".into();
+        type_text(&mut app, "fresh text");
+        press(&mut app, &[k(KeyCode::Down)]);
+        if app.query_text() != "fresh text" || app.prompt_history_idx.is_some() {
+            problems.push(format!("[HISTORY] ↓ on fresh text → {:?} idx {:?}", app.query_text(), app.prompt_history_idx));
+        }
+        // A cursor past a shrunken history drops the cursor and keeps the text.
+        app.prompt_history_idx = Some(app.prompt_history.len() + 3);
+        press(&mut app, &[k(KeyCode::Down)]);
+        if app.query_text() != "fresh text" || app.prompt_history_idx.is_some() {
+            problems.push(format!("[HISTORY] ↓ past a shrunken history → {:?} idx {:?}", app.query_text(), app.prompt_history_idx));
+        }
+        out.push("[HISTORY] ↓ with no recall in progress keeps the typed text".into());
+
+        // ── 3.23 — /save onto an existing thread name is refused ──────────
+        let now = chrono::Utc::now().to_rfc3339();
+        ResearchThread::new("occupied", now).save(&app.layout).expect("seed thread");
+        let my_slug = app.thread.name.clone();
+        let my_display = app.thread.display_name.clone();
+        run(&mut app, "/save occupied");
+        let st = app.status_message.clone().unwrap_or_default();
+        let occupied = ResearchThread::load(&app.layout, "occupied");
+        if app.thread.name != my_slug
+            || app.thread.display_name != my_display
+            || !st.contains("already exists")
+            || occupied.as_ref().map(|t| t.turns.len()) != Some(0)
+            || ResearchThread::load(&app.layout, &my_slug).is_none()
+        {
+            problems.push(format!(
+                "[SAVE] /save occupied: thread `{}` ({}) · occupied turns {:?} · {st:?}",
+                app.thread.name,
+                app.thread.display_name,
+                occupied.as_ref().map(|t| t.turns.len())
+            ));
+        }
+        // Saving under our own current name is still a plain save.
+        run(&mut app, &format!("/save {my_display}"));
+        if !app.status_message.as_deref().unwrap_or("").starts_with("saved as") {
+            problems.push(format!("[SAVE] /save <own name> → {:?}", app.status_message));
+        }
+        out.push(format!("[SAVE] onto `occupied` refused → {st:?}"));
+
+        // ── 3.23 — /stale parses strictly ─────────────────────────────────
+        for bad in ["/stale abc", "/stale 0", "/stale -5"] {
+            let n = app.chat_history.len();
+            run(&mut app, bad);
+            if app.chat_history.len() != n || !app.status_message.as_deref().unwrap_or("").starts_with("usage: /stale") {
+                problems.push(format!("[STALE] {bad} → +{} turn(s) · {:?}", app.chat_history.len() - n, app.status_message));
+            }
+        }
+        let n = app.chat_history.len();
+        run(&mut app, "/stale 30");
+        if app.chat_history.len() != n + 1 || !last_response(&app).contains("30 days") {
+            problems.push(format!("[STALE] /stale 30 → +{} turn(s) · {:?}", app.chat_history.len() - n, last_response(&app).chars().take(60).collect::<String>()));
+        }
+        out.push("[STALE] abc / 0 / -5 → usage · 30 → report".into());
+
+        // ── 3.23 — an explicit `→ path` must resolve inside the target book ─
+        reset(&mut app);
+        app.chat_history.push(ChatTurn::with_response("when did it freeze".into(), "The harbor froze in January 1821.".into()));
+        let before = app.chat_history.len();
+        let facts_before = app.hierarchy.iter().count();
+        run(&mut app, "/fact \"x\" → no/such/path");
+        let st = app.status_message.clone().unwrap_or_default();
+        if app.extracting.is_some() || app.confirmation.is_some() || !st.contains("no node at") || app.chat_history.len() != before {
+            problems.push(format!("[TARGET] /fact → no/such/path: extracting={} confirmation={} turns {before}→{} · {st:?}", app.extracting.is_some(), app.confirmation.is_some(), app.chat_history.len()));
+        }
+        run(&mut app, "/fact \"x\" → notes");
+        let st2 = app.status_message.clone().unwrap_or_default();
+        if app.extracting.is_some() || app.confirmation.is_some() || !st2.contains("outside the Facts book") || app.chat_history.len() != before {
+            problems.push(format!("[TARGET] /fact → notes (another book): extracting={} · {st2:?}", app.extracting.is_some()));
+        }
+        if app.hierarchy.iter().count() != facts_before {
+            problems.push("[TARGET] a refused path inserted a node".into());
+        }
+        // A case-insensitive path inside Facts is accepted (the extraction then
+        // runs against the closed port and fails like any other stream).
+        run(&mut app, "/fact \"x\" → Facts/Harbor");
+        let st3 = app.status_message.clone().unwrap_or_default();
+        if st3.contains("no node at") || st3.contains("outside") {
+            problems.push(format!("[TARGET] /fact → Facts/Harbor should resolve case-insensitively · {st3:?}"));
+        }
+        let _ = settle(&mut app);
+        reset(&mut app);
+        out.push(format!("[TARGET] no/such/path → {st:?} · notes → {st2:?} · Facts/Harbor → {:?}", st3.chars().take(50).collect::<String>()));
+
+        // ── 3.23 — the confirmation overlay draws over an empty chat ──────
+        reset(&mut app);
+        app.chat_history.clear();
+        confirmation(&mut app, "First action", "A /promote before any query.");
+        let shown = frame(&app, 120, 40).unwrap();
+        if !shown.contains("Confirm insertion") || !shown.contains("First action") {
+            problems.push("[CONFIRM] overlay not visible over an empty chat at 120x40".into());
+        }
+        render_all(&app, "empty-chat-confirm", &mut problems);
+        press(&mut app, &[k(KeyCode::Esc)]);
+        if app.confirmation.is_some() || app.focus != Focus::QueryPrompt {
+            problems.push("[CONFIRM] Esc on the empty-chat overlay did not discard".into());
+        }
+        // Modal clamping: peek / review / help at every size, incl. 8x3 and 20x6.
+        select(&mut app, facts[0]);
+        press(&mut app, &[k(KeyCode::Enter)]);
+        render_all(&app, "peek-clamp", &mut problems);
+        reset(&mut app);
+        app.show_help = true;
+        render_all(&app, "help-clamp", &mut problems);
+        reset(&mut app);
+        out.push("[CONFIRM] overlay visible on an empty chat · Esc works · modals clamp at every size".into());
+
+        // ── 3.23 RESRCH-LOOP: the paragraph → fact link ─────────────────
+        // A user book with three paragraphs: two make checkable claims (a year,
+        // a spelled-out duration, a number), one is plain prose. `/unsupported`
+        // must list exactly the two; citing a fact removes one; `/used` shows the
+        // citing paragraph; unciting puts it back.
+        {
+            use crate::research::manuscript as ms;
+            use crate::store::{InsertPosition, NodeKind};
+            reset(&mut app);
+            let h = Hierarchy::load(&app.store).unwrap();
+            let book = app
+                .store
+                .create_node(&app.cfg, &h, NodeKind::Book, "Harbor Lights", None, None, InsertPosition::End)
+                .expect("user book");
+            let h = Hierarchy::load(&app.store).unwrap();
+            let arrival = app
+                .store
+                .create_node(&app.cfg, &h, NodeKind::Chapter, "Arrival", Some(&book), None, InsertPosition::End)
+                .expect("chapter");
+            let mut paras = Vec::new();
+            for (title, body) in [
+                ("Freeze", "In January 1821 the harbor froze and stayed shut for six weeks."),
+                ("Quiet", "Mara walked the quay and said nothing at all."),
+                ("Stones", "The quay stones were quarried in 1803 by forty men from the north."),
+            ] {
+                let h = Hierarchy::load(&app.store).unwrap();
+                let id = crate::research::insert::insert_paragraph(
+                    &app.store, &app.cfg, &h, book.id, Some(arrival.id), title, body,
+                )
+                .expect("seed paragraph");
+                paras.push(id);
+            }
+            app.reload_hierarchy();
+            let path_of = |a: &ResearchApp, id: Uuid| a.hierarchy.get(id).map(|n| a.hierarchy.slug_path(n)).unwrap_or_default();
+            let (p_freeze, p_quiet, p_stones) = (paras[0], paras[1], paras[2]);
+            let fact_path = path_of(&app, facts[0]);
+
+            type_text(&mut app, "/unsupported harbor-lights");
+            press(&mut app, &[k(KeyCode::Enter)]);
+            let r = last_response(&app);
+            if !r.contains("2 paragraphs") || !r.contains(&path_of(&app, p_freeze)) || !r.contains(&path_of(&app, p_stones)) || r.contains(&path_of(&app, p_quiet)) {
+                problems.push(format!("[LOOP] /unsupported before any cite → {r:?}"));
+            }
+
+            // Cite from the shell path (what the editor picker also calls).
+            let text = ms::paragraph_text(&app.store, &app.layout, app.hierarchy.get(p_freeze).unwrap()).unwrap_or_default();
+            let fp = ms::fingerprint_body(&text);
+            match ms::cite(&app.store, p_freeze, facts[0], fp, ms::VIA_CLI) {
+                Ok(true) => {}
+                other => problems.push(format!("[LOOP] first cite → {other:?}")),
+            }
+            match ms::cite(&app.store, p_freeze, facts[0], fp, ms::VIA_PICKER) {
+                Ok(false) => {}
+                other => problems.push(format!("[LOOP] re-cite should refresh, not duplicate → {other:?}")),
+            }
+            let cited = ms::cited_facts(&app.store, &app.hierarchy, p_freeze).unwrap_or_default();
+            if cited.len() != 1 || cited[0].fact != facts[0] || cited[0].fingerprint != Some(fp) || cited[0].via != ms::VIA_PICKER {
+                problems.push(format!("[LOOP] cited_facts after re-cite → {cited:?}"));
+            }
+            if ms::cited_count(&app.store, &app.hierarchy, p_quiet) != 0 {
+                problems.push("[LOOP] an uncited paragraph reports a cite".into());
+            }
+
+            type_text(&mut app, &format!("/used {fact_path}"));
+            press(&mut app, &[k(KeyCode::Enter)]);
+            let r = last_response(&app);
+            if !r.contains("1 paragraph rests on") || !r.contains(&path_of(&app, p_freeze)) {
+                problems.push(format!("[LOOP] /used after cite → {r:?}"));
+            }
+            type_text(&mut app, "/unsupported harbor-lights");
+            press(&mut app, &[k(KeyCode::Enter)]);
+            let r = last_response(&app);
+            if !r.contains("1 paragraph in") || r.contains(&path_of(&app, p_freeze)) || !r.contains(&path_of(&app, p_stones)) {
+                problems.push(format!("[LOOP] /unsupported after cite → {r:?}"));
+            }
+            // Refusals: a system book, a paragraph, a fact path that is not a fact.
+            for (cmd, needle) in [
+                ("/unsupported facts", "system book"),
+                (&*format!("/unsupported {}", path_of(&app, p_quiet)), "is a paragraph"),
+                ("/used harbor-lights/arrival/freeze", "not in the Facts book"),
+                ("/used nowhere-at-all", "no node at"),
+            ] {
+                let n = app.chat_history.len();
+                type_text(&mut app, cmd);
+                press(&mut app, &[k(KeyCode::Enter)]);
+                let st = app.status_message.clone().unwrap_or_default();
+                if app.chat_history.len() != n || !st.contains(needle) {
+                    problems.push(format!("[LOOP] {cmd} → turns {n}→{} · {st:?}", app.chat_history.len()));
+                }
+            }
+            // Headless mirrors run without error (stdout is theirs).
+            if let Err(e) = ms::used_cli(&app.layout, &app.store, &fact_path, true) {
+                problems.push(format!("[LOOP] used_cli → {e}"));
+            }
+            if let Err(e) = ms::unsupported_cli(&app.layout, &app.cfg, &app.store, "all", true) {
+                problems.push(format!("[LOOP] unsupported_cli → {e}"));
+            }
+            match ms::uncite(&app.store, p_freeze, facts[0]) {
+                Ok(true) => {}
+                other => problems.push(format!("[LOOP] uncite → {other:?}")),
+            }
+            if ms::uncite(&app.store, p_freeze, facts[0]).unwrap_or(true) {
+                problems.push("[LOOP] a second uncite found something to remove".into());
+            }
+            type_text(&mut app, &format!("/used {fact_path}"));
+            press(&mut app, &[k(KeyCode::Enter)]);
+            if !last_response(&app).contains("no paragraph cites") {
+                problems.push(format!("[LOOP] /used after uncite → {:?}", last_response(&app)));
+            }
+            // Bare /used with no fact selected is a usage message, not a turn.
+            let n = app.chat_history.len();
+            select(&mut app, chapter);
+            app.focus = Focus::QueryPrompt;
+            type_text(&mut app, "/used");
+            press(&mut app, &[k(KeyCode::Enter)]);
+            if app.chat_history.len() != n || !app.status_message.clone().unwrap_or_default().contains("usage: /used") {
+                problems.push(format!("[LOOP] bare /used on a chapter → {:?}", app.status_message));
+            }
+            // ── LOOP-D: the text drifts from the fingerprint it was cited with ──
+            reset(&mut app);
+            let node = app.hierarchy.get(p_freeze).unwrap().clone();
+            let original = ms::paragraph_text(&app.store, &app.layout, &node).unwrap_or_default();
+            let fp0 = ms::fingerprint_body(&original);
+            ms::cite(&app.store, p_freeze, facts[0], fp0, ms::VIA_PICKER).expect("re-cite for LOOP-D");
+            let edited = "In January 1822 the harbor froze and stayed shut for nine weeks.";
+            let mut n2 = node.clone();
+            app.store.update_paragraph_content(&mut n2, edited.as_bytes()).expect("update content");
+            if let Some(rel) = node.file.as_deref() {
+                std::fs::write(app.layout.root.join(rel), edited).expect("write paragraph file");
+            }
+            let fp1 = ms::fingerprint_body(edited);
+            match ms::mark_stale(&app.store, &app.hierarchy, p_freeze, fp1) {
+                Ok(v) if v.len() == 1 && v[0].fact == facts[0] && v[0].stale_since.is_some() => {}
+                other => problems.push(format!("[STALE] first save after edit → {other:?}")),
+            }
+            match ms::mark_stale(&app.store, &app.hierarchy, p_freeze, fp1) {
+                Ok(v) if v.is_empty() => {}
+                other => problems.push(format!("[STALE] second save must not re-flag → {other:?}")),
+            }
+            let cited = ms::cited_facts(&app.store, &app.hierarchy, p_freeze).unwrap_or_default();
+            if cited.len() != 1 || cited[0].stale_since.is_none() || cited[0].fingerprint != Some(fp0) {
+                problems.push(format!("[STALE] flagged link keeps its original fingerprint → {cited:?}"));
+            }
+            type_text(&mut app, "/stale");
+            press(&mut app, &[k(KeyCode::Enter)]);
+            let r = last_response(&app);
+            if !r.contains("changed paragraphs — 1 citation") || !r.contains(&path_of(&app, p_freeze)) || !r.contains(&fact_path) {
+                problems.push(format!("[STALE] /stale changed section → {r:?}"));
+            }
+            if let Err(e) = ms::stale_cli(&app.layout, &app.store, 90) {
+                problems.push(format!("[STALE] stale_cli → {e}"));
+            }
+            // Reverting the text clears the flag; re-citing clears it too.
+            match ms::mark_stale(&app.store, &app.hierarchy, p_freeze, fp0) {
+                Ok(v) if v.is_empty() => {}
+                other => problems.push(format!("[STALE] revert → {other:?}")),
+            }
+            if ms::cited_facts(&app.store, &app.hierarchy, p_freeze).unwrap_or_default().iter().any(|c| c.stale_since.is_some()) {
+                problems.push("[STALE] revert did not clear the flag".into());
+            }
+            ms::mark_stale(&app.store, &app.hierarchy, p_freeze, fp1).expect("flag again");
+            ms::cite(&app.store, p_freeze, facts[0], fp1, ms::VIA_PICKER).expect("re-cite");
+            let cited = ms::cited_facts(&app.store, &app.hierarchy, p_freeze).unwrap_or_default();
+            if cited.len() != 1 || cited[0].stale_since.is_some() || cited[0].fingerprint != Some(fp1) {
+                problems.push(format!("[STALE] re-cite should clear the flag and refresh the fingerprint → {cited:?}"));
+            }
+            type_text(&mut app, "/stale");
+            press(&mut app, &[k(KeyCode::Enter)]);
+            if !last_response(&app).contains("No cited paragraph has changed") {
+                problems.push(format!("[STALE] /stale after re-cite → {:?}", last_response(&app)));
+            }
+            // ── LOOP-C: questions from the manuscript ────────────────────────
+            reset(&mut app);
+            let ctx = ms::ClaimContext::build(&app.store, &app.layout, &app.hierarchy, &app.cfg);
+            let qs = ms::questions_for(&app.store, &app.layout, &app.hierarchy, &ctx, book.id).unwrap_or_default();
+            if qs.len() != 2
+                || !qs.iter().all(|q| q.target.as_deref() == Some("facts/harbor-lights/arrival"))
+                || !qs[0].question.starts_with("Is it true that \"")
+                || !qs.iter().any(|q| q.question.contains("1803"))
+            {
+                problems.push(format!("[QUESTIONS] questions_for → {qs:?}"));
+            }
+            type_text(&mut app, "/questions harbor-lights");
+            press(&mut app, &[k(KeyCode::Enter)]);
+            let r = last_response(&app);
+            let qfile = app.layout.root.join(".inkhaven").join("questions-harbor-lights.txt");
+            let on_disk = std::fs::read_to_string(&qfile).unwrap_or_default();
+            let lines: Vec<ms::QuestionLine> =
+                on_disk.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()).map(ms::split_arrow).collect();
+            if !r.contains("2 questions") || !r.contains("--batch") || lines != qs {
+                problems.push(format!("[QUESTIONS] /questions → {r:?} · file {} line(s)", lines.len()));
+            }
+            // A chapter with no claims is "nothing to ask", not an empty file.
+            let h = Hierarchy::load(&app.store).unwrap();
+            let dusk = app
+                .store
+                .create_node(&app.cfg, &h, NodeKind::Chapter, "Dusk", Some(&book), None, InsertPosition::End)
+                .expect("chapter");
+            let h = Hierarchy::load(&app.store).unwrap();
+            crate::research::insert::insert_paragraph(&app.store, &app.cfg, &h, book.id, Some(dusk.id), "Calm", "Nothing happened and no one counted.")
+                .expect("seed");
+            app.reload_hierarchy();
+            let n = app.chat_history.len();
+            type_text(&mut app, "/questions harbor-lights/dusk");
+            press(&mut app, &[k(KeyCode::Enter)]);
+            let st = app.status_message.clone().unwrap_or_default();
+            if app.chat_history.len() != n || !st.contains("nothing to ask") {
+                problems.push(format!("[QUESTIONS] no-claim chapter → turns {n}→{} · {st:?}", app.chat_history.len()));
+            }
+            // The batch target is created under the Facts book on demand, once.
+            let mut h = Hierarchy::load(&app.store).unwrap();
+            if ms::resolve_facts_target(&h, "facts/harbor-lights/arrival").is_ok() {
+                problems.push("[QUESTIONS] target existed before ensure".into());
+            }
+            let made = ms::ensure_facts_target(&app.store, &app.cfg, &mut h, "facts/harbor-lights/arrival");
+            let again = ms::ensure_facts_target(&app.store, &app.cfg, &mut h, "facts/harbor-lights/arrival");
+            match (&made, &again) {
+                (Ok(a), Ok(b)) if a == b => {
+                    let node = h.get(*a).cloned();
+                    if node.as_ref().map(|n| n.kind) != Some(NodeKind::Subchapter)
+                        || node.as_ref().map(|n| h.slug_path(n)).as_deref() != Some("facts/harbor-lights/arrival")
+                    {
+                        problems.push(format!("[QUESTIONS] created target shape → {:?}", node.map(|n| (n.kind, h.slug_path(&n)))));
+                    }
+                }
+                other => problems.push(format!("[QUESTIONS] ensure twice → {other:?}")),
+            }
+            if ms::ensure_facts_target(&app.store, &app.cfg, &mut h, "harbor-lights/arrival/freeze").is_ok() {
+                problems.push("[QUESTIONS] a path outside the Facts book was created".into());
+            }
+            if ms::ensure_facts_target(&app.store, &app.cfg, &mut h, "facts/a/b/c").is_ok() {
+                problems.push("[QUESTIONS] a three-deep path was created".into());
+            }
+            app.reload_hierarchy();
+            if let Err(e) = ms::questions_cli(&app.layout, &app.cfg, &app.store, "harbor-lights", Some(&qfile.display().to_string()), false) {
+                problems.push(format!("[QUESTIONS] questions_cli → {e}"));
+            }
+            match ms::questions_cli(&app.layout, &app.cfg, &app.store, "harbor-lights/dusk", None, false) {
+                Err(e) if e.to_string().contains("nothing to ask") => {}
+                other => problems.push(format!("[QUESTIONS] questions_cli on a quiet chapter → {other:?}")),
+            }
+            // ── LOOP-E: a dated fact becomes a Timeline event ────────────────
+            reset(&mut app);
+            match ms::promote_to_event(&app.cfg, &app.store, &app.layout, &app.hierarchy, facts[0], ms::EventOptions::default()) {
+                Err(e) if e.to_string().contains("timeline.enabled") => {}
+                other => problems.push(format!("[EVENT] with the Timeline off → {other:?}")),
+            }
+            app.cfg.timeline.enabled = true;
+            app.cfg.timeline.calendar.preset = "gregorian".into();
+            type_text(&mut app, &format!("/event {fact_path}"));
+            press(&mut app, &[k(KeyCode::Enter)]);
+            let r = last_response(&app);
+            if !r.contains("[/event") || !r.contains("1821") || !r.contains("Harbor Lights") {
+                problems.push(format!("[EVENT] /event on a dated fact → {r:?} · {:?}", app.status_message));
+            }
+            let ev_edges = app.store.edges_in(facts[0], &[crate::storage::edge_store::EdgeKind::SourcedFrom]).unwrap_or_default();
+            let ev_node = ev_edges.first().and_then(|e| match &e.src {
+                crate::storage::edge_store::EndpointRef::Node(id) => app.hierarchy.get(*id).cloned(),
+                _ => None,
+            });
+            match &ev_node {
+                Some(n) if n.event.as_ref().is_some_and(|e| e.track.is_none()) && app.hierarchy.slug_path(n).starts_with("harbor-lights/") => {}
+                other => problems.push(format!("[EVENT] event node → {:?}", other.as_ref().map(|n| (app.hierarchy.slug_path(n), n.event.clone())))),
+            }
+            type_text(&mut app, &format!("/used {fact_path}"));
+            press(&mut app, &[k(KeyCode::Enter)]);
+            if !last_response(&app).contains("[event]") {
+                problems.push(format!("[EVENT] /used does not list the event → {:?}", last_response(&app)));
+            }
+            // No date in the fact → refused; `--start` rescues it; `--track` lands.
+            let quay = path_of(&app, facts[1]);
+            let n = app.chat_history.len();
+            type_text(&mut app, &format!("/event {quay}"));
+            press(&mut app, &[k(KeyCode::Enter)]);
+            let st = app.status_message.clone().unwrap_or_default();
+            if app.chat_history.len() != n || !st.contains("no date") {
+                problems.push(format!("[EVENT] undated fact → turns {n}→{} · {st:?}", app.chat_history.len()));
+            }
+            type_text(&mut app, &format!("/event {quay} --start 1822.3 --track quarry"));
+            press(&mut app, &[k(KeyCode::Enter)]);
+            let r = last_response(&app);
+            let tracked = app
+                .store
+                .edges_in(facts[1], &[crate::storage::edge_store::EdgeKind::SourcedFrom])
+                .unwrap_or_default()
+                .first()
+                .and_then(|e| match &e.src {
+                    crate::storage::edge_store::EndpointRef::Node(id) => app.hierarchy.get(*id).cloned(),
+                    _ => None,
+                })
+                .and_then(|n| n.event.and_then(|e| e.track));
+            if !r.contains("1822") || tracked.as_deref() != Some("quarry") {
+                problems.push(format!("[EVENT] --start/--track → {r:?} · track {tracked:?}"));
+            }
+            if let Err(e) = ms::event_cli(&app.layout, &app.cfg, &app.store, &path_of(&app, facts[2]), ms::EventOptions::default()) {
+                problems.push(format!("[EVENT] event_cli → {e}"));
+            }
+            if ms::event_cli(&app.layout, &app.cfg, &app.store, &path_of(&app, p_quiet), ms::EventOptions::default()).is_ok() {
+                problems.push("[EVENT] a manuscript paragraph was accepted as a fact".into());
+            }
+            app.cfg.timeline.enabled = false;
+            app.reload_hierarchy();
+
+            // ── LOOP-F: everything the corpus knows about a name ─────────────
+            reset(&mut app);
+            let h = Hierarchy::load(&app.store).unwrap();
+            let chars_book = h
+                .iter()
+                .find(|n| n.kind == NodeKind::Book && n.system_tag.as_deref() == Some(crate::store::SYSTEM_TAG_CHARACTERS))
+                .cloned();
+            match chars_book {
+                None => problems.push("[ABOUT] no Characters system book in the fixture".into()),
+                Some(cb) => {
+                    app.store
+                        .create_node(&app.cfg, &h, NodeKind::Paragraph, "Mara", Some(&cb), None, InsertPosition::End)
+                        .expect("character");
+                    app.reload_hierarchy();
+                    let before = app.store.edges_of_kind(crate::storage::edge_store::EdgeKind::Mentions).unwrap_or_default().len();
+                    // First /about indexes the corpus lazily.
+                    type_text(&mut app, "/about mara");
+                    press(&mut app, &[k(KeyCode::Enter)]);
+                    let r = last_response(&app);
+                    let ledger = path_of(&app, facts[2]);
+                    if before != 0 || !r.contains("/about Mara (character)") || !r.contains("indexed") || !r.contains(&ledger) || r.contains(&path_of(&app, facts[1])) {
+                        problems.push(format!("[ABOUT] first /about → {r:?} (mentions before: {before})"));
+                    }
+                    // A new fact is indexed at insert time, whichever path inserts it.
+                    let h = Hierarchy::load(&app.store).unwrap();
+                    let fb = ms::facts_book(&h).expect("facts book");
+                    let fid = crate::research::insert::insert_paragraph(&app.store, &app.cfg, &h, fb, Some(chapter), "Ledger sale", "Mara sold the ledger in 1830.")
+                        .expect("insert fact");
+                    let m = app.store.edges_out(fid, &[crate::storage::edge_store::EdgeKind::Mentions]).unwrap_or_default();
+                    let hit = m.iter().any(|e| matches!(&e.dst, crate::storage::edge_store::EndpointRef::Extern(crate::storage::edge_store::ExternRef::Declared { kind, label }) if kind == "character" && label == "Mara"));
+                    if m.len() != 1 || !hit {
+                        problems.push(format!("[ABOUT] insert-time mention edges → {m:?}"));
+                    }
+                    app.reload_hierarchy();
+                    // A citing paragraph shows under the fact.
+                    let qt = ms::paragraph_text(&app.store, &app.layout, app.hierarchy.get(p_quiet).unwrap()).unwrap_or_default();
+                    ms::cite(&app.store, p_quiet, facts[2], ms::fingerprint_body(&qt), ms::VIA_CLI).expect("cite");
+                    type_text(&mut app, "/about Mara");
+                    press(&mut app, &[k(KeyCode::Enter)]);
+                    let r = last_response(&app);
+                    // Earlier steps duplicate facts in the fixture, so count rows loosely:
+                    // the new fact, the citing paragraph and the promoted event must show.
+                    if !r.contains("facts/harbor/ledger-sale") || !r.contains(&format!("↳ {}", path_of(&app, p_quiet))) || !r.contains("[event]") || r.contains("indexed") {
+                        problems.push(format!("[ABOUT] second /about → {r:?}"));
+                    }
+                    // Unknown name: a status line, not a turn.
+                    let n = app.chat_history.len();
+                    type_text(&mut app, "/about Nobody");
+                    press(&mut app, &[k(KeyCode::Enter)]);
+                    let st = app.status_message.clone().unwrap_or_default();
+                    if app.chat_history.len() != n || !st.contains("nothing in the corpus") {
+                        problems.push(format!("[ABOUT] unknown name → turns {n}→{} · {st:?}", app.chat_history.len()));
+                    }
+                    if let Err(e) = ms::about_cli(&app.layout, &app.store, "Mara", true) {
+                        problems.push(format!("[ABOUT] about_cli → {e}"));
+                    }
+                    if let Err(e) = ms::reindex_cli(&app.layout, &app.store) {
+                        problems.push(format!("[ABOUT] reindex_cli → {e}"));
+                    }
+                    out.push("[ABOUT] lazy index on first /about · insert-time Mentions edge · citing paragraph listed · unknown name refused · headless".into());
+                }
+            }
+            app.reload_hierarchy();
+            render_all(&app, "loop", &mut problems);
+            out.push(format!(
+                "[LOOP] /unsupported 2→1→ · cite/re-cite/uncite · /used · refusals · headless mirrors · `{fact_path}`"
+            ));
+            out.push("[EVENT] off → refused · dated fact → event + evidence edge · /used lists it · undated refused · --start/--track · headless".into());
+            out.push("[QUESTIONS] 2 lines → facts/harbor-lights/arrival · /questions file · quiet chapter refused · target created once, refused outside Facts".into());
+            out.push("[STALE] edit flags the link (once) · /stale changed section · revert clears · re-cite clears + refreshes".into());
+        }
+
         // ── PERSISTENCE ───────────────────────────────────────────────────
         let on_disk = ResearchThread::load(&app.layout, &app.thread.name);
         out.push(format!(

@@ -684,6 +684,23 @@ pub enum Command {
         min_count: usize,
     },
 
+    /// 3.23 — the project trust boundary. Without flags, report
+    /// whether this project is trusted (`<project>/.inkhaven/trust`)
+    /// and list the privileged `inkhaven.hjson` keys the loader is
+    /// ignoring because it is not: script trust and sandbox width,
+    /// provider `base_url` / `api_key_env`, docs-verify runners, TTS
+    /// binaries, absolute artefact and backup directories. `--grant`
+    /// writes the marker after you have audited the config and the
+    /// Scripts book; `--revoke` removes it. The same marker gates
+    /// Bund script auto-load.
+    Trust {
+        /// Trust this project: write `.inkhaven/trust`.
+        #[arg(long, conflicts_with = "revoke")]
+        grant: bool,
+        /// Withdraw trust: remove `.inkhaven/trust`.
+        #[arg(long)]
+        revoke: bool,
+    },
     /// Print a health report for the inkhaven install (1.2.5+).
     /// Three sections: binary (version + typst engine + font
     /// counts + package cache), project (when run inside an
@@ -1145,6 +1162,16 @@ pub enum Command {
     /// findings into the Facts / Notes corpus with a mandatory confirmation
     /// step. `--thread` opens (or creates) a named, resumable session;
     /// `--list-threads` and `--export-thread` are non-interactive.
+    ///
+    /// 3.23 (audit C9) — the headless modes are mutually exclusive: naming two
+    /// (`--batch … --agentic …`) is a usage error instead of the first arm in
+    /// the dispatch chain silently winning.
+    #[command(group = clap::ArgGroup::new("research_mode").multiple(false).args([
+        "list_threads", "export_thread", "import", "sync", "batch", "agentic", "snowball", "bibliography",
+        "gutenberg", "archive", "wikisource", "bible", "quran", "bookofmormon", "contradict", "converge",
+        "socrates", "report", "cite", "uncite", "used", "unsupported", "stale", "questions_from", "event",
+        "about", "reindex_mentions", "deadsources",
+    ]))]
     Research {
         /// Open (or create) a named research thread. Without it: the thread
         /// picker (>1 thread) or the `default` thread (0–1).
@@ -1243,6 +1270,73 @@ pub enum Command {
         /// accumulated contradiction / convergence / relation findings and exit.
         #[arg(long)]
         report: bool,
+        /// 3.23 RESRCH-LOOP — record that a manuscript paragraph cites a
+        /// Facts-book fact (two slug paths or ids: the paragraph, then the fact)
+        /// and exit. The same link the editor's `Ctrl+V @` picker makes.
+        #[arg(long, num_args = 2, value_names = ["PARAGRAPH", "FACT"])]
+        cite: Option<Vec<String>>,
+        /// 3.23 RESRCH-LOOP — remove a paragraph → fact link and exit.
+        #[arg(long, num_args = 2, value_names = ["PARAGRAPH", "FACT"])]
+        uncite: Option<Vec<String>>,
+        /// 3.23 RESRCH-LOOP — list the manuscript paragraphs that cite a fact
+        /// and exit.
+        #[arg(long, value_name = "FACT")]
+        used: Option<String>,
+        /// 3.23 RESRCH-LOOP — list manuscript paragraphs that make a checkable
+        /// claim (a number, a date, a known name beside one) and cite no fact;
+        /// `all`, a book, or a `book/chapter` path. Deterministic. Exits.
+        #[arg(long, value_name = "BOOK|CHAPTER|all")]
+        unsupported: Option<String>,
+        /// Machine-readable output for `--used` / `--unsupported`.
+        #[arg(long)]
+        json: bool,
+        /// 3.23 RESRCH-LOOP — the `/stale` report from the shell: `model` / `web`
+        /// facts older than DAYS (default 90) and citations whose paragraph
+        /// changed since it was cited. Exits.
+        #[arg(long, value_name = "DAYS", num_args = 0..=1, default_missing_value = "90")]
+        stale: Option<i64>,
+        /// 3.23 RESRCH-LOOP — write a `--batch` questions file from the manuscript:
+        /// one `Is it true that "<sentence>"?` per claim-bearing sentence under a
+        /// book, a `book/chapter`, or `all`, each `→ facts/<book>/<chapter>` so the
+        /// answers file beside the chapter they support. `--output FILE` or stdout.
+        /// Deterministic; exits.
+        #[arg(long, value_name = "BOOK|CHAPTER|all")]
+        questions_from: Option<String>,
+        /// With `--questions-from`: one provider call per chapter rewrites the
+        /// templated lines into real research questions (targets kept).
+        #[arg(long)]
+        rewrite: bool,
+        /// 3.23 RESRCH-LOOP — a dated fact becomes a Timeline event in the user
+        /// book (through the `inkhaven event add` path) with an evidence edge back
+        /// to the fact. Needs `timeline.enabled`. Exits.
+        #[arg(long, value_name = "FACT")]
+        event: Option<String>,
+        /// With `--event`: the user book whose Timeline receives the event (the one
+        /// user book when omitted).
+        #[arg(long, value_name = "BOOK")]
+        book: Option<String>,
+        /// With `--event`: the story track label.
+        #[arg(long, value_name = "NAME")]
+        track: Option<String>,
+        /// With `--event`: the start date, overriding the first date in the fact.
+        #[arg(long, value_name = "DATE")]
+        start: Option<String>,
+        /// 3.23 RESRCH-LOOP — every fact that mentions a glossary term, character,
+        /// place or declared World place, with provenance and the paragraphs that
+        /// rest on it (`--json` for scripts). Indexes the corpus on first use. Exits.
+        #[arg(long, value_name = "NAME")]
+        about: Option<String>,
+        /// 3.23 RESRCH-LOOP — rebuild the fact → name mention index over the whole
+        /// Facts book (after importing a glossary or renaming characters). Exits.
+        #[arg(long)]
+        reindex_mentions: bool,
+        /// 3.23 — sweep every `web` URL and `document` file a fact's provenance
+        /// records and report the ones that no longer resolve (only HTTP 404/410,
+        /// a missing file, or an unreachable host count; bot-blocks, 5xx and
+        /// timeouts do not). `--json` for scripts. Exits non-zero when anything is
+        /// dead. The headless twin of `/deadsources`.
+        #[arg(long)]
+        deadsources: bool,
     },
 
     /// 1.7 LING-1 — launch the Linguistic companion (`inkhaven linguistic`): a
@@ -7195,6 +7289,7 @@ impl Cli {
                     PhonemesCommand::Status => poetry::phonemes_status().map_err(Into::into),
                 },
             },
+            Command::Trust { grant, revoke } => crate::project_trust::cli(&project, grant, revoke),
             Command::Doctor { voices, tts_test, filter_words_snippet, scan, json, class, autofix, yes } => {
                 if filter_words_snippet {
                     doctor::run_filter_words_snippet().map_err(Into::into)
@@ -7325,6 +7420,21 @@ impl Cli {
                 converge,
                 socrates,
                 report,
+                cite,
+                uncite,
+                used,
+                unsupported,
+                json,
+                stale,
+                questions_from,
+                rewrite,
+                event,
+                book,
+                track,
+                start,
+                about,
+                reindex_mentions,
+                deadsources,
             } => crate::research::run(
                 &project,
                 crate::research::ResearchInvocation {
@@ -7351,6 +7461,21 @@ impl Cli {
                     converge,
                     socrates,
                     report,
+                    cite,
+                    uncite,
+                    used,
+                    unsupported,
+                    json,
+                    stale,
+                    questions_from,
+                    rewrite,
+                    event,
+                    book,
+                    track,
+                    start,
+                    about,
+                    reindex_mentions,
+                    deadsources,
                 },
             )
             .map_err(Into::into),
@@ -7723,6 +7848,36 @@ mod prompt_resolve_tests {
         assert_eq!(strip_typst_heading("Just a prompt.\n"), "Just a prompt.");
         // only the FIRST heading is dropped
         assert_eq!(strip_typst_heading("= Title\nbody = x"), "body = x");
+    }
+}
+
+#[cfg(test)]
+mod research_mode_tests {
+    use super::*;
+    use clap::Parser;
+
+    /// Audit C9 — two headless research modes on one command line are refused;
+    /// one mode with its modifiers parses. (`Cli::try_parse_from` builds the
+    /// whole command tree — several hundred subcommands — so it runs on a
+    /// thread with room, as `language_flag_tests` does.)
+    #[test]
+    fn headless_research_modes_are_mutually_exclusive() {
+        std::thread::Builder::new()
+            .stack_size(256 * 1024 * 1024)
+            .spawn(headless_research_modes_are_mutually_exclusive_body)
+            .expect("spawn")
+            .join()
+            .expect("test body panicked");
+    }
+
+    fn headless_research_modes_are_mutually_exclusive_body() {
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--batch", "q.txt", "--agentic", "topic"]).is_err());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--list-threads", "--deadsources"]).is_err());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--about", "Rome", "--reindex-mentions"]).is_err());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--agentic", "topic", "--confidence", "0.8", "-o", "r.md"]).is_ok());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--batch", "q.txt", "--auto-confirm", "--confidence", "0.9"]).is_ok());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--event", "facts/x", "--book", "b", "--start", "1821"]).is_ok());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--thread", "rome"]).is_ok());
     }
 }
 

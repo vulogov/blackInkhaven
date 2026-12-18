@@ -612,7 +612,7 @@ pub fn parse_polyglot(xml: &str) -> Result<Vec<ImportedLexeme>, String> {
             }
             Ok(Event::Eof) => break,
             Ok(Event::Start(e)) => {
-                let name = String::from_utf8_lossy(e.name().as_ref()).to_string();
+                let name = e.name().as_ref().to_string();
                 let lname = name.to_ascii_lowercase();
                 match lname.as_str() {
                     "word" => {
@@ -631,7 +631,10 @@ pub fn parse_polyglot(xml: &str) -> Result<Vec<ImportedLexeme>, String> {
                 text.clear();
             }
             Ok(Event::Text(t)) => {
-                text.push_str(&t.unescape().unwrap_or_default());
+                text.push_str(&crate::xml_text::text(&t));
+            }
+            Ok(Event::GeneralRef(r)) => {
+                text.push_str(&crate::xml_text::general_ref(&r));
             }
             Ok(Event::End(_)) => {
                 let lname = path.pop().unwrap_or_default();

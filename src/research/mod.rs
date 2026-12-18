@@ -26,6 +26,7 @@ mod app;
 mod chat;
 mod command;
 pub(crate) mod deadlinks;
+pub(crate) mod netguard;
 mod extract;
 pub(crate) mod factcheck;
 mod facts_tree;
@@ -62,6 +63,7 @@ pub(crate) use app::report_render;
 /// SCHOLAR — the contradiction/relation engine; `pub(crate)` so the manuscript
 /// editor (`Ctrl+V ?` confront) can reuse the graded judge.
 pub(crate) mod contradiction;
+pub(crate) mod manuscript;
 mod scholar_report;
 mod socrates;
 
@@ -76,6 +78,54 @@ pub(super) const UNDISPUTED_TAG: &str = "fact:undisputed";
 /// author has triaged it, so it leaves the `/review` queue and never reappears.
 /// A `Node.tags` value; the queue = agentic facts without this tag.
 pub(super) const REVIEWED_TAG: &str = "fact:reviewed";
+
+/// Back up an unreadable JSON sidecar as `<file>.corrupt-<unix ts>` (so it can be
+/// recovered by hand) and warn — instead of letting the next save overwrite it
+/// with a fresh, near-empty document. Returns the backup path when the rename
+/// succeeded. Shared by the thread / provenance / sync sidecars (the verdict
+/// sidecar has its own, older copy of the same discipline).
+pub(super) fn backup_corrupt_sidecar(
+    path: &Path,
+    what: &str,
+    err: &dyn std::fmt::Display,
+) -> Option<std::path::PathBuf> {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("sidecar.json");
+    let backup = path.with_file_name(format!("{name}.corrupt-{}", chrono::Utc::now().timestamp()));
+    match std::fs::rename(path, &backup) {
+        Ok(()) => {
+            tracing::warn!(
+                target: "inkhaven::research",
+                "{what} {} unreadable ({err}); backed up to {}",
+                path.display(),
+                backup.display()
+            );
+            Some(backup)
+        }
+        Err(re) => {
+            tracing::warn!(
+                target: "inkhaven::research",
+                "{what} {} unreadable ({err}); backup failed too ({re})",
+                path.display()
+            );
+            None
+        }
+    }
+}
+
+/// Read a JSON sidecar: absent → `T::default()`; present but unparsable → backed
+/// up via [`backup_corrupt_sidecar`], then `T::default()`.
+pub(super) fn load_sidecar<T: serde::de::DeserializeOwned + Default>(path: &Path, what: &str) -> T {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return T::default();
+    };
+    match serde_json::from_str(&raw) {
+        Ok(v) => v,
+        Err(e) => {
+            backup_corrupt_sidecar(path, what, &e);
+            T::default()
+        }
+    }
+}
 
 use std::path::Path;
 
@@ -145,6 +195,28 @@ pub(crate) struct ResearchInvocation {
     /// SCHOLAR P3 — `--report`: print the persisted, topic-clustered report of the
     /// accumulated contradiction / convergence / relation findings, and exit.
     pub report: bool,
+    /// 3.23 RESRCH-LOOP — `--cite <paragraph> <fact>` / `--uncite <paragraph> <fact>`.
+    pub cite: Option<Vec<String>>,
+    pub uncite: Option<Vec<String>>,
+    /// 3.23 RESRCH-LOOP — `--used <fact>`, `--unsupported <book|chapter|all>`, `--json`.
+    pub used: Option<String>,
+    pub unsupported: Option<String>,
+    pub json: bool,
+    /// 3.23 RESRCH-LOOP (LOOP-D) — `--stale [DAYS]`: both halves of `/stale`.
+    pub stale: Option<i64>,
+    /// 3.23 RESRCH-LOOP (LOOP-C) — `--questions-from <scope>` (+ `--rewrite`, `-o`).
+    pub questions_from: Option<String>,
+    pub rewrite: bool,
+    /// 3.23 RESRCH-LOOP (LOOP-E) — `--event <fact>` with `--book`, `--track`, `--start`.
+    pub event: Option<String>,
+    pub book: Option<String>,
+    pub track: Option<String>,
+    pub start: Option<String>,
+    /// 3.23 RESRCH-LOOP (LOOP-F) — `--about <name>` (+ `--json`), `--reindex-mentions`.
+    pub about: Option<String>,
+    pub reindex_mentions: bool,
+    /// 3.23 (RESRCH-5 R5-F twin) — `--deadsources [--json]`: the headless `/deadsources`.
+    pub deadsources: bool,
 }
 
 /// Launch the Research Assistant, or run a non-interactive thread operation.
@@ -194,6 +266,54 @@ pub(crate) fn run(project: &Path, inv: ResearchInvocation) -> Result<()> {
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
         return app::contradict_cli(&layout, &cfg, &store, true);
     }
+    // 3.23 RESRCH-LOOP — the paragraph → fact link from the shell.
+    if let Some(pair) = inv.cite.as_deref() {
+        let [para, fact] = pair else { anyhow::bail!("--cite takes exactly two values: <paragraph> <fact>") };
+        let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
+        return manuscript::cite_cli(&layout, &store, para, fact);
+    }
+    if let Some(pair) = inv.uncite.as_deref() {
+        let [para, fact] = pair else { anyhow::bail!("--uncite takes exactly two values: <paragraph> <fact>") };
+        let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
+        return manuscript::uncite_cli(&layout, &store, para, fact);
+    }
+    if let Some(fact) = inv.used.as_deref() {
+        let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
+        return manuscript::used_cli(&layout, &store, fact, inv.json);
+    }
+    if inv.reindex_mentions {
+        let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
+        return manuscript::reindex_cli(&layout, &store);
+    }
+    if let Some(name) = inv.about.as_deref() {
+        let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
+        return manuscript::about_cli(&layout, &store, name, inv.json);
+    }
+    if let Some(fact) = inv.event.as_deref() {
+        let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
+        let opts = manuscript::EventOptions {
+            book: inv.book.as_deref(),
+            track: inv.track.as_deref(),
+            start: inv.start.as_deref(),
+        };
+        return manuscript::event_cli(&layout, &cfg, &store, fact, opts);
+    }
+    if let Some(scope) = inv.questions_from.as_deref() {
+        let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
+        return manuscript::questions_cli(&layout, &cfg, &store, scope, inv.out.as_deref(), inv.rewrite);
+    }
+    if let Some(days) = inv.stale {
+        let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
+        return manuscript::stale_cli(&layout, &store, days);
+    }
+    if let Some(scope) = inv.unsupported.as_deref() {
+        let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
+        return manuscript::unsupported_cli(&layout, &cfg, &store, scope, inv.json);
+    }
+    if inv.deadsources {
+        let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
+        return deadlinks::deadsources_cli(&layout, &store, inv.json);
+    }
     if let Some(topic) = inv.socrates.as_deref() {
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
         return app::socrates_cli(&layout, &cfg, &store, topic);
@@ -216,22 +336,23 @@ pub(crate) fn run(project: &Path, inv: ResearchInvocation) -> Result<()> {
         }
         return Ok(());
     }
+    // `--confidence` is shared by `--batch` (default 0.7) and `--agentic`
+    // (default 0.6; audit C9 — it used to be ignored there).
+    if let Some(t) = inv.confidence {
+        if !t.is_finite() || !(0.0..=1.0).contains(&t) {
+            return Err(anyhow::anyhow!("--confidence must be a number between 0.0 and 1.0 (got {t})"));
+        }
+    }
     if let Some(bpath) = inv.batch.as_deref() {
+        let threshold = inv.confidence.unwrap_or(0.7);
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
-        return batch::run(
-            &layout,
-            &cfg,
-            &store,
-            bpath,
-            inv.auto_confirm,
-            inv.confidence.unwrap_or(0.7),
-            inv.out.as_deref(),
-        );
+        return batch::run(&layout, &cfg, &store, bpath, inv.auto_confirm, threshold, inv.out.as_deref());
     }
     // RESRCH-6 — `--agentic <topic>`: autonomous deep research → Facts book.
     if let Some(topic) = inv.agentic.as_deref() {
+        let threshold = inv.confidence.unwrap_or(agentic::CONFIDENCE_THRESHOLD);
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
-        return agentic::run(&layout, &cfg, &store, topic, inv.out.as_deref());
+        return agentic::run(&layout, &cfg, &store, topic, threshold, inv.out.as_deref());
     }
     // RESRCH-6 (snowball) — `--snowball <seed>`: follow a paper's citations.
     if let Some(seed) = inv.snowball.as_deref() {
@@ -249,16 +370,20 @@ pub(crate) fn run(project: &Path, inv: ResearchInvocation) -> Result<()> {
     let hierarchy = Hierarchy::load(&store).map_err(anyhow::Error::from)?;
 
     // R3-D — re-import any synced folder whose newest file changed since last sync.
-    reimport_changed_folders(&layout, &cfg, &store);
+    let sync_notice = reimport_changed_folders(&layout, &cfg, &store);
 
-    launch_tui(layout, cfg, store, hierarchy, inv.thread)
+    launch_tui(layout, cfg, store, hierarchy, inv.thread, sync_notice)
 }
 
-/// R3-D — `--sync <folder>`: register the folder and import it now.
+/// R3-D — `--sync <folder>`: import the folder now and, only once that succeeded,
+/// register it as synced-now. (Registering first would stamp a folder whose
+/// import failed as up to date, so the launch-time re-import would skip it.)
 fn sync_cli(layout: &ProjectLayout, cfg: &Config, store: &Store, folder: &str) -> Result<()> {
+    let abs = sync::canonical_folder(folder);
+    // Stamp before the import so a file touched mid-import still counts as changed.
     let now = chrono::Utc::now().timestamp();
-    let abs = sync::SyncManifest::register(layout, folder, now)?;
     app::import_cli(layout, cfg, store, &abs)?;
+    sync::SyncManifest::register(layout, &abs, now)?;
     println!("synced folder registered — re-imported on change at each launch");
     Ok(())
 }
@@ -266,18 +391,47 @@ fn sync_cli(layout: &ProjectLayout, cfg: &Config, store: &Store, folder: &str) -
 /// R3-D — on launch, re-import registered folders whose newest importable file is
 /// newer than the last sync (idempotent; folder import refreshes same-named
 /// sources). Best-effort — never blocks launch.
-fn reimport_changed_folders(layout: &ProjectLayout, cfg: &Config, store: &Store) {
+///
+/// 3.23 (audit S4) — the manifest is a sidecar that travels with the project,
+/// so in a project that is not trusted (`inkhaven trust`) only folders inside
+/// the project tree are re-imported automatically; a folder elsewhere on the
+/// machine is skipped and reported, and `inkhaven research --sync <folder>`
+/// imports it again on request. A trusted project re-imports every folder.
+/// Returns a status line for the TUI when something was skipped.
+fn reimport_changed_folders(layout: &ProjectLayout, cfg: &Config, store: &Store) -> Option<String> {
     let manifest = sync::SyncManifest::load(layout);
+    let trusted = crate::project_trust::is_trusted(&layout.root);
+    let root = layout.root.canonicalize().unwrap_or_else(|_| layout.root.clone());
+    let mut skipped: Vec<String> = Vec::new();
     for (abs, last_sync) in &manifest.folders {
         let path = std::path::Path::new(abs);
         if !path.is_dir() {
             continue;
         }
-        if sync::newest_mtime(path) > *last_sync {
-            if app::import_cli(layout, cfg, store, abs).is_ok() {
-                sync::SyncManifest::mark_synced(layout, abs, chrono::Utc::now().timestamp());
-            }
+        if sync::newest_mtime(path) <= *last_sync {
+            continue;
         }
+        if !trusted && !sync::folder_is_inside(path, &root) {
+            tracing::warn!(
+                target: "inkhaven::security",
+                "research sync: `{abs}` changed but lies outside an untrusted project — not re-imported \
+                 (run `inkhaven research --sync {abs:?}` or `inkhaven trust --grant`)"
+            );
+            skipped.push(abs.clone());
+            continue;
+        }
+        if app::import_cli(layout, cfg, store, abs).is_ok() {
+            sync::SyncManifest::mark_synced(layout, abs, chrono::Utc::now().timestamp());
+        }
+    }
+    if skipped.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "{} synced folder(s) outside this untrusted project changed and were not re-imported — \
+             `inkhaven research --sync <folder>` to import, or `inkhaven trust --grant`",
+            skipped.len()
+        ))
     }
 }
 
@@ -290,6 +444,7 @@ fn launch_tui(
     store: Store,
     hierarchy: Hierarchy,
     thread: Option<String>,
+    initial_status: Option<String>,
 ) -> Result<()> {
     // The raw-mode / alternate-screen lifecycle + crash-restore hook are shared
     // with the other companion TUIs; only the picker + app wiring is ours.
@@ -299,6 +454,9 @@ fn launch_tui(
         match picker::resolve_thread(terminal, &layout, thread)? {
             Some(name) => {
                 let mut app = ResearchApp::new(layout, cfg, store, hierarchy, Some(name))?;
+                if initial_status.is_some() {
+                    app.status_message = initial_status;
+                }
                 app.run(terminal)
             }
             None => Ok(()),

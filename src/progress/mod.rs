@@ -36,6 +36,7 @@
 pub mod aggregates;
 pub mod store;
 pub mod word_count;
+pub mod word_totals;
 
 pub use aggregates::{LiveTotals, ProgressSnapshot};
 pub use store::ProgressStore;

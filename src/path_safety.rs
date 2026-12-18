@@ -115,6 +115,15 @@ pub fn resolve_within(root: &Path, candidate: &Path) -> std::io::Result<PathBuf>
     Ok(out)
 }
 
+/// 3.23 (audit S3) — whether `candidate` is a relative path that stays
+/// inside whatever root it is later joined to: not absolute, no prefix, and
+/// no `..` that climbs above the root. The lexical half of [`resolve_within`]
+/// for callers that only need a yes/no on a stored path (a node's `file`
+/// read back from the DB) before they `root.join` it.
+pub fn is_confined_relative(candidate: &Path) -> bool {
+    resolve_within(Path::new("."), candidate).is_ok()
+}
+
 /// Convenience wrapper for the common case where the
 /// candidate comes in as a `&str`.
 pub fn resolve_within_str(root: &Path, candidate: &str) -> std::io::Result<PathBuf> {

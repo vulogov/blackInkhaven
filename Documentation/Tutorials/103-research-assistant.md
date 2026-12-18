@@ -127,7 +127,11 @@ silently drops to English) — and opens the **editable confirmation overlay**:
 cancel, so you never get a title-only stub.
 
 The `→ path` is optional: with it, the fact lands at that slug path; without it, at the Facts-tree
-cursor (a branch hosts it as a child; a paragraph as a sibling). Inserted facts are **re-embedded
+cursor (a branch hosts it as a child; a paragraph as a sibling). An arrow *inside* the quotes is prompt
+text (`/fact "convert C->F"` extracts a conversion; only an arrow after the closing quote is the path).
+The path must name a node that exists inside the Facts book — slugs match case-insensitively, a leading
+`facts/` is optional — otherwise the command is refused with `no node at … in the Facts book` and
+nothing is extracted (3.23; it used to fall back silently to the Facts root). Inserted facts are **re-embedded
 immediately**, so they're instantly retrievable by `/diff`, the writing-mode RAG, and every Facts
 consumer — no rebuild.
 
@@ -237,7 +241,11 @@ retrieved alongside your Facts and prepended (cited as `[source: name]`) to grou
   corpus (R3-D).
 - **`inkhaven research --sync <folder>`** registers a folder for **re-import-on-change**: it imports the
   folder now, and every subsequent `inkhaven research` launch re-imports it **if its files changed**
-  (mtime-gated) — so a working vault stays in sync without a manual `/import` each time.
+  (mtime-gated) — so a working vault stays in sync without a manual `/import` each time. Since 3.23 the
+  launch-time re-import honours the project trust boundary: the manifest travels with the project, so in a
+  project without `.inkhaven/trust` only folders *inside the project tree* are re-imported automatically;
+  a registered folder elsewhere on the machine is skipped, logged, and named in the status line until you
+  `--sync` it again or `inkhaven trust --grant`.
 
 This is the first step of *grounded research*: your corpus can now stand on real documents, with every
 derived fact citing where it came from.
@@ -258,6 +266,13 @@ Bring **live web sources** in — with the safety posture you choose. Configure 
 Set the default with `research.web.pipeline` (`chat` or `ingest`); `--chat` / `--ingest` override it per
 call. Web search needs network and a provider; without one, `/web` simply reports it's unavailable.
 
+Two 3.23 notes. The Tavily key should come from the environment — `TAVILY_API_KEY`, or the variable named
+by `research.web.api_key_env` — rather than `research.web.api_key`, which is copied into every backup zip
+and every clone of the project (a key in the config still works, with a warning in the log). And the
+pages a SearXNG search returns are fetched only when their address is public: a result pointing at
+`localhost`, a private or link-local address (`10.…`, `192.168.…`, `169.254.169.254`), or a name that
+resolves to one is skipped, and a redirect towards such an address is refused.
+
 ### Public-domain books — `/gutenberg` (1.5.8)
 
 **`/gutenberg <query>`** (alias `/pg`) searches **Project Gutenberg** (the ~75,000 free public-domain
@@ -271,7 +286,19 @@ project language; `research.gutenberg.max_chars` bounds how much of a long book 
 - **Pick a specific edition.** The reply lists the runner-up matches with their PG ids; re-run
   **`/gutenberg <PG#>`** (a bare number) to ingest that exact book instead of the top hit.
 - **Just one chapter.** **`/gutenberg --chapter N <query>`** (or `--ch N`) ingests only chapter *N* — handy
-  when you want a single relevant chapter of a long novel, not the whole thing.
+  when you want a single relevant chapter of a long novel, not the whole thing. Since 3.23 `max_chars`
+  caps the *selected* chapter (or the whole book when none is asked for), so chapter 40 of a long novel
+  is reachable; the chapter detector no longer mistakes short lines such as `I did.` for a heading, and
+  the UTF-8 plain-text edition is preferred when several exist. An 8-bit edition (Latin-1, KOI8-R —
+  older PG files, declared in the download's charset or the file's own `Character set encoding:` line)
+  is decoded as such, so its accents survive instead of turning into `�`.
+- **Honest failures.** A download that answers with an HTTP error or an HTML page (a lending-library item
+  on archive.org, a missing PG file) is refused with the status — `HTTP 403 (try another match)`,
+  `returned an HTML page instead of plain text` — instead of being ingested as the book (3.23). `/archive`
+  escapes Lucene specials, so `Faust: Part One` searches as a phrase, and sends the project language as
+  the three-letter code the archive's `language` facet is indexed on (`eng`, `rus`, `fre`, `ger`, `spa`) —
+  the two-letter code matched almost nothing. Imported `.txt`/`.md` files with Windows line endings chunk
+  by paragraph, as LF files always did.
 - **Auto-cited.** Each ingested book is filed as a citation (`@austenpg1342`, note *Project Gutenberg
   #<id>*), so it appears in **`/bibliography`** automatically. Toggle with `research.gutenberg.auto_cite`.
 - **Headless.** **`inkhaven research --gutenberg "<query|PG#>"`** ingests a book from the shell (accepts a
@@ -294,7 +321,9 @@ value), each citable by the entity's **Q-ID**:
 ```
 
 - **Keyless** (no API key, no config needed — on by default; tune `research.wikidata`), and it uses your
-  **project language** for labels and descriptions.
+  **project language** for labels and descriptions, falling back to English when a label is missing in
+  it (3.23). Statements are read by rank — *preferred* first, *deprecated* never — and dates honour
+  their precision: `1879-03-14`, `1870s`, `19th century`, `8th century BCE`.
 - A **`/fact`** taken from a `/wikidata` result records provenance **`wikidata`** with the Q-ID, and
   **skips the fact-check gate** — a Q-ID-backed triple is already a verifiable fact, not a model's guess.
 - **Wikipedia is deliberately excluded.** Its narrative carries well-documented editorial bias
@@ -495,7 +524,23 @@ A knowledge base decays; these tend it.
   a cited one. **The fact text is never changed**; only the provenance. Already-structured facts are
   skipped. (RESRCH-5 / R5-E.)
 - **`/stale [days]`** lists your **`model` / `web`** facts older than *N* days (default 90) — the ones
-  whose grounding may have drifted — so you can re-verify or `/upgrade` them. Read-only. (R5-F.)
+  whose grounding may have drifted — so you can re-verify or `/upgrade` them. Read-only. (R5-F.) Since
+  3.23 the same reply has a second half — the manuscript paragraphs whose citations predate the text
+  they support (§9¾). From the shell: `inkhaven research --stale [days]`.
+- **`/deadsources`** (alias `/deadlinks`) sweeps every URL a **`web`** fact recorded and every file a
+  **`document`** fact was imported from, and reports the ones that no longer resolve — `HTTP 404`,
+  `HTTP 410`, `unreachable`, `file missing`. It is deliberately conservative: a bot-block (403/429), a
+  5xx, or a timeout is *not* a dead source, so the sweep never cries wolf. Since 3.23 a URL naming a
+  non-public address (loopback, private, link-local, `.local` / `.internal` names, or a name resolving to
+  one) is not probed at all — and not reported dead: the sweep must not scan your own network. Read-only;
+  it never deletes a fact — re-source it or `/upgrade` it. (R5-F.) From the shell:
+  `inkhaven research --deadsources` prints the same report (`--json` for scripts) and, like
+  `inkhaven docs links`, exits non-zero when anything is dead, so it fits a CI step. A corpus with no
+  external sources is a clean pass.
+- **Insert-time contradiction warning.** When a `/fact` about to be confirmed is a near-duplicate of a
+  fact you already hold *and* flips its polarity or changes its number (*X is Y* vs *X is not Y*,
+  *40 km* vs *60 km*), the overlay says `⚠ contradicts <path>` instead of `similar to`; `Ctrl+S` again
+  inserts anyway. Deterministic, no provider call. (R5-F.)
 
 ## 7. Deeper research
 
@@ -540,6 +585,12 @@ fact/note insertions, pinned nodes, and RAG mode all persist and **resume** exac
 - **`inkhaven research --list-threads`** prints every thread (name · last-active · turns · cost), and
   **`--export-thread <name>`** writes its full history as Markdown or JSON (`--output FILE`, default
   stdout) — a clean record of how a fact came to be.
+- **`/save <name>`** renames the current thread. A name that another thread already uses is refused
+  (3.23) — the other thread's history is never overwritten.
+- **Corrupt sidecars are kept, not replaced** (3.23). A thread file, `fact-sources.json` or
+  `research-sync.json` that fails to parse is renamed `<name>.corrupt-<unix timestamp>` (with a warning
+  in `.inkhaven.log`) and a fresh one starts beside it; a thread saved by a newer build with an unknown
+  RAG mode still loads (as Facts + full). `--sync` registers a folder only after its import succeeded.
 
 ## 9½. UI niceties (1.5.6)
 
@@ -553,6 +604,17 @@ fact/note insertions, pinned nodes, and RAG mode all persist and **resume** exac
   ◇ web · ▪ imported · · model), so the trust ladder is legible at a glance.
 - **Async liveness.** A braille **spinner + elapsed timer** appears in the status bar whenever a fetch,
   stream, or gate is in flight (`⠙ (3s) Querying Wikidata…`).
+- **One answer at a time (3.23).** While an answer streams — a plain query, `/web` in chat mode or
+  `/triangulate` — a second one is refused with `a query is still streaming…`, and `/fact`, `/note`,
+  `/diff` and `/verify` ask you to wait for the answer to finish rather than working on half of it.
+  `/clear` is refused while any work is running (a stream, a `/factcheck`, an extraction, a fetch), so
+  nothing in flight can land on the wrong turn or go unsaved. `↓` on text you have just typed leaves it
+  alone; it only steps forward through recalled history.
+- **Honest checks (3.23).** `/stale <days>` needs an integer ≥ 1 (bare `/stale` means 90);
+  `/deadsources` checks every URL a web fact recorded and no longer counts a timeout as dead; a
+  pre-commit fact-check or refutation that cannot reach its provider shows `unchecked (provider
+  error: …)` in the overlay before `Ctrl+S` inserts. The thread picker scrolls past a screenful, and the
+  confirmation overlay is drawn even when the chat is still empty (a `/promote` as the first action).
 - **Quick-view a fact.** In the Facts tree, **`Enter`** on a fact opens a **scrollable modal** with its
   full body (`j/k`/arrows scroll · `Y` copy · `Esc` close); `Enter` on a branch folds/expands it.
 - **Layout control.** **`<` / `>`** (in the tree or chat) resize the split; **`Ctrl+Z`** zooms the
@@ -571,12 +633,106 @@ fact/note insertions, pinned nodes, and RAG mode all persist and **resume** exac
 ### Headless batch research (1.5.6)
 
 **`inkhaven research --batch questions.txt`** researches a **question list** non-interactively (one
-question per line; `#` comments ignored). For each question it grounds an answer on your Facts corpus,
+question per line; `#` comments ignored; since 3.23 a line may end in `→ facts/<chapter>[/<sub>]` to
+say where the answer is filed — see §9¾). For each question it grounds an answer on your Facts corpus,
 distils one candidate fact, and scores the model's confidence — then writes a **Markdown report**
 (`--output FILE`, default stdout). By default it only *proposes* (the interactive rule — confirm every
 insertion — still holds). Add **`--auto-confirm`** (and optionally **`--confidence 0.8`**, default 0.7)
 to **insert** the facts that clear the bar, each with `model` provenance. Good for seeding a corpus from a
 research outline — the relaxation happens *only* behind the explicit flag + threshold.
+
+Since 3.23 the run is honest about failure: `--confidence` must lie in `0.0`–`1.0` (anything else is
+refused before any work), a confidence call that fails is reported as `skipped (confidence check
+failed: …)` instead of scoring `0.0`, a one-line summary (`N question(s) · i inserted · c candidate /
+below threshold · f failed`) goes to stderr after the report, and the exit code is non-zero when **every**
+question failed outright (provider unreachable, no Facts book, extraction or insert error). Candidates
+that merely fell below the threshold still exit 0. Each inserted fact gets its own `order` and file,
+even when two questions distil to the same title.
+
+The same rules reach **`--agentic`** since 3.23: `--confidence` sets its emission threshold (default
+0.6 there, where `--batch` defaults to 0.7), a run in which *every* sub-question errored exits non-zero
+after writing its report, and the headless modes are mutually exclusive — `--batch … --agentic …`, or
+`--about … --reindex-mentions`, is a usage error rather than the first flag quietly winning.
+
+---
+
+## 9¾. Closing the loop with the manuscript (3.23)
+
+Everything above moves facts *into* the Facts book. Since 3.23 a manuscript paragraph can **cite** a
+fact, and the corpus can answer the two questions that matter while you write: *what does this
+paragraph rest on?* and *what have I asserted that rests on nothing?* The link is one stored relation
+(a `Cites` edge from the paragraph to the fact, in the same edge store Confront and `/contradict` use)
+carrying a fingerprint of the paragraph as it was when you cited.
+
+- **Cite from the editor.** In the writing TUI, `Ctrl+V @` opens the cite picker as before; press **Tab**
+  and the list flips to **Facts** — every Facts-book fact, the ones relevant to the paragraph you are
+  writing marked `★` and listed first, each row `◆ first line · [origin] facts/path`. **Enter** records
+  the link. Nothing is typed unless the fact's provenance names an entry in the Sources book (a
+  scholarly fact with a DOI or an OpenAlex / arXiv id), in which case that entry's `@key` lands at the
+  cursor so the bibliography follows the evidence. With no Sources entries at all the picker opens
+  straight on the facts.
+- **See what a paragraph rests on.** `Ctrl+V =` lists the facts behind the open paragraph in the
+  Output pane; **Enter** on a row jumps to the fact. The status-bar facts chip reads `⚑N ◆n` — facts in
+  the book, facts behind this paragraph.
+- **`/used [facts/path]`** in the research assistant lists the manuscript paragraphs that cite a fact
+  (bare, with a fact selected in the tree, it uses that one). Paths are case-insensitive and the
+  `facts/` prefix is optional, like `/fact → path`.
+- **`/unsupported [book|book/chapter|all]`** lists the paragraphs that make a **checkable claim** and
+  cite no fact. The detector is deliberately plain and needs no provider: a *quantity* (a token that
+  starts with a digit — `40`, `1,200`, `3rd`, `40km` — or a spelled-out time or distance such as
+  *six weeks*), a *date* (a four-digit year, alone or anchoring `1847.3.12` / `12/03/1847`), and a
+  *name* the project knows — a Glossary term, a Character, a Place, a declared World place — **only in
+  a sentence that already carries a quantity or a date**. Bare names would flag every paragraph.
+  `Mara walked the quay and said nothing` has no claim; `In 1821 the harbor froze for six weeks` has
+  two. Each row shows the path, the claim count and the first claim-bearing sentence. The book's
+  Timeline chapter is skipped (its paragraphs are event records, dates and numbers by construction) and
+  is refused as a scope; `/questions` skips it the same way.
+- **Let the manuscript write the research agenda.** **`/questions [book|book/chapter|all]`** turns
+  every claim-bearing sentence into a `--batch` line — `Is it true that "In 1821 the harbor froze for
+  six weeks"? → facts/harbor-lights/arrival` — and writes the file under `.inkhaven/`; the reply shows
+  the first lines and the exact `inkhaven research --batch …` command to run. The `→` target files each
+  answer beside the chapter it supports; on an `--auto-confirm` run the batch runner creates that
+  chapter (and one subchapter) under the Facts book if it does not exist yet, and says so. A chapter
+  with no claims is *nothing to ask*, not an empty file. From the shell:
+  **`inkhaven research --questions-from <scope> [--output FILE]`**, plus **`--rewrite`** to spend one
+  provider call per chapter turning the templated lines into real questions (numbers, dates and names
+  kept, targets kept; a reply with the wrong line count leaves that chapter templated).
+- **A dated fact becomes a Timeline event.** **`/event [facts/path] [--book name] [--track name]
+  [--start date]`** reads the first date in the fact (`--start` overrides) and
+  creates the event in the user book's Timeline chapter through the same path as `inkhaven event add`,
+  then records an evidence edge from the event back to the fact — so the event inspector knows where
+  it came from and `/used` lists the event among the fact's users (`[event] <title>`). Needs
+  `timeline.enabled: true`; a fact with no readable date is refused, never guessed. What counts as a
+  date: a calendar date in either order (`1847.3.12`, or `12/03/1847`, which reaches the calendar
+  year-first as `1847.03.12`), a decade (`1820s` → `1820`), or a four-digit year **beside a marker** — a
+  month name, an era marker (`AD`, `BC`, `CE`, `BCE`), or a temporal preposition (`in 1821`, `since
+  1821`, `circa 1200`). A bare number such as `2000 men` is a quantity, not a year. From the shell:
+  **`inkhaven research --event <fact> [--book B] [--track T] [--start D]`**.
+- **Everything the corpus knows about a name.** **`/about <name>`** — a Glossary term, a Character, a
+  Place, or a place declared in `world.hjson` — lists every fact that mentions it, each with its origin
+  and age, and under each fact the paragraphs (and promoted events) that rest on it. Mentions are
+  recorded as edges when a fact is inserted, by every path (`/fact`, batch, agentic, `/promote`); the
+  first `/about` on an older corpus indexes it and says so (once per session, even when the corpus
+  mentions nothing yet), and
+  **`inkhaven research --reindex-mentions`** rebuilds the index after a glossary import or a renamed
+  character. Whole words only, so *harbormaster* is not *Harbor*. From the shell:
+  **`inkhaven research --about <name>`** (`--json` for scripts).
+- **From the shell.** `inkhaven research --cite <paragraph> <fact>` and `--uncite` make and remove
+  the link (slug paths or ids; the paragraph must be in a user book, the fact in the Facts book).
+  `inkhaven research --used <fact>` and `inkhaven research --unsupported all` print the two reports,
+  with `--json` for scripts. `inkhaven doctor` gained a *Research* section: facts, paragraph → fact
+  links, paragraphs with claims and how many of those cite nothing.
+- **Bund.** `ink.research.used ( fact -- list )` and `ink.research.unsupported ( scope -- list )`
+  return the same rows as dicts, read-only like the rest of the family.
+
+**A citation is never deleted for you — but it can go stale.** Every link remembers a fingerprint
+of the paragraph as it was when you cited. On each save the editor compares: if the text has moved
+away from that fingerprint, the link is **flagged** (never cut), one Info row lands in the Output
+pane — *N cited facts predate this text* — and `Ctrl+V =` shows *stale since <date>* on the affected
+rows. `/stale [days]` now has two halves: the aging `model` / `web` facts it always listed, and the
+**changed paragraphs** whose citations predate the text they support. Clear a flag by re-citing the
+fact (`Ctrl+V @` → Tab → Enter), which also refreshes the fingerprint, or by putting the text back.
+From the shell: `inkhaven research --stale [days]`; `inkhaven doctor` counts the flagged links.
 
 ---
 

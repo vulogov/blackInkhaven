@@ -384,11 +384,16 @@ pub(super) enum Modal {
     /// `ScriptPickerEntry`: `title` holds the `@key`, `slug_path`
     /// the "year · author — title" descriptor; `id` is unused
     /// (`Uuid::nil()`). Enter inserts `@<title>` into the editor.
+    /// 3.23 RESRCH-LOOP — Tab swaps `entries` with `alt`: the **Facts** list,
+    /// where `id` is the fact node, `title` its first line and `slug_path`
+    /// `◆ [origin] facts/path`; Enter there records a paragraph → fact link.
     CitePicker {
         input: TextInput,
         entries: Vec<ScriptPickerEntry>,
         cursor: usize,
         scroll: usize,
+        facts: bool,
+        alt: Vec<ScriptPickerEntry>,
     },
     /// 1.6.15+ TYPST-UNIVERSE — Ctrl+V # package import picker. Reuses
     /// `ScriptPickerEntry`: `title` holds the `@preview/<name>:<version>` spec,

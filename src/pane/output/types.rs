@@ -77,6 +77,15 @@ pub mod kinds {
     /// judged against the research corpus (Facts + Sources). Anchored to the
     /// paragraph; against-relations are Warnings, supporting ones Info.
     pub const CONFRONT: &str = "confront";
+    /// RESRCH-LOOP (3.23) — `Ctrl+V =`: one Info row per fact the open paragraph
+    /// cites. Enter jumps to the fact (`target_paragraph`); the citing paragraph
+    /// is in `metadata.cited_paragraph`, not `source_paragraph_id`, so the jump
+    /// goes to the evidence, not back to the prose.
+    pub const FACTS_BEHIND: &str = "facts_behind";
+    /// RESRCH-LOOP (3.23, LOOP-D) — on save, the paragraph's text no longer
+    /// matches the fingerprint some of its cited facts were recorded with. One
+    /// Info row per paragraph, anchored to it; the links are flagged, not cut.
+    pub const RESEARCH_STALE: &str = "research_stale";
     /// LOCI (1.6.19+) — a `Ctrl+V c` locus-lint finding: an `@key[locus]` in the
     /// open paragraph whose reference does not match its source's scheme.
     /// Deterministic; anchored to the paragraph; always a Warning.
@@ -108,6 +117,9 @@ pub mod kinds {
     /// first reader (confusion, attention dip, put-down risk, unpaid setup,
     /// scene/sequel arrhythmia, and the LLM first-read). Concern → Warning, else Info.
     pub const LECTOR: &str = "lector";
+    /// 3.23 — the config trust boundary: privileged `inkhaven.hjson` keys the
+    /// loader ignored because the project is not trusted.
+    pub const SECURITY: &str = "security";
 }
 
 /// Visual / priority class (RFC §7.4).

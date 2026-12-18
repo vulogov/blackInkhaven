@@ -657,6 +657,8 @@ and are deliberately *not* exposed. Every word also answers to its short alias
 | `ink.research.provenance` | `store_read` | `( node-id -- dict \| NODATA )` | where a fact came from `{origin, detail, query, thread, created_at, summary}` |
 | `ink.research.sources` | `store_read` | `( query k -- list )` | ingested source chunks near `query` `{name, body}` (`k` clamped ≤ 200) |
 | `ink.research.report` | `store_read` | `( -- string )` | the persisted SCHOLAR contradiction/convergence report |
+| `ink.research.used` | `store_read` | `( fact -- list )` | (3.23) the manuscript paragraphs that cite a fact `{paragraph, path, first_line, via}` |
+| `ink.research.unsupported` | `store_read` | `( scope -- list )` | (3.23) paragraphs under a book / chapter (or `all`) with a checkable claim and no cited fact `{paragraph, path, claims, quantities, dates, names, sample}` |
 | `ink.locorum.build` | `store_read` | `( -- list )` | Index Locorum `{key, title, loci:[{locus, chapters, valid}]}` |
 | `ink.locorum.malformed` | `store_read` | `( -- list )` | loci that fail their scheme `{key, title, locus, expected}` |
 | `ink.locorum.render` | `store_read` | `( fmt -- string )` | compiled index (`md` \| `typst` \| `json`) |

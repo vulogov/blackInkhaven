@@ -149,6 +149,22 @@ fn leading_index(s: &str) -> Option<usize> {
     val
 }
 
+/// The verdict / stance word at the head of `rest` — the first token with any
+/// markdown dressing stripped: `**bold**` / `*em*` / `_em_` / `` `code` `` and
+/// the `:` / `—` / `-` separators a model puts after it. So `**ACCURATE** — …`,
+/// `ACCURATE: …` and `` `CONTRADICTS` — … `` all yield the bare word.
+pub(super) fn leading_token(rest: &str) -> &str {
+    rest.split([' ', '\t', ':', '—', '-', '*', '_', '`', '•', '(', ')', ','])
+        .find(|s| !s.is_empty())
+        .unwrap_or("")
+}
+
+/// Strip the markdown list markers (`-`, `*`, `•`) and emphasis a model may put
+/// *before* the statement number (`- 1. …`, `**1.** …`).
+pub(super) fn strip_list_marker(line: &str) -> &str {
+    line.trim().trim_start_matches(['-', '*', '•', '_', '`', ' ', '\t'])
+}
+
 /// Drop duplicate pairs (the cross-branch pass can re-find a within-branch pair),
 /// keyed by the unordered fact-id pair.
 pub(super) fn dedupe(clashes: Vec<Clash>) -> Vec<Clash> {
@@ -334,7 +350,7 @@ pub(crate) fn relate_user(claim: &str, evidence: &[Evidence]) -> String {
 pub(crate) fn parse_relations(reply: &str, evidence: &[Evidence]) -> Vec<Relation> {
     let mut out = Vec::new();
     for line in reply.lines() {
-        let line = line.trim();
+        let line = strip_list_marker(line);
         let Some((num_str, rest)) = line.split_once('.') else {
             continue;
         };
@@ -345,10 +361,7 @@ pub(crate) fn parse_relations(reply: &str, evidence: &[Evidence]) -> Vec<Relatio
             continue;
         }
         let rest = rest.trim();
-        let word = rest
-            .split([' ', '\t', ':', '—', '-'])
-            .find(|s| !s.is_empty())
-            .unwrap_or("");
+        let word = leading_token(rest);
         let Some(stance) = Stance::parse(word) else {
             continue;
         };
@@ -595,6 +608,26 @@ mod tests {
         assert_eq!(rels[1].stance, Stance::Contradicts);
         assert_eq!(rels[2].stance, Stance::Silent);
         assert!(rels[0].reason.contains("confirms"));
+    }
+
+    #[test]
+    fn parse_relations_sees_through_markdown_dressing() {
+        let evidence = vec![ev("fact: a", "x"), ev("source: b", "y"), ev("fact: c", "z"), ev("fact: d", "w")];
+        let reply = "- 1. **AGREES** — confirms it\n\
+                     **2.** `CONTRADICTS`: opposes it\n\
+                     * 3. _SILENT_ - unrelated\n\
+                     4. **TENSION** (partly) — uneasy\n";
+        let rels = parse_relations(reply, &evidence);
+        assert_eq!(rels.len(), 4, "{rels:?}");
+        assert_eq!(rels[0].stance, Stance::Agrees);
+        assert!(rels[0].reason.contains("confirms"));
+        assert_eq!(rels[1].stance, Stance::Contradicts);
+        assert_eq!(rels[2].stance, Stance::Silent);
+        assert_eq!(rels[3].stance, Stance::Tension);
+        assert_eq!(leading_token("**ACCURATE** — ok"), "ACCURATE");
+        assert_eq!(leading_token("`DUBIOUS`: hmm"), "DUBIOUS");
+        assert_eq!(leading_token("ACCURATE"), "ACCURATE");
+        assert_eq!(leading_token(""), "");
     }
 
     #[test]

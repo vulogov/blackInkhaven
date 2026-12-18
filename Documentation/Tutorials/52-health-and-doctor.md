@@ -162,7 +162,10 @@ The scan distinguishes:
   dangling symlink).  Warning, nothing lost, no autofix: fix
   the permissions and re-scan.
 * **`corrupt-comments-sidecar`** — `.comments.json` that
-  doesn't parse as JSON.  Warning.
+  doesn't parse as JSON.  Warning.  (3.23: the scan now looks
+  at the editor's sidecar name, `NN-slug.comments.json`; it
+  used to look for `NN-slug.typ.comments.json` and found
+  nothing.)
 * **`bdslib-only`** — disk file missing but bdslib has
   content.  Info: recoverable.  This is the common case
   for system-book paragraphs that were never materialised

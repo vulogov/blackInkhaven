@@ -64,5 +64,13 @@ pub(crate) fn insert_paragraph(
     store
         .update_paragraph_content(&mut node, body.as_bytes())
         .context("write paragraph body (reembeds)")?;
+    // 3.23 RESRCH-LOOP F — a fact's mentions of project names go on the graph
+    // at insert time, whichever path inserted it (/fact, batch, agentic,
+    // promote, manual). Best effort: the fact is in; the index can be rebuilt
+    // with `inkhaven research --reindex-mentions`.
+    if h.get(book_id).is_some_and(|b| b.system_tag.as_deref() == Some(crate::store::SYSTEM_TAG_FACTS)) {
+        let layout = crate::project::ProjectLayout::new(store.project_root());
+        let _ = super::manuscript::index_fact_mentions(store, &layout, h, node.id, body);
+    }
     Ok(node.id)
 }

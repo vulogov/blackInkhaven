@@ -143,12 +143,15 @@ fn render_map_input(frame: &mut Frame, app: &WorldbuilderApp, area: Rect) {
         super::app::MapPlacement::Region { x, y, biome } => format!("({x},{y}) · {biome}"),
     };
     let w = (area.width * 6 / 10).clamp(30, 70);
-    let modal = Rect {
+    let wanted = Rect {
         x: area.x + area.width.saturating_sub(w) / 2,
         y: area.y + area.height / 3,
         width: w,
         height: 4,
     };
+    // 3.23 — the forced 30-col minimum and the lower-third anchor can both
+    // leave the frame on a small pane; clip, or skip it (C11).
+    let Some(modal) = crate::modal_fit::fit(wanted, area) else { return };
     frame.render_widget(Clear, modal);
     let block = Block::default()
         .borders(Borders::ALL)
@@ -172,12 +175,13 @@ fn render_delta_preview(frame: &mut Frame, app: &WorldbuilderApp, area: Rect) {
     let Some((label, ops)) = &app.hjson_preview else { return };
     let w = (area.width as f32 * 0.7) as u16;
     let h = ((ops.len() as u16) + 6).min(area.height);
-    let modal = Rect {
+    let wanted = Rect {
         x: area.x + area.width.saturating_sub(w.max(30)) / 2,
         y: area.y + area.height.saturating_sub(h) / 2,
         width: w.max(30),
         height: h.max(6),
     };
+    let Some(modal) = crate::modal_fit::fit(wanted, area) else { return };
     frame.render_widget(Clear, modal);
     let block = Block::default()
         .borders(Borders::ALL)
