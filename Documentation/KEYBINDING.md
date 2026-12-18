@@ -1448,6 +1448,12 @@ Ctrl+B U       restore the most recently deleted paragraph
                 takes the slot).
 ```
 
+(3.23) The body is written as part of the create, so a restore that
+fails — directory gone, disk full, path occupied — leaves nothing
+behind and keeps the entry in the ring; the status reads
+`undo: couldn't restore … — still in the kill-ring, Ctrl+B U to retry`.
+The picker's restore follows the same rule.
+
 See [`Tutorials/32-paragraph-undelete.md`](Tutorials/32-paragraph-undelete.md).
 
 ### Navigation history (1.2.7+)

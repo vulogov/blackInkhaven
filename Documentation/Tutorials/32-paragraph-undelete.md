@@ -29,13 +29,14 @@ they fire.
 ## What gets restored
 
 The kill-ring stash captures everything needed to round-trip
-the paragraph through `create_node` + `update_metadata`:
+the paragraph through one create (body, slug and position
+together) plus `update_metadata`:
 
 | Field | Restored | Notes |
 | --- | --- | --- |
 | `title` | ✓ | Verbatim. |
 | `slug` | ✓ | File lands at the same on-disk path. |
-| `content` (body bytes) | ✓ | Written via the same path `save_current` uses. |
+| `content` (body bytes) | ✓ | Written with the create itself, before the node is stored (3.23); the restored node's word count is the body's. |
 | `tags` | ✓ | Project-wide tag set is consulted again on apply. |
 | `linked_paragraphs` | ✓ | The outgoing paragraph links the restored paragraph held. |
 | `status` | ✓ | Napkin → Ready ring position preserved. |
@@ -50,6 +51,29 @@ line is upfront about this. If you need the same uuid restored
 snapshot-restore flow on the parent branch instead — that path
 preserves identity but operates at branch granularity.
 
+## If the restore fails (3.23)
+
+A restore can fail — the paragraph's directory is gone or
+read-only, the disk is full, something else now occupies the
+path. Before 3.23 the stash was popped first, so a failed body
+write left an empty paragraph in the tree and the prose in
+neither place. Now the body is written as part of the create,
+before the node is stored: a failure leaves nothing behind,
+the stash stays at the front of the ring, and the status bar
+says so:
+
+```
+undo: couldn't restore `morning`: <reason> — still in the
+kill-ring, Ctrl+B U to retry
+```
+
+Fix the cause and press `Ctrl+B U` again. The picker
+(`Ctrl+V Shift+U`) follows the same rule and puts the entry
+back at its place in the list. If the paragraph was created
+but its tags / status / links could not be written, the
+restore counts as done (the prose is safe) and the status
+names the metadata that did not come back.
+
 ## What clears the slot
 
 - A subsequent single-paragraph delete (the new delete replaces
@@ -63,20 +87,19 @@ preserves identity but operates at branch granularity.
 
 ## Position handling
 
-The stash records both the original parent and the immediate
-sibling-before. Restore uses:
+The stash records the original parent, the sibling before the
+paragraph and (3.23) the sibling after it. Restore uses:
 
 ```
-InsertPosition::After(anchor_id)    when an anchor sibling exists
-InsertPosition::End                 when the paragraph was first child
+InsertPosition::After(anchor_id)    when the sibling before still exists
+InsertPosition::Before(before_id)   first child: the sibling after still exists
+InsertPosition::End                 neither neighbour is there any more
 ```
 
-So a paragraph deleted from the middle of a chapter lands back
-in the same slot; a paragraph that was the first child of its
-parent goes to the end of the (now-shorter) child list. The
-second case is asymmetric on purpose — restoring the very-first-
-child position cleanly requires a `Before(first_sibling)` shape
-the store API doesn't expose today.
+So a paragraph deleted from anywhere in a chapter lands back in
+the same slot, the first child included. Only when both
+neighbours are gone too (a branch delete restored one paragraph
+at a time) does it fall to the end of the child list.
 
 ## Use cases
 
