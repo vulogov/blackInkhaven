@@ -1162,6 +1162,16 @@ pub enum Command {
     /// findings into the Facts / Notes corpus with a mandatory confirmation
     /// step. `--thread` opens (or creates) a named, resumable session;
     /// `--list-threads` and `--export-thread` are non-interactive.
+    ///
+    /// 3.23 (audit C9) — the headless modes are mutually exclusive: naming two
+    /// (`--batch … --agentic …`) is a usage error instead of the first arm in
+    /// the dispatch chain silently winning.
+    #[command(group = clap::ArgGroup::new("research_mode").multiple(false).args([
+        "list_threads", "export_thread", "import", "sync", "batch", "agentic", "snowball", "bibliography",
+        "gutenberg", "archive", "wikisource", "bible", "quran", "bookofmormon", "contradict", "converge",
+        "socrates", "report", "cite", "uncite", "used", "unsupported", "stale", "questions_from", "event",
+        "about", "reindex_mentions", "deadsources",
+    ]))]
     Research {
         /// Open (or create) a named research thread. Without it: the thread
         /// picker (>1 thread) or the `default` thread (0–1).
@@ -7838,6 +7848,36 @@ mod prompt_resolve_tests {
         assert_eq!(strip_typst_heading("Just a prompt.\n"), "Just a prompt.");
         // only the FIRST heading is dropped
         assert_eq!(strip_typst_heading("= Title\nbody = x"), "body = x");
+    }
+}
+
+#[cfg(test)]
+mod research_mode_tests {
+    use super::*;
+    use clap::Parser;
+
+    /// Audit C9 — two headless research modes on one command line are refused;
+    /// one mode with its modifiers parses. (`Cli::try_parse_from` builds the
+    /// whole command tree — several hundred subcommands — so it runs on a
+    /// thread with room, as `language_flag_tests` does.)
+    #[test]
+    fn headless_research_modes_are_mutually_exclusive() {
+        std::thread::Builder::new()
+            .stack_size(256 * 1024 * 1024)
+            .spawn(headless_research_modes_are_mutually_exclusive_body)
+            .expect("spawn")
+            .join()
+            .expect("test body panicked");
+    }
+
+    fn headless_research_modes_are_mutually_exclusive_body() {
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--batch", "q.txt", "--agentic", "topic"]).is_err());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--list-threads", "--deadsources"]).is_err());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--about", "Rome", "--reindex-mentions"]).is_err());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--agentic", "topic", "--confidence", "0.8", "-o", "r.md"]).is_ok());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--batch", "q.txt", "--auto-confirm", "--confidence", "0.9"]).is_ok());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--event", "facts/x", "--book", "b", "--start", "1821"]).is_ok());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--thread", "rome"]).is_ok());
     }
 }
 

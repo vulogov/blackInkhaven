@@ -336,20 +336,23 @@ pub(crate) fn run(project: &Path, inv: ResearchInvocation) -> Result<()> {
         }
         return Ok(());
     }
+    // `--confidence` is shared by `--batch` (default 0.7) and `--agentic`
+    // (default 0.6; audit C9 — it used to be ignored there).
+    if let Some(t) = inv.confidence {
+        if !t.is_finite() || !(0.0..=1.0).contains(&t) {
+            return Err(anyhow::anyhow!("--confidence must be a number between 0.0 and 1.0 (got {t})"));
+        }
+    }
     if let Some(bpath) = inv.batch.as_deref() {
         let threshold = inv.confidence.unwrap_or(0.7);
-        if !threshold.is_finite() || !(0.0..=1.0).contains(&threshold) {
-            return Err(anyhow::anyhow!(
-                "--confidence must be a number between 0.0 and 1.0 (got {threshold})"
-            ));
-        }
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
         return batch::run(&layout, &cfg, &store, bpath, inv.auto_confirm, threshold, inv.out.as_deref());
     }
     // RESRCH-6 — `--agentic <topic>`: autonomous deep research → Facts book.
     if let Some(topic) = inv.agentic.as_deref() {
+        let threshold = inv.confidence.unwrap_or(agentic::CONFIDENCE_THRESHOLD);
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
-        return agentic::run(&layout, &cfg, &store, topic, inv.out.as_deref());
+        return agentic::run(&layout, &cfg, &store, topic, threshold, inv.out.as_deref());
     }
     // RESRCH-6 (snowball) — `--snowball <seed>`: follow a paper's citations.
     if let Some(seed) = inv.snowball.as_deref() {

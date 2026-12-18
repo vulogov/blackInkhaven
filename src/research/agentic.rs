@@ -33,8 +33,9 @@ use crate::store::{NodeKind, SYSTEM_TAG_FACTS, Store};
 use super::batch::{Outcome, process_one_tagged};
 use super::extract;
 
-/// A candidate fact below this model-confidence is not emitted (skipped, logged).
-const CONFIDENCE_THRESHOLD: f64 = 0.6;
+/// A candidate fact below this model-confidence is not emitted (skipped,
+/// logged). The default when `--confidence` is not given (audit C9).
+pub(crate) const CONFIDENCE_THRESHOLD: f64 = 0.6;
 
 /// Why the iterate loop stopped — reported so the run is never a black box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +85,7 @@ pub(crate) fn run(
     cfg: &Config,
     store: &Store,
     topic: &str,
+    threshold: f64,
     out: Option<&str>,
 ) -> Result<()> {
     if !cfg.research.agentic.enabled {
@@ -137,7 +139,7 @@ pub(crate) fn run(
             eprintln!("· {q}");
             let o = process_one_tagged(
                 layout, cfg, store, &hierarchy, facts_book, &ai, &model, language, q,
-                /* auto_confirm */ true, CONFIDENCE_THRESHOLD, "agentic", None,
+                /* auto_confirm */ true, threshold, "agentic", None,
             );
             if o.inserted_id.is_some() {
                 emitted += 1;
@@ -203,6 +205,15 @@ pub(crate) fn run(
     } else {
         format!(" · ! {} contradiction(s) among the emitted facts — resolve before trusting", clashes.len())
     };
+    // 3.23 (audit C9) — a run in which every sub-question errored (provider
+    // down, extraction failed) is a failure, not a quiet exit 0: the report
+    // is still written above, the exit status says it is empty.
+    let failed = outcomes.iter().filter(|o| o.failed).count();
+    if !outcomes.is_empty() && failed == outcomes.len() {
+        return Err(anyhow!(
+            "agentic run failed: all {failed} sub-question(s) errored over {rounds} round(s) — nothing emitted; see the report"
+        ));
+    }
     eprintln!(
         "✓ agentic run complete — {emitted} Fact(s) over {rounds} round(s), {}{clash_note} \
          (model provenance, untrusted). Triage in the Facts book: /review, then /factcheck.",

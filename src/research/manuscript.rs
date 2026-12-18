@@ -826,6 +826,13 @@ pub(crate) fn user_books(h: &Hierarchy) -> Vec<Uuid> {
         .collect()
 }
 
+/// 3.23 (audit C10) — whether a paragraph sits in a book's Timeline chapter.
+/// Its paragraphs are event records (dates and numbers by construction), not
+/// prose that can be unsupported or turned into a research question.
+fn under_timeline(h: &Hierarchy, node: &crate::store::node::Node) -> bool {
+    h.ancestors(node).iter().any(|a| a.system_tag.as_deref() == Some(crate::store::SYSTEM_TAG_BOOK_TIMELINE))
+}
+
 /// Scan the paragraphs under `root` (a user book or a chapter inside one) and
 /// return every paragraph that carries at least one claim, with its cited-fact
 /// count. The caller filters `cited == 0` for the unsupported list; the doctor
@@ -840,7 +847,7 @@ pub(crate) fn claim_rows(
     let mut rows = Vec::new();
     for id in h.collect_subtree(root) {
         let Some(node) = h.get(id) else { continue };
-        if node.kind != NodeKind::Paragraph {
+        if node.kind != NodeKind::Paragraph || under_timeline(h, node) {
             continue;
         }
         let Some(text) = paragraph_text(store, layout, node) else { continue };
@@ -905,6 +912,9 @@ pub(crate) fn resolve_scan_roots(h: &Hierarchy, arg: &str) -> std::result::Resul
     if h.under_system_book(id) || (node.kind == NodeKind::Book && node.system_tag.is_some()) {
         return Err(format!("`{a}` is a system book — the scan runs over the manuscript"));
     }
+    if node.system_tag.as_deref() == Some(crate::store::SYSTEM_TAG_BOOK_TIMELINE) {
+        return Err(format!("`{a}` is the Timeline chapter — its paragraphs are events, not prose"));
+    }
     Ok(vec![id])
 }
 
@@ -919,23 +929,36 @@ pub(crate) struct QuestionLine {
 
 /// Split a batch line at the first `→` / `->` outside double quotes (the same
 /// rule `/fact "…" → path` uses). An arrow inside the quoted question is text.
+///
+/// 3.23 (audit C7) — a `\"` is a literal quote and does not toggle the quote
+/// state (`questions_for` writes inner quotes that way), and when the line's
+/// quotes do not balance the state is meaningless, so the split falls back to
+/// the LAST arrow: a `→ facts/...` target never contains one, while an odd
+/// quote in the question used to swallow the target.
 pub(crate) fn split_arrow(line: &str) -> QuestionLine {
     let mut in_quote = false;
-    let mut cut: Option<(usize, usize)> = None;
+    let mut quotes = 0usize;
+    let mut first_outside: Option<(usize, usize)> = None;
+    let mut last_any: Option<(usize, usize)> = None;
+    let mut escaped = false;
     for (i, c) in line.char_indices() {
-        match c {
-            '"' => in_quote = !in_quote,
-            '→' if !in_quote => {
-                cut = Some((i, '→'.len_utf8()));
-                break;
+        let arrow = match c {
+            '→' => Some('→'.len_utf8()),
+            '-' if line[i + 1..].starts_with('>') => Some(2),
+            _ => None,
+        };
+        if let Some(w) = arrow {
+            last_any = Some((i, w));
+            if !in_quote && first_outside.is_none() {
+                first_outside = Some((i, w));
             }
-            '-' if !in_quote && line[i + 1..].starts_with('>') => {
-                cut = Some((i, 2));
-                break;
-            }
-            _ => {}
+        } else if c == '"' && !escaped {
+            in_quote = !in_quote;
+            quotes += 1;
         }
+        escaped = c == '\\' && !escaped;
     }
+    let cut = if quotes % 2 == 1 { last_any } else { first_outside };
     match cut {
         None => QuestionLine { question: line.trim().to_string(), target: None },
         Some((i, w)) => {
@@ -976,7 +999,7 @@ pub(crate) fn questions_for(
     let mut out = Vec::new();
     for id in h.collect_subtree(root) {
         let Some(node) = h.get(id) else { continue };
-        if node.kind != NodeKind::Paragraph {
+        if node.kind != NodeKind::Paragraph || under_timeline(h, node) {
             continue;
         }
         let Some(text) = paragraph_text(store, layout, node) else { continue };
@@ -993,7 +1016,9 @@ pub(crate) fn questions_for(
             _ => facts_slug.clone(),
         };
         for s in sentences {
-            let s = s.trim().trim_end_matches(['.', '!', '?']).to_string();
+            // Inner quotes are escaped so the line's quote count stays balanced
+            // for `split_arrow` (audit C7).
+            let s = s.trim().trim_end_matches(['.', '!', '?']).replace('"', "\\\"");
             out.push(QuestionLine { question: format!("Is it true that \"{s}\"?"), target: Some(target.clone()) });
         }
     }
@@ -1218,23 +1243,65 @@ pub(crate) struct PromotedEvent {
     pub date_token: String,
 }
 
-/// The first date-shaped token of a fact body, in the dotted form the calendar
-/// reads: a four-digit year (`1821`, `1820s` → `1820`) or `1847.3.12` /
-/// `12/03/1847` → `12.03.1847`.
+/// The first date-shaped token of a fact body, in the year-first dotted form
+/// the calendar reads: a four-digit year (`1821`, `1820s` → `1820`) or a
+/// calendar date (`1847.3.12`, `12/03/1847` → `1847.03.12`).
+///
+/// 3.23 (audit C8) — a bare four-digit number counts as a year only beside a
+/// marker: a month name, an era marker (`AD`, `BC`, `CE`, `BCE`, `AH`) or a
+/// temporal preposition (`in 1821`, `since 1821`, `circa 1821`); `2000 men`
+/// is a quantity. A decade (`1820s`) needs no marker. A day-first date is
+/// turned round, so `12/03/1847` reaches the calendar as `1847.03.12` instead
+/// of being read as year 12.
 pub(crate) fn first_date_token(text: &str) -> Option<String> {
-    for raw in prose_of(text).split_whitespace() {
-        let tok = strip_token(raw);
+    let prose = prose_of(text);
+    let raw: Vec<&str> = prose.split_whitespace().collect();
+    for (i, r) in raw.iter().enumerate() {
+        let tok = strip_token(r);
         if tok.is_empty() {
             continue;
         }
         if is_year(tok) {
-            return Some(tok.trim_end_matches('s').to_string());
+            let decade = tok.ends_with('s');
+            let before = i.checked_sub(1).map(|j| strip_token(raw[j]));
+            let after = raw.get(i + 1).map(|t| strip_token(t));
+            if decade || before.is_some_and(year_marker_before) || after.is_some_and(year_marker_after) {
+                return Some(tok.trim_end_matches('s').to_string());
+            }
+            continue;
         }
         if is_calendar_date(tok) {
-            return Some(tok.chars().map(|c| if matches!(c, '-' | '/') { '.' } else { c }).collect());
+            let dotted: String = tok.chars().map(|c| if matches!(c, '-' | '/') { '.' } else { c }).collect();
+            let mut segs: Vec<&str> = dotted.split('.').collect();
+            if !is_year(segs[0]) && is_year(segs[segs.len() - 1]) {
+                segs.reverse();
+            }
+            return Some(segs.join("."));
         }
     }
     None
+}
+
+const MONTHS: &[&str] = &[
+    "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november",
+    "december", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec",
+];
+const ERAS: &[&str] = &["ad", "bc", "ce", "bce", "ah", "a.d", "b.c", "c.e", "b.c.e"];
+const YEAR_PREPOSITIONS: &[&str] = &[
+    "in", "since", "until", "till", "by", "before", "after", "from", "circa", "c", "ca", "around", "about", "year",
+    "during", "between", "of", "anno",
+];
+
+/// Whether the token before a bare four-digit number marks it as a year.
+fn year_marker_before(tok: &str) -> bool {
+    let t = tok.trim_end_matches('.').to_lowercase();
+    MONTHS.contains(&t.as_str()) || ERAS.contains(&t.as_str()) || YEAR_PREPOSITIONS.contains(&t.as_str())
+}
+
+/// Whether the token after a bare four-digit number marks it as a year.
+fn year_marker_after(tok: &str) -> bool {
+    let t = tok.trim_end_matches('.').to_lowercase();
+    MONTHS.contains(&t.as_str()) || ERAS.contains(&t.as_str())
 }
 
 /// Create a Timeline event from a fact through the `inkhaven event add` path
@@ -1410,6 +1477,9 @@ pub(crate) fn index_mentions(store: &Store, fact: Uuid, text: &str, index: &[Ent
         .collect();
     // 3.23 (audit C5) — the previous mentions go only when the new ones land.
     store.replace_edges(&stale, &edges)?;
+    if !edges.is_empty() {
+        remember_indexed_empty(store, false);
+    }
     Ok(edges.len())
 }
 
@@ -1422,7 +1492,10 @@ pub(crate) fn index_fact_mentions(store: &Store, layout: &ProjectLayout, h: &Hie
 
 /// Re-index every fact. Returns `(facts scanned, mention edges written)`.
 pub(crate) fn reindex_mentions(store: &Store, layout: &ProjectLayout, h: &Hierarchy) -> Result<(usize, usize)> {
-    let Some(book) = facts_book(h) else { return Ok((0, 0)) };
+    let Some(book) = facts_book(h) else {
+        remember_indexed_empty(store, true);
+        return Ok((0, 0));
+    };
     let index = entity_index(store, layout, h);
     let (mut facts, mut edges) = (0usize, 0usize);
     for id in h.collect_subtree(book) {
@@ -1434,7 +1507,30 @@ pub(crate) fn reindex_mentions(store: &Store, layout: &ProjectLayout, h: &Hierar
         facts += 1;
         edges += index_mentions(store, id, &text, &index)?;
     }
+    remember_indexed_empty(store, edges == 0);
     Ok((facts, edges))
+}
+
+/// Projects (by root) whose mention index was rebuilt and came out empty
+/// (audit C10). Cleared the moment any fact gains a mention edge.
+fn indexed_empty_set() -> &'static std::sync::Mutex<std::collections::HashSet<std::path::PathBuf>> {
+    static SET: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<std::path::PathBuf>>> =
+        std::sync::OnceLock::new();
+    SET.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+}
+
+fn indexed_empty_known(store: &Store) -> bool {
+    indexed_empty_set().lock().map(|s| s.contains(store.project_root())).unwrap_or(false)
+}
+
+fn remember_indexed_empty(store: &Store, empty: bool) {
+    if let Ok(mut s) = indexed_empty_set().lock() {
+        if empty {
+            s.insert(store.project_root().to_path_buf());
+        } else {
+            s.remove(store.project_root());
+        }
+    }
 }
 
 /// One fact in an `/about` report.
@@ -1484,7 +1580,10 @@ pub(crate) fn about(store: &Store, layout: &ProjectLayout, h: &Hierarchy, name: 
     };
     let mut edges = store.edges_of_kind(EdgeKind::Mentions)?;
     let mut indexed_first = None;
-    if !edges.iter().any(|e| e.origin == EdgeOrigin::Derived) {
+    // 3.23 (audit C10) — "no derived edge yet" used to re-index the whole
+    // corpus on every call when the corpus simply mentions nothing; the
+    // indexed-but-empty state is remembered per project for this process.
+    if !edges.iter().any(|e| e.origin == EdgeOrigin::Derived) && !indexed_empty_known(store) {
         indexed_first = Some(reindex_mentions(store, layout, h)?);
         edges = store.edges_of_kind(EdgeKind::Mentions)?;
     }
@@ -1819,6 +1918,14 @@ mod tests {
         assert_eq!(l.target.as_deref(), Some("facts/x"));
         assert_eq!(split_arrow("plain question"), QuestionLine { question: "plain question".into(), target: None });
         assert_eq!(split_arrow("dangling →").target, None);
+        // Audit C7 — an odd quote no longer swallows the target, and an escaped
+        // quote is text.
+        let l = split_arrow("Is it true that \"the 12\" gun\"? → facts/novel/one");
+        assert_eq!(l.target.as_deref(), Some("facts/novel/one"));
+        assert_eq!(l.question, "Is it true that \"the 12\" gun\"?");
+        let l = split_arrow("Is it true that \"he said \\\"go\\\" twice\"? → facts/x");
+        assert_eq!(l.target.as_deref(), Some("facts/x"));
+        assert_eq!(l.question, "Is it true that \"he said \\\"go\\\" twice\"?");
     }
 
     #[test]
@@ -1840,8 +1947,16 @@ mod tests {
     #[test]
     fn first_date_token_prefers_order_and_dots_the_shape() {
         assert_eq!(first_date_token("The harbor froze in January 1821 and 40 ships waited.").as_deref(), Some("1821"));
-        assert_eq!(first_date_token("Counted on 12/03/1847, again in 1850.").as_deref(), Some("12.03.1847"));
+        // A day-first date reaches the calendar year-first (audit C8).
+        assert_eq!(first_date_token("Counted on 12/03/1847, again in 1850.").as_deref(), Some("1847.03.12"));
+        assert_eq!(first_date_token("Dated 1847.3.12 in the ledger.").as_deref(), Some("1847.3.12"));
         assert_eq!(first_date_token("In the 1820s.").as_deref(), Some("1820"));
+        // A bare four-digit number is a year only beside a marker.
+        assert_eq!(first_date_token("Some 2000 men marched north."), None);
+        assert_eq!(first_date_token("Some 2000 men marched north in 1821.").as_deref(), Some("1821"));
+        assert_eq!(first_date_token("The wall fell 1821 AD, they say.").as_deref(), Some("1821"));
+        assert_eq!(first_date_token("Built circa 1200 of grey stone.").as_deref(), Some("1200"));
+        assert_eq!(first_date_token("He paid 1500 florins."), None);
         assert_eq!(first_date_token("Grey basalt, quarried north of the town."), None);
         assert_eq!(first_date_token("// 1821 in a comment\n= 1822 heading"), None);
     }
