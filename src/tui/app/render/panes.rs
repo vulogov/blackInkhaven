@@ -856,16 +856,17 @@ impl super::super::App {
         // call site we know about, but a missed
         // refactor shouldn't take down the TUI; an
         // empty frame is the right fallback.
-        let Some(opened) = self.opened.as_mut() else {
+        let Some(source) = self.opened.as_ref().map(|o| o.textarea.lines().join("\n")) else {
             tracing::warn!(
                 target: "inkhaven::tui::render",
                 "draw_help_paragraph_rendered called with no opened paragraph",
             );
             return;
         };
-        let source: String = opened.textarea.lines().join("\n");
-        let rendered: Vec<ratatui::text::Line<'static>> =
-            super::super::super::markdown::render(&source);
+        let rendered: Vec<ratatui::text::Line<'static>> = self.render_markdown_cached(&source);
+        let Some(opened) = self.opened.as_mut() else {
+            return;
+        };
 
         let total = rendered.len();
         let height = inner.height as usize;
@@ -2391,7 +2392,7 @@ impl super::super::App {
             if answer.trim().is_empty() {
                 lines.push(Line::from(Span::styled("  …".to_string(), dim)));
             } else {
-                lines.extend(super::super::super::markdown::render(answer));
+                lines.extend(self.render_markdown_cached(answer));
             }
         } else {
             lines.push(Line::from(Span::styled(
@@ -2665,7 +2666,7 @@ impl super::super::App {
                         // Render the response as markdown — bold/italic/
                         // headings/code/lists all light up. Partial input
                         // during streaming is tolerated by the renderer.
-                        let lines = super::super::super::markdown::render(&inf.response);
+                        let lines = self.render_markdown_cached(&inf.response);
                         // 3.9 — scrollable + follow-the-tail. Count wrapped rows
                         // with the same greedy word-wrap ratatui renders, then
                         // offset = bottom − distance, so `ai_response_scroll == 0`
@@ -2772,7 +2773,7 @@ impl super::super::App {
                     Style::default().fg(Color::Red),
                 ))),
                 _ => {
-                    let rendered = super::super::super::markdown::render(&inf.response);
+                    let rendered = self.render_markdown_cached(&inf.response);
                     if rendered.is_empty() {
                         lines.push(Line::from(Span::styled("  ▌streaming…".to_string(), dim)));
                     } else {

@@ -359,8 +359,12 @@ pub fn run(project: &Path) -> Result<()> {
     // a ~120 MB model, which takes long enough to look like a hang otherwise.
     let store_result = open_store_with_splash(&mut terminal, layout.clone(), cfg.clone());
 
-    let store = match store_result {
-        Ok(s) => s,
+    // 3.23 (audit P4) — one hierarchy snapshot carries the startup: the
+    // system-book seeding, the Prompts examples, the Script-node scan and
+    // `App::new` used to load every node again each (~9 loads before the
+    // first frame). It is reloaded only after a step that created nodes.
+    let (store, mut hierarchy) = match store_result {
+        Ok(pair) => pair,
         Err(StartupError::UserAborted) => {
             disable_raw_mode()?;
             execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
@@ -436,11 +440,13 @@ pub fn run(project: &Path) -> Result<()> {
     // first time they open the project under 1.2.6+. Gated
     // on `ai.reseed_prompt_examples` (default true).
     if cfg.ai.reseed_prompt_examples {
-        if let Err(e) = crate::cli::init::seed_prompt_examples(&cfg, &store) {
-            tracing::warn!(
+        match crate::cli::init::seed_prompt_examples_with(&cfg, &store, &hierarchy) {
+            Ok(true) => hierarchy = Hierarchy::load(&store).map_err(anyhow::Error::from)?,
+            Ok(false) => {}
+            Err(e) => tracing::warn!(
                 target: "inkhaven::tui::run",
                 "could not seed Prompts.book examples on open: {e}",
-            );
+            ),
         }
     }
 
@@ -454,11 +460,15 @@ pub fn run(project: &Path) -> Result<()> {
     // construction here so the bootstrap script runs and hook
     // lambdas are registered before the first store mutation
     // can fire a hook.
-    if let Err(e) = crate::scripting::init_adam() {
-        tracing::warn!("scripting init failed: {e}");
+    match crate::scripting::init_adam_with(Some(&hierarchy)) {
+        // Project Bund code ran (bootstrap / Script nodes) and may have
+        // touched the tree — take a fresh snapshot for the App.
+        Ok(true) => hierarchy = Hierarchy::load(&store).map_err(anyhow::Error::from)?,
+        Ok(false) => {}
+        Err(e) => tracing::warn!("scripting init failed: {e}"),
     }
 
-    let mut app = App::new(layout, cfg, store)?;
+    let mut app = App::new_with_hierarchy(layout, cfg, store, hierarchy)?;
     // 1.2.15+ Phase H.1 — attach the health-monitor
     // receiver (already spawned above, after the
     // crash context registered the project root).
@@ -2652,6 +2662,11 @@ pub(crate) struct App {
     /// (lines above the bottom pin); key handlers clamp to it so a jump to
     /// the top is one keypress away from scrolling back.
     chat_history_scroll_max: std::cell::Cell<usize>,
+    /// 3.23 (audit P2) — rendered-markdown cache keyed by the source text's
+    /// hash. The chat history, the AI pane's streaming response and the
+    /// Help pane all re-parsed their markdown on every frame (~25×/s while
+    /// a response streamed); a text that has not changed is now parsed once.
+    md_cache: std::cell::RefCell<std::collections::HashMap<u64, Vec<Line<'static>>>>,
 
     /// 3.9 — scroll for the split-view single-response AI view (non-Book scope),
     /// as a distance UP from the auto-bottom-pin: `0` = pinned to the newest
@@ -3705,6 +3720,12 @@ fn chapter_first_paragraphs(
 
 impl App {
     fn new(layout: ProjectLayout, cfg: Config, store: Store) -> Result<Self> {
+        let hierarchy = Hierarchy::load(&store).map_err(anyhow::Error::from)?;
+        Self::new_with_hierarchy(layout, cfg, store, hierarchy)
+    }
+
+    /// 3.23 (audit P4) — `new` against a hierarchy the caller already loaded.
+    fn new_with_hierarchy(layout: ProjectLayout, cfg: Config, store: Store, hierarchy: Hierarchy) -> Result<Self> {
         // NARR-1 — captured before `cfg` is moved into the struct.
         let prose_ambient = cfg.prose.ambient;
         let keymap = Keymap::from_config(&cfg).map_err(anyhow::Error::from)?;
@@ -3727,7 +3748,6 @@ impl App {
         )
         .map_err(|e| Error::Config(format!("keys.bindings: {e}")))?;
         super::keybind::install(keys);
-        let hierarchy = Hierarchy::load(&store).map_err(anyhow::Error::from)?;
         let (lexicon, language_entries) = build_lexicon(&hierarchy, &cfg, &store);
         let lexicon_fingerprint = super::lexicon_build::lexicon_fingerprint(&hierarchy, &cfg);
         let collapsed_nodes: std::collections::HashSet<Uuid> = std::collections::HashSet::new();
@@ -4069,6 +4089,7 @@ impl App {
             right_fullscreen: false,
             chat_history_scroll: 0,
             chat_history_scroll_max: std::cell::Cell::new(0),
+            md_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
             ai_response_scroll: 0,
             ai_response_scroll_max: std::cell::Cell::new(0),
             chat_search: None,
@@ -34035,6 +34056,32 @@ impl App {
     /// rendering, same headers. Returns both the lines and per-turn
     /// `(line_start..line_end)` ranges so the chat-selection mode
     /// can highlight the active turn as a block.
+    /// 3.23 (audit P2) — `markdown::render` through a per-App cache keyed by
+    /// the text's hash (and length, against collisions). A streaming response
+    /// changes every frame and is re-rendered as before; everything else —
+    /// earlier chat turns, a finished answer, the Help page — is parsed once.
+    /// Bounded: the whole cache is dropped past 256 entries.
+    pub(in crate::tui::app) fn render_markdown_cached(&self, src: &str) -> Vec<Line<'static>> {
+        use std::hash::{Hash, Hasher};
+        if src.is_empty() {
+            return Vec::new();
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        src.hash(&mut h);
+        src.len().hash(&mut h);
+        let key = h.finish();
+        if let Some(lines) = self.md_cache.borrow().get(&key) {
+            return lines.clone();
+        }
+        let lines = super::markdown::render(src);
+        let mut cache = self.md_cache.borrow_mut();
+        if cache.len() >= 256 {
+            cache.clear();
+        }
+        cache.insert(key, lines.clone());
+        lines
+    }
+
     fn build_chat_history_lines(&self) -> (Vec<Line<'static>>, Vec<std::ops::Range<usize>>) {
         let mut lines: Vec<Line<'static>> = Vec::new();
         let mut turn_ranges: Vec<std::ops::Range<usize>> = Vec::new();
@@ -34064,7 +34111,7 @@ impl App {
                         "← Assistant".to_string(),
                         assistant_style,
                     )));
-                    let rendered = super::markdown::render(text);
+                    let rendered = self.render_markdown_cached(text);
                     if rendered.is_empty() {
                         for line in text.lines() {
                             lines.push(Line::from(format!("  {line}")));

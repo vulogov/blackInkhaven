@@ -330,59 +330,51 @@ pub fn spawn_monitor(
 
         loop {
             interval.tick().await;
-            let mut findings: Vec<HealthEvent> = Vec::new();
             let now = Instant::now();
-
-            // Project root.
-            if last.project.map_or(true, |t| now.duration_since(t) >= CADENCE_PROJECT) {
+            // Decide what is due on the runtime; run it off the runtime.
+            let due = Due {
+                project: last.project.map_or(true, |t| now.duration_since(t) >= CADENCE_PROJECT),
+                backup: last.backup.map_or(true, |t| now.duration_since(t) >= CADENCE_BACKUP),
+                rescue: last.rescue.map_or(true, |t| now.duration_since(t) >= CADENCE_RESCUE),
+                db_integrity: setup.store.is_some()
+                    && last.db_integrity.map_or(true, |t| now.duration_since(t) >= CADENCE_DB_INTEGRITY),
+                vector_parity: setup.store.is_some()
+                    && last.vector_parity.map_or(true, |t| now.duration_since(t) >= CADENCE_VECTOR_PARITY),
+                tree_integrity: setup.store.is_some()
+                    && last.tree_integrity.map_or(true, |t| now.duration_since(t) >= CADENCE_TREE_INTEGRITY),
+            };
+            if due.project {
                 last.project = Some(now);
-                findings.push(check_project_root(&setup.project_root));
             }
-            // Backup freshness.
-            if last.backup.map_or(true, |t| now.duration_since(t) >= CADENCE_BACKUP) {
+            if due.backup {
                 last.backup = Some(now);
-                findings.push(check_backup_freshness(
-                    &setup.backup_dir,
-                    setup.backup_max_age,
-                    setup.backup_amber_threshold,
-                ));
             }
-            // Rescue-file orphans.
-            if last.rescue.map_or(true, |t| now.duration_since(t) >= CADENCE_RESCUE) {
+            if due.rescue {
                 last.rescue = Some(now);
-                let evt = check_rescue_orphans(&setup.project_root);
-                // 1.2.15+ Phase H.3 — if the policy
-                // allows it, sweep orphans older
-                // than RESCUE_REPAIR_DAYS.  Emit
-                // Repaired with the count + bytes
-                // freed instead of Warning.
-                let evt = if setup.repair.rescue_orphans
-                    && matches!(evt, HealthEvent::Warning(_))
-                {
-                    repair_rescue_orphans(&setup.project_root).unwrap_or(evt)
-                } else {
-                    evt
+            }
+            if due.db_integrity {
+                last.db_integrity = Some(now);
+            }
+            if due.vector_parity {
+                last.vector_parity = Some(now);
+            }
+            if due.tree_integrity {
+                last.tree_integrity = Some(now);
+            }
+            // 3.23 (audit P5) — every check is synchronous I/O (directory
+            // walks, DuckDB queries, an HNSW parity scan). Run inside the
+            // async task they parked a runtime worker for seconds at a time
+            // and starved the streaming LLM pumps; `spawn_blocking` moves
+            // them to the blocking pool.
+            let setup_for_checks = setup.clone();
+            let findings: Vec<HealthEvent> =
+                match tokio::task::spawn_blocking(move || run_due_checks(&setup_for_checks, due)).await {
+                    Ok(v) => v,
+                    Err(e) => {
+                        tracing::warn!(target: "inkhaven::health", "health check task failed: {e}");
+                        Vec::new()
+                    }
                 };
-                findings.push(evt);
-            }
-            // 1.2.16+ Phase P.4 — DB-side checks
-            // gated on a real Store handle being
-            // present (None for test paths + CLI
-            // monitor flows without a project).
-            if let Some(store) = setup.store.as_ref() {
-                if last.db_integrity.map_or(true, |t| now.duration_since(t) >= CADENCE_DB_INTEGRITY) {
-                    last.db_integrity = Some(now);
-                    findings.push(check_db_integrity(store));
-                }
-                if last.vector_parity.map_or(true, |t| now.duration_since(t) >= CADENCE_VECTOR_PARITY) {
-                    last.vector_parity = Some(now);
-                    findings.push(check_vector_parity(store));
-                }
-                if last.tree_integrity.map_or(true, |t| now.duration_since(t) >= CADENCE_TREE_INTEGRITY) {
-                    last.tree_integrity = Some(now);
-                    findings.push(check_tree_integrity(store));
-                }
-            }
 
             // Collapse the per-tick findings to the
             // most-severe one.  The TUI's chip
@@ -405,6 +397,62 @@ pub fn spawn_monitor(
         }
     });
     Some(rx)
+}
+
+/// Which checks a tick found due (audit P5 — computed on the runtime,
+/// executed on the blocking pool).
+#[derive(Debug, Clone, Copy, Default)]
+struct Due {
+    project: bool,
+    backup: bool,
+    rescue: bool,
+    db_integrity: bool,
+    vector_parity: bool,
+    tree_integrity: bool,
+}
+
+/// Run the due checks synchronously. Called from `spawn_blocking`.
+fn run_due_checks(setup: &MonitorSetup, due: Due) -> Vec<HealthEvent> {
+    let mut findings: Vec<HealthEvent> = Vec::new();
+    // Project root.
+    if due.project {
+        findings.push(check_project_root(&setup.project_root));
+    }
+    // Backup freshness.
+    if due.backup {
+        findings.push(check_backup_freshness(
+            &setup.backup_dir,
+            setup.backup_max_age,
+            setup.backup_amber_threshold,
+        ));
+    }
+    // Rescue-file orphans.
+    if due.rescue {
+        let evt = check_rescue_orphans(&setup.project_root);
+        // 1.2.15+ Phase H.3 — if the policy allows it, sweep orphans older
+        // than RESCUE_REPAIR_DAYS. Emit Repaired with the count + bytes freed
+        // instead of Warning.
+        let evt = if setup.repair.rescue_orphans && matches!(evt, HealthEvent::Warning(_)) {
+            repair_rescue_orphans(&setup.project_root).unwrap_or(evt)
+        } else {
+            evt
+        };
+        findings.push(evt);
+    }
+    // 1.2.16+ Phase P.4 — DB-side checks gated on a real Store handle being
+    // present (None for test paths + CLI monitor flows without a project).
+    if let Some(store) = setup.store.as_ref() {
+        if due.db_integrity {
+            findings.push(check_db_integrity(store));
+        }
+        if due.vector_parity {
+            findings.push(check_vector_parity(store));
+        }
+        if due.tree_integrity {
+            findings.push(check_tree_integrity(store));
+        }
+    }
+    findings
 }
 
 /// Sweep rescue orphans older than

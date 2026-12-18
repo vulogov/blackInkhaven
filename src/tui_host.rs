@@ -57,6 +57,15 @@ pub trait TuiHost {
     fn poll_interval(&self) -> Duration {
         Duration::from_millis(100)
     }
+    /// 3.23 (audit P3) — whether the next frame must be drawn. The loop always
+    /// draws after input or a resize; between those it asks this. Default
+    /// `true` keeps the historical redraw-every-tick behaviour; a host with a
+    /// dirty flag returns it (plus "work in flight", so a spinner still turns).
+    fn needs_redraw(&self) -> bool {
+        true
+    }
+    /// Called right after a frame was drawn — the place to clear a dirty flag.
+    fn after_draw(&mut self) {}
 }
 
 /// Where the loop gets its key events. Abstracted so [`run_loop`] can run
@@ -80,6 +89,9 @@ pub trait InputSource {
 pub enum HostInput {
     Key(KeyEvent),
     Mouse(MouseEvent),
+    /// The terminal was resized (or sent another event the host does not
+    /// handle): nothing to dispatch, but the next frame must be drawn.
+    Redraw,
 }
 
 /// The production input source: crossterm's global terminal event reader.
@@ -100,6 +112,7 @@ impl InputSource for CrosstermInput {
                     return Ok(Some(HostInput::Key(key)));
                 }
                 Event::Mouse(m) => return Ok(Some(HostInput::Mouse(m))),
+                Event::Resize(_, _) => return Ok(Some(HostInput::Redraw)),
                 _ => {}
             }
         }
@@ -131,14 +144,21 @@ where
     H: TuiHost,
     I: InputSource,
 {
+    // The first frame is always drawn, and so is the one after any input.
+    let mut force_draw = true;
     while !host.should_quit() {
         host.poll_async();
         host.tick();
-        terminal.draw(|f| host.render(f))?;
+        if force_draw || host.needs_redraw() {
+            terminal.draw(|f| host.render(f))?;
+            host.after_draw();
+        }
+        force_draw = true;
         match input.next_input(host.poll_interval())? {
             Some(HostInput::Key(key)) => host.on_key(key),
             Some(HostInput::Mouse(m)) => host.on_mouse(m),
-            None => {}
+            Some(HostInput::Redraw) => {}
+            None => force_draw = false,
         }
     }
     Ok(())
@@ -297,6 +317,49 @@ mod tests {
         // Three frames: poll_async + tick fire once per frame; then quit.
         assert_eq!(host.ticks, 3);
         assert_eq!(host.polls, 3);
+    }
+
+    /// Audit P3 — a host whose `needs_redraw` is false is drawn on the first
+    /// frame and after each input, not on idle ticks.
+    struct Lazy {
+        frames_left: u32,
+        draws: u32,
+        polls: u32,
+    }
+    impl TuiHost for Lazy {
+        fn should_quit(&self) -> bool {
+            self.frames_left == 0
+        }
+        fn poll_async(&mut self) {
+            self.polls += 1;
+            self.frames_left -= 1;
+        }
+        fn render(&self, _frame: &mut Frame) {
+            // counted in after_draw (render is immutable)
+        }
+        fn on_key(&mut self, _key: KeyEvent) {}
+        fn needs_redraw(&self) -> bool {
+            false
+        }
+        fn after_draw(&mut self) {
+            self.draws += 1;
+        }
+        fn poll_interval(&self) -> Duration {
+            Duration::from_millis(0)
+        }
+    }
+
+    #[test]
+    fn lazy_host_is_drawn_on_first_frame_and_after_input_only() {
+        let backend = TestBackend::new(10, 3);
+        let mut terminal = Terminal::new(backend).unwrap();
+        // Six frames; one key arrives on the second poll.
+        let mut host = Lazy { frames_left: 6, draws: 0, polls: 0 };
+        let mut input = ScriptedInput::new(vec![press(KeyCode::Char('x'))]);
+        run_loop_with(&mut host, &mut terminal, &mut input).unwrap();
+        assert_eq!(host.polls, 6);
+        // Frame 1 (first), frame 2 (after the key) — the four idle frames skipped.
+        assert_eq!(host.draws, 2, "draws = first frame + one after the key");
     }
 
     #[test]

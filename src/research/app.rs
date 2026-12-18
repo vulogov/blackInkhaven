@@ -530,6 +530,11 @@ pub(crate) struct ResearchApp {
     pub(super) show_help: bool,
 
     should_quit: bool,
+    /// 3.23 (audit P3) — something changed since the last frame. Set by every
+    /// key and by any frame that started with work in flight (a poll result
+    /// may have landed); cleared after a draw. With nothing in flight and no
+    /// input the loop no longer redraws every 100 ms.
+    dirty: bool,
 }
 
 impl crate::tui_host::TuiHost for ResearchApp {
@@ -538,7 +543,19 @@ impl crate::tui_host::TuiHost for ResearchApp {
     }
 
     fn poll_async(&mut self) {
+        let was_busy = self.is_busy();
         self.poll_all();
+        if was_busy || self.is_busy() {
+            self.dirty = true;
+        }
+    }
+
+    fn needs_redraw(&self) -> bool {
+        self.dirty || self.is_busy()
+    }
+
+    fn after_draw(&mut self) {
+        self.dirty = false;
     }
 
     fn tick(&mut self) {
@@ -559,6 +576,7 @@ impl crate::tui_host::TuiHost for ResearchApp {
     }
 
     fn on_key(&mut self, key: KeyEvent) {
+        self.dirty = true;
         self.handle_key(key);
     }
 }
@@ -655,6 +673,7 @@ impl ResearchApp {
             ctrl_b_pending: false,
             show_help: false,
             should_quit: false,
+            dirty: true,
         })
     }
 

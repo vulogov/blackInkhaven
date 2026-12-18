@@ -281,7 +281,11 @@ impl Store {
         &self.layout
     }
 
-    pub fn open(layout: ProjectLayout, cfg: &Config) -> Result<Self> {
+    /// 3.23 (audit P4) — open the store and hand back the hierarchy the
+    /// system-book seeding ended with, so the TUI's startup can reuse it
+    /// instead of reloading every node (`list_metadata` + a JSON parse per
+    /// node) several more times before the first frame.
+    pub fn open_with_hierarchy(layout: ProjectLayout, cfg: &Config) -> Result<(Self, Hierarchy)> {
         let root = layout
             .store_root()
             .to_str()
@@ -324,7 +328,7 @@ impl Store {
         // now that config is in hand (the save path has no cfg of its own).
         store.inner.canon().set_harvest_on_save(cfg.canon.harvest_on_save);
         let t2 = std::time::Instant::now();
-        store.ensure_system_books(cfg)?;
+        let hierarchy = store.ensure_system_books(cfg)?;
         perf_mark(perf, "store.open.ensure_system_books", t2.elapsed());
         store.ensure_artefacts_directory(cfg)?;
         // Arm the scripting layer for every path that opens a
@@ -332,7 +336,13 @@ impl Store {
         // `inkhaven reindex`, etc. Idempotent in practice
         // (single-project-per-process).
         crate::scripting::configure(cfg.scripting.clone(), store.clone(), cfg.clone());
-        Ok(store)
+        Ok((store, hierarchy))
+    }
+
+    /// Open the store (see [`Store::open_with_hierarchy`] for the loading
+    /// path). Most callers want only the store.
+    pub fn open(layout: ProjectLayout, cfg: &Config) -> Result<Self> {
+        Self::open_with_hierarchy(layout, cfg).map(|(s, _)| s)
     }
 
     /// Create the per-project artefacts root if it doesn't exist yet.
@@ -695,8 +705,11 @@ symbol/motif proposals you can accept straight into this book.";
     /// `system_tag`, and marked `protected=true`. Help is additionally read-
     /// only — enforced by the editor layer, not the store, so the underlying
     /// content can still be authored by tooling or future bundled-help logic.
-    fn ensure_system_books(&self, cfg: &Config) -> Result<()> {
+    /// Returns the hierarchy as it stands after seeding and healing (audit
+    /// P4: the caller reuses it instead of loading again).
+    fn ensure_system_books(&self, cfg: &Config) -> Result<Hierarchy> {
         let hierarchy = Hierarchy::load(self)?;
+        let mut created_any = false;
         let mut existing_by_tag: std::collections::HashMap<String, Node> =
             std::collections::HashMap::new();
         for node in hierarchy.iter() {
@@ -718,6 +731,7 @@ symbol/motif proposals you can accept straight into this book.";
                     // those shifts on every project open.
                     if !node.protected {
                         node.protected = true;
+                        created_any = true;
                         self.inner
                             .update_metadata(node.id, node.to_json())
                             .map_err(|e| {
@@ -754,6 +768,7 @@ symbol/motif proposals you can accept straight into this book.";
                     }
                     let h = Hierarchy::load(self)?;
 
+                    created_any = true;
                     let mut node = self.create_node(
                         cfg,
                         &h,
@@ -786,7 +801,7 @@ symbol/motif proposals you can accept straight into this book.";
         // and bump anything else above them. This is conservative —
         // it only fires when there's a clear collision, so a user
         // who deliberately reordered system books isn't surprised.
-        let healed = Hierarchy::load(self)?;
+        let healed = if created_any { Hierarchy::load(self)? } else { hierarchy };
         let mut by_order: std::collections::HashMap<u32, Vec<Node>> =
             std::collections::HashMap::new();
         for n in healed.children_of(None) {
@@ -815,7 +830,9 @@ symbol/motif proposals you can accept straight into this book.";
         }
 
         self.sync()?;
-        Ok(())
+        // A heal re-stamped orders, so the snapshot must be taken again;
+        // otherwise `healed` is current.
+        if any_collision { Hierarchy::load(self) } else { Ok(healed) }
     }
 
     pub fn raw(&self) -> &DocumentStorage {

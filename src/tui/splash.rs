@@ -52,17 +52,17 @@ pub(super) fn open_store_with_splash<B: ratatui::backend::Backend>(
     terminal: &mut Terminal<B>,
     layout: ProjectLayout,
     cfg: Config,
-) -> std::result::Result<Store, StartupError> {
+) -> std::result::Result<(Store, crate::store::hierarchy::Hierarchy), StartupError> {
     use std::sync::mpsc;
 
     let project_display = layout.root.display().to_string();
-    let (tx, rx) = mpsc::channel::<crate::error::Result<Store>>();
+    let (tx, rx) = mpsc::channel::<crate::error::Result<(Store, crate::store::hierarchy::Hierarchy)>>();
     let layout_for_thread = layout.clone();
     let cfg_for_thread = cfg.clone();
     let _ = std::thread::Builder::new()
         .name("store-open".into())
         .spawn(move || {
-            let result = Store::open(layout_for_thread, &cfg_for_thread);
+            let result = Store::open_with_hierarchy(layout_for_thread, &cfg_for_thread);
             let _ = tx.send(result);
         });
 
@@ -96,7 +96,7 @@ pub(super) fn open_store_with_splash<B: ratatui::backend::Backend>(
         }
 
         match rx.try_recv() {
-            Ok(Ok(store)) => return Ok(store),
+            Ok(Ok(pair)) => return Ok(pair),
             Ok(Err(e)) => return Err(StartupError::Store(anyhow::Error::from(e))),
             Err(mpsc::TryRecvError::Empty) => continue,
             Err(mpsc::TryRecvError::Disconnected) => {
