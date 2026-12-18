@@ -2080,6 +2080,17 @@ pub(crate) struct App {
     /// (the `◆n` part of the facts chip). Refreshed on paragraph open and after a
     /// cite; never per frame.
     cited_count_cache: usize,
+    /// 3.24 RESRCH-ANSWER (ANSWER-A) — every manuscript paragraph with at least
+    /// one Facts-book citation (the tree-pane `◆` glyph). One edge query,
+    /// refreshed on hierarchy reload and after a cite / uncite.
+    cited_paragraphs: std::collections::HashSet<Uuid>,
+    /// ANSWER-A — the `◇` glyph's memo: paragraph id → (modified_at when
+    /// computed, carries a checkable claim). Recomputed when the node's
+    /// `modified_at` moves; capped so a long session does not grow it forever.
+    claim_glyph_cache: std::cell::RefCell<std::collections::HashMap<Uuid, (chrono::DateTime<chrono::Utc>, bool)>>,
+    /// ANSWER-A — the claim detector's name lists, built lazily on first use
+    /// and dropped on hierarchy reload.
+    claim_ctx: std::cell::RefCell<Option<crate::research::manuscript::ClaimContext>>,
     /// 1.8.34 hardening — the banned-synonym (Glossary) style detector, cached so
     /// the editor doesn't rebuild it — a blocking `fs::read_to_string` per Glossary
     /// paragraph — on every repaint when style warnings are on. `None` means
@@ -2756,6 +2767,7 @@ mod tag_impl;
 mod threads_impl;
 mod timeline_impl;
 mod tree_impl;
+mod fact_card;
 #[cfg(test)]
 mod modal_probe;
 #[cfg(test)]
@@ -2782,6 +2794,8 @@ mod dirty_probe;
 mod undo_probe;
 #[cfg(test)]
 mod snippet_probe;
+#[cfg(test)]
+mod answer_probe;
 #[cfg(test)]
 mod comments_probe;
 
@@ -3952,6 +3966,9 @@ impl App {
             glossary_counts_cache,
             facts_count_cache,
             cited_count_cache: 0,
+            cited_paragraphs: std::collections::HashSet::new(),
+            claim_glyph_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
+            claim_ctx: std::cell::RefCell::new(None),
             glossary_detector_cache: None,
             output_expanded: std::collections::HashSet::new(),
             output_filter: crate::pane::output::OutputFilter::default(),
@@ -10793,6 +10810,24 @@ impl App {
             self.promote_output_message();
         } else if m.kind == kinds::AI_TASK_COMPLETE {
             self.jump_to_output_target();
+        } else if m.kind == kinds::FACTS_BEHIND || m.kind == kinds::RESEARCH_DRIFT || m.kind == kinds::RESEARCH_STALE {
+            // 3.24 RESRCH-ANSWER (ANSWER-A, decision D1) — the evidence rows
+            // open the fact card; the jump lives inside the card.
+            let para = m
+                .metadata
+                .get("cited_paragraph")
+                .and_then(|v| v.as_str())
+                .and_then(|s| uuid::Uuid::parse_str(s).ok())
+                .or(m.source_paragraph_id);
+            let fact = m
+                .metadata
+                .get("target_paragraph")
+                .and_then(|v| v.as_str())
+                .and_then(|s| uuid::Uuid::parse_str(s).ok());
+            match para {
+                Some(p) => self.open_fact_card(p, fact),
+                None => self.status = "no paragraph behind this row".into(),
+            }
         } else {
             // 3.8 — universal fallback: any finding that points at a paragraph
             // (its `source_paragraph_id`, else a `target_paragraph` uuid in
@@ -11955,6 +11990,11 @@ impl App {
             self.status = "no facts behind this paragraph yet — Ctrl+V @ then Tab to cite one".into();
             return;
         }
+        // 3.24 RESRCH-ANSWER (ANSWER-A) — one fact: straight to the card.
+        if cited.len() == 1 {
+            self.open_fact_card(para, Some(cited[0].fact));
+            return;
+        }
         let prov = crate::research::provenance::Provenance::load(&self.layout);
         for c in &cited {
             let node = self.hierarchy.get(c.fact);
@@ -11984,9 +12024,8 @@ impl App {
             let _ = emit(&msg);
         }
         self.status = format!(
-            "{} fact{} behind this paragraph — Output pane, Enter jumps to the fact",
-            cited.len(),
-            if cited.len() == 1 { "" } else { "s" }
+            "{} facts behind this paragraph — Output pane, Enter opens the fact card",
+            cited.len()
         );
     }
 
@@ -12121,6 +12160,7 @@ impl App {
                 }
                 Ok(fresh) => {
                     self.cited_count_cache = ms::cited_count(&self.store, &self.hierarchy, para);
+                    self.refresh_citation_index();
                     let prov = crate::research::provenance::Provenance::load(&self.layout);
                     let key = prov
                         .for_node(&fact_id.to_string())
@@ -29835,6 +29875,7 @@ impl App {
         let is_similar_picker = matches!(self.modal, Modal::SimilarPicker { .. });
         let is_thesaurus = matches!(self.modal, Modal::Thesaurus { .. });
         let is_progress = matches!(self.modal, Modal::Progress { .. });
+        let is_fact_card = matches!(self.modal, Modal::FactCard { .. });
         let is_goals_editor = matches!(self.modal, Modal::GoalsEditor { .. });
         let is_paragraph_target = matches!(self.modal, Modal::ParagraphTarget { .. });
         let is_save_markdown = matches!(self.modal, Modal::SaveMarkdown { .. });
@@ -30215,6 +30256,11 @@ impl App {
 
         if is_progress {
             self.progress_modal_handle_key(key);
+            return Ok(false);
+        }
+
+        if is_fact_card {
+            self.fact_card_handle_key(key);
             return Ok(false);
         }
 

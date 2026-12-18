@@ -1839,6 +1839,14 @@ pub struct EditorConfig {
     #[serde(default)]
     pub show_facts_chip: bool,
 
+    /// 3.24 RESRCH-ANSWER (ANSWER-A) — tree-pane citation glyphs on
+    /// manuscript paragraphs: `◆` cites at least one Facts-book fact,
+    /// `◇` carries a checkable claim (a number, a date, a known name
+    /// beside one) and cites nothing. On by default; the `◇` pass reads
+    /// each visible paragraph once and is cached by its modified time.
+    #[serde(default = "default_show_citation_glyphs")]
+    pub show_citation_glyphs: bool,
+
     /// 1.2.18+ R.3 — show a status-bar reading-time
     /// chip for the current book: total audiobook /
     /// read-aloud length + the time remaining from the
@@ -1977,6 +1985,10 @@ fn default_continuation_anchor_count() -> usize {
 
 fn default_footnote_style() -> String {
     "typst".into()
+}
+
+fn default_show_citation_glyphs() -> bool {
+    true
 }
 
 fn default_show_glossary_chip() -> bool {
@@ -3130,6 +3142,7 @@ impl Default for EditorConfig {
             footnote_style: default_footnote_style(),
             show_glossary_chip: default_show_glossary_chip(),
             show_facts_chip: false,
+            show_citation_glyphs: default_show_citation_glyphs(),
             reading_time_chip: false,
             reading_wpm: default_reading_wpm(),
             echo_window: default_echo_window(),

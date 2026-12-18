@@ -147,6 +147,25 @@ pub(crate) fn cite(
     Ok(existing.is_empty())
 }
 
+/// 3.24 RESRCH-ANSWER (ANSWER-A) — every manuscript paragraph that cites at
+/// least one Facts-book fact: one edge query, for the tree-pane `◆` glyph.
+pub(crate) fn cited_paragraph_ids(store: &Store, h: &Hierarchy) -> Result<std::collections::HashSet<Uuid>> {
+    let book = facts_book(h);
+    let mut out = std::collections::HashSet::new();
+    for e in store.edges_of_kind(EdgeKind::Cites)? {
+        let (EndpointRef::Node(para), EndpointRef::Node(fact)) = (&e.src, &e.dst) else { continue };
+        if under_book(h, book, *fact) {
+            out.insert(*para);
+        }
+    }
+    Ok(out)
+}
+
+/// Whether `id` is `root` or sits below it.
+pub(crate) fn under_root(h: &Hierarchy, root: Uuid, id: Uuid) -> bool {
+    under_book(h, Some(root), id)
+}
+
 /// Remove the link. Returns `true` when something was removed.
 pub(crate) fn uncite(store: &Store, paragraph: Uuid, fact: Uuid) -> Result<bool> {
     let existing: Vec<Uuid> = store
@@ -362,6 +381,12 @@ pub(crate) fn render_stale_report(days: i64, aging: &[AgingFact], changed: &[Sta
             let day: String = r.stale_since.chars().take(10).collect();
             s.push_str(&format!("· {day}  {} → {}  — {}\n", r.path, r.fact_path, r.first_line));
         }
+        // 3.24 RESRCH-ANSWER (ANSWER-C) — the flag is only the beginning.
+        s.push_str(&format!(
+            "{} changed paragraph{} — /drift [scope] re-judges the links (inkhaven research --drift all)\n",
+            changed.iter().map(|r| r.paragraph.as_str()).collect::<std::collections::BTreeSet<_>>().len(),
+            if changed.iter().map(|r| r.paragraph.as_str()).collect::<std::collections::BTreeSet<_>>().len() == 1 { "" } else { "s" },
+        ));
     }
     s
 }

@@ -27,6 +27,7 @@ use super::chat::ChatTurn;
 use super::extract::{self, TargetBook};
 use super::facts_tree::FactsTree;
 use super::llm;
+use super::drift;
 use super::render;
 use super::thread::{self, ResearchThread, ResearchTurn, TurnKind};
 use crate::tui::theme::Theme;
@@ -226,6 +227,30 @@ enum UpgradePhase {
     Gather(mpsc::UnboundedReceiver<Vec<(String, String)>>),
     Judge { rx: mpsc::UnboundedReceiver<StreamMsg>, buf: String },
 }
+/// 3.24 RESRCH-ANSWER (ANSWER-C) — `/drift` in flight: the changed paragraphs
+/// still to judge, the call under way, and what the judge has said so far.
+pub(super) struct DriftState {
+    scope: String,
+    queue: std::collections::VecDeque<drift::DriftCandidate>,
+    current: Option<DriftCall>,
+    judged: Vec<drift::Judged>,
+    preview_idx: usize,
+}
+
+struct DriftCall {
+    candidate: drift::DriftCandidate,
+    rx: mpsc::UnboundedReceiver<StreamMsg>,
+    buf: String,
+}
+
+/// The confirm step after a `/drift` run (decision D4): still-supported links
+/// keep their flag until `y`; `n` / Esc keeps every flag.
+pub(super) struct DriftReview {
+    scope: String,
+    judged: Vec<drift::Judged>,
+    preview_idx: usize,
+}
+
 pub(super) struct UpgradeState {
     node_id: Uuid,
     claim: String,
@@ -494,6 +519,8 @@ pub(crate) struct ResearchApp {
     triangulate: Option<TriangulateState>,
     tri_gate: Option<TriGate>,
     upgrade: Option<UpgradeState>,
+    drift: Option<DriftState>,
+    drift_review: Option<DriftReview>,
     /// R3-B — a pending SOURCES-1 citation to write when the current `/fact` from
     /// a paper is confirmed (set at extraction, consumed on insert).
     pending_cite: Option<crate::sources::BibEntry>,
@@ -657,6 +684,8 @@ impl ResearchApp {
             upgrade: None,
             pending_cite: None,
             fc_confirm: None,
+            drift: None,
+            drift_review: None,
             refute_confirm: None,
             confirmation: None,
             spin_tick: 0,
@@ -705,6 +734,7 @@ impl ResearchApp {
             || self.triangulate.is_some()
             || self.tri_gate.is_some()
             || self.upgrade.is_some()
+            || self.drift.is_some()
             || self.fc_confirm.is_some()
             || self.refute_confirm.is_some()
     }
@@ -761,6 +791,7 @@ impl ResearchApp {
         self.poll_triangulate();
         self.poll_tri_gate();
         self.poll_upgrade();
+        self.poll_drift();
         self.poll_fc_confirm();
         self.poll_refute();
     }
@@ -799,6 +830,11 @@ impl ResearchApp {
         // The confirmation overlay (G1/G2) captures all keys while active.
         if self.confirmation.is_some() {
             self.confirmation_key(key);
+            return;
+        }
+        // 3.24 RESRCH-ANSWER (ANSWER-C) — the `/drift` confirm step owns the keys.
+        if self.drift_review.is_some() {
+            self.drift_review_key(key);
             return;
         }
         // Tree-edit input overlay + delete confirmation capture keys too.
@@ -1192,6 +1228,7 @@ impl ResearchApp {
             Command::Bibliography => self.run_bibliography(),
             Command::Upgrade(path) => self.start_upgrade(path.as_deref()),
             Command::Stale(arg) => self.run_stale(arg.as_deref()),
+            Command::Drift(arg) => self.run_drift(arg.as_deref()),
             Command::Used(arg) => self.run_used(arg.as_deref()),
             Command::Unsupported(arg) => self.run_unsupported(arg.as_deref()),
             Command::Questions(arg) => self.run_questions(arg.as_deref()),
@@ -1632,6 +1669,222 @@ impl ResearchApp {
         let body = ms::render_stale_report(days, &aging, &changed);
         self.chat_history.push(ChatTurn::with_response(format!("/stale {days}"), body));
         self.chat_scroll = 0;
+    }
+
+    /// 3.24 RESRCH-ANSWER (ANSWER-C) — `/drift [book|book/chapter|all]`: re-judge
+    /// every citation whose paragraph changed since it was cited. One Confront
+    /// call per paragraph, findings recorded as they arrive, flags cleared only
+    /// after the `y` confirm (decision D4).
+    fn run_drift(&mut self, arg: Option<&str>) {
+        if self.drift.is_some() || self.drift_review.is_some() {
+            self.status_message = Some("drift: a run is still in progress (y / n to finish the review)".to_string());
+            return;
+        }
+        let scope = arg.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("all").to_string();
+        let cands = match drift::candidates(&self.store, &self.layout, &self.hierarchy, &scope) {
+            Ok(c) => c,
+            Err(e) => {
+                self.status_message = Some(format!("drift: {e}"));
+                return;
+            }
+        };
+        if cands.is_empty() {
+            self.chat_history.push(ChatTurn::with_response(
+                format!("/drift {scope}"),
+                format!("No flagged citation under `{scope}` — nothing to judge. (/stale lists the flags; a flag appears when a cited paragraph is saved with different text.)"),
+            ));
+            self.chat_scroll = 0;
+            return;
+        }
+        let provider_ok = crate::ai::AiClient::from_config(&self.cfg.llm)
+            .ok()
+            .and_then(|ai| ai.resolve_provider(&self.cfg.llm, None).ok())
+            .is_some();
+        if !provider_ok {
+            self.status_message = Some("drift: no LLM provider for the judge — configure `llm` first".to_string());
+            return;
+        }
+        let mut preview = ChatTurn::new(format!("/drift {scope}"));
+        preview.response = drift::render_plan(&scope, &cands);
+        preview.streaming = true;
+        self.chat_history.push(preview);
+        self.chat_scroll = 0;
+        let preview_idx = self.chat_history.len() - 1;
+        self.drift = Some(DriftState { scope, queue: cands.into(), current: None, judged: Vec::new(), preview_idx });
+        self.drift_next();
+    }
+
+    /// Start the judge on the next changed paragraph, or finish the run.
+    fn drift_next(&mut self) {
+        let next = match self.drift.as_mut() {
+            Some(st) => st.queue.pop_front(),
+            None => return,
+        };
+        let Some(c) = next else {
+            self.finish_drift();
+            return;
+        };
+        let ai = match crate::ai::AiClient::from_config(&self.cfg.llm) {
+            Ok(a) => a,
+            Err(_) => {
+                self.finish_drift_aborted("no LLM provider for the judge");
+                return;
+            }
+        };
+        let (model, _env) = match ai.resolve_provider(&self.cfg.llm, None) {
+            Ok(m) => m,
+            Err(_) => {
+                self.finish_drift_aborted("LLM provider error");
+                return;
+            }
+        };
+        let (lang, _note) = crate::prose::resolve_prose_language(None, &self.cfg.language);
+        let language = super::extract::language_name(&lang);
+        let (system, user) = c.prompts(language);
+        let rx = spawn_chat_stream(ai.client.clone(), model.to_string(), Some(system), Vec::new(), user, llm::CATEGORY);
+        let to_go = self.drift.as_ref().map(|st| st.queue.len()).unwrap_or(0);
+        self.status_message = Some(format!(
+            "drift: judging {} ({} link{})… {to_go} to go",
+            c.path,
+            c.links.len(),
+            if c.links.len() == 1 { "" } else { "s" }
+        ));
+        if let Some(st) = self.drift.as_mut() {
+            st.current = Some(DriftCall { candidate: c, rx, buf: String::new() });
+        }
+    }
+
+    fn poll_drift(&mut self) {
+        let (done, aborted, path) = {
+            let Some(st) = self.drift.as_mut() else { return };
+            let Some(call) = st.current.as_mut() else { return };
+            let mut done = false;
+            let mut aborted = false;
+            loop {
+                match call.rx.try_recv() {
+                    Ok(StreamMsg::Token(t)) => call.buf.push_str(&t),
+                    Ok(StreamMsg::Done(_)) => {
+                        done = true;
+                        break;
+                    }
+                    Ok(StreamMsg::Error(_)) | Err(mpsc::error::TryRecvError::Disconnected) => {
+                        aborted = true;
+                        break;
+                    }
+                    Err(mpsc::error::TryRecvError::Empty) => break,
+                }
+            }
+            (done, aborted, call.candidate.path.clone())
+        };
+        if aborted {
+            self.finish_drift_aborted(&format!("judge interrupted at {path}"));
+            return;
+        }
+        if !done {
+            return;
+        }
+        let Some(DriftCall { candidate, buf, .. }) = self.drift.as_mut().and_then(|st| st.current.take()) else { return };
+        let v = drift::verdicts(&buf, &candidate);
+        // Findings are observations: recorded now, whatever the confirm says.
+        if let Err(e) = drift::record_findings(&self.store, &self.layout, &candidate, &v) {
+            self.status_message = Some(format!("drift: recording findings failed: {e}"));
+        }
+        if let Some(st) = self.drift.as_mut() {
+            st.judged.push(drift::Judged { candidate, verdicts: v, cleared: Vec::new() });
+        }
+        self.drift_next();
+    }
+
+    fn drift_set_preview(&mut self, idx: usize, prompt: &str, report: String) {
+        match self.chat_history.get_mut(idx) {
+            Some(t) if t.prompt == prompt => {
+                t.response = report;
+                t.streaming = false;
+            }
+            _ => self.chat_history.push(ChatTurn::with_response(prompt.to_string(), report)),
+        }
+        self.chat_scroll = 0;
+    }
+
+    fn finish_drift(&mut self) {
+        let Some(st) = self.drift.take() else { return };
+        let pending = st
+            .judged
+            .iter()
+            .flat_map(|j| j.verdicts.iter())
+            .filter(|v| v.verdict == drift::Verdict::StillSupported)
+            .count();
+        let report = drift::render_report(&st.scope, &st.judged, Some(pending));
+        let prompt = format!("/drift {}", st.scope);
+        self.drift_set_preview(st.preview_idx, &prompt, report);
+        let t = drift::tally(&st.judged);
+        if pending > 0 {
+            self.status_message = Some(format!(
+                "drift: {pending} still supported — y clears the flag{}, n keeps · {} contradict{}",
+                if pending == 1 { "" } else { "s" },
+                t.contradicted,
+                if t.contradicted == 1 { "s" } else { "" }
+            ));
+            self.drift_review = Some(DriftReview { scope: st.scope, judged: st.judged, preview_idx: st.preview_idx });
+        } else {
+            self.status_message = Some(format!(
+                "drift: {} paragraph{} judged · {} contradict{} · nothing to clear",
+                t.paragraphs,
+                if t.paragraphs == 1 { "" } else { "s" },
+                t.contradicted,
+                if t.contradicted == 1 { "s" } else { "" }
+            ));
+        }
+    }
+
+    fn finish_drift_aborted(&mut self, why: &str) {
+        let Some(st) = self.drift.take() else { return };
+        let left = st.queue.len() + usize::from(st.current.is_some());
+        let mut report = if st.judged.is_empty() { String::new() } else { drift::render_report(&st.scope, &st.judged, Some(0)) };
+        report.push_str(&format!(
+            "\n/drift stopped: {why} — {left} paragraph{} not judged; no flag was cleared.\n",
+            if left == 1 { "" } else { "s" }
+        ));
+        let prompt = format!("/drift {}", st.scope);
+        self.drift_set_preview(st.preview_idx, &prompt, report);
+        self.status_message = Some(format!("drift: {why}"));
+    }
+
+    /// `y` clears every still-supported flag (re-cite with the current
+    /// fingerprint); `n` / Esc keeps them all. Anything else repeats the hint.
+    fn drift_review_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Char('y') | KeyCode::Char('Y') => {
+                let Some(mut rv) = self.drift_review.take() else { return };
+                let mut failed = 0usize;
+                for j in rv.judged.iter_mut() {
+                    match drift::clear_supported(&self.store, &j.candidate, &j.verdicts) {
+                        Ok(c) => j.cleared = c,
+                        Err(_) => failed += 1,
+                    }
+                }
+                let t = drift::tally(&rv.judged);
+                let report = drift::render_report(&rv.scope, &rv.judged, Some(0));
+                let prompt = format!("/drift {}", rv.scope);
+                self.drift_set_preview(rv.preview_idx, &prompt, report);
+                self.status_message = Some(if failed == 0 {
+                    format!("drift: {} flag{} cleared — fingerprint refreshed", t.cleared, if t.cleared == 1 { "" } else { "s" })
+                } else {
+                    format!("drift: {} cleared, {failed} paragraph{} failed to re-cite", t.cleared, if failed == 1 { "" } else { "s" })
+                });
+            }
+            KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                let Some(rv) = self.drift_review.take() else { return };
+                let mut report = drift::render_report(&rv.scope, &rv.judged, Some(0));
+                report.push_str("\nFlags kept — re-cite by hand (Ctrl+V = in the editor) or run /drift again later.\n");
+                let prompt = format!("/drift {}", rv.scope);
+                self.drift_set_preview(rv.preview_idx, &prompt, report);
+                self.status_message = Some("drift: flags kept".to_string());
+            }
+            _ => {
+                self.status_message = Some("drift: y clears the still-supported flags · n keeps them".to_string());
+            }
+        }
     }
 
     /// RESRCH-5 (R5-E) — `/upgrade [facts/path]`: try to re-ground a `model` fact

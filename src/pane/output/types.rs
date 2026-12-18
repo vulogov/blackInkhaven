@@ -86,6 +86,11 @@ pub mod kinds {
     /// matches the fingerprint some of its cited facts were recorded with. One
     /// Info row per paragraph, anchored to it; the links are flagged, not cut.
     pub const RESEARCH_STALE: &str = "research_stale";
+    /// RESRCH-ANSWER (3.24, ANSWER-C) — `/drift` judged a flagged citation and
+    /// found the paragraph now contradicts (or sits in tension with) the fact
+    /// it cites. One Warning row per link, anchored to the paragraph; Enter
+    /// opens the fact card (`metadata.cited_paragraph` / `target_paragraph`).
+    pub const RESEARCH_DRIFT: &str = "research_drift";
     /// LOCI (1.6.19+) — a `Ctrl+V c` locus-lint finding: an `@key[locus]` in the
     /// open paragraph whose reference does not match its source's scheme.
     /// Deterministic; anchored to the paragraph; always a Warning.

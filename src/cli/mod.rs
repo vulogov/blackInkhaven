@@ -1170,7 +1170,7 @@ pub enum Command {
         "list_threads", "export_thread", "import", "sync", "batch", "agentic", "snowball", "bibliography",
         "gutenberg", "archive", "wikisource", "bible", "quran", "bookofmormon", "contradict", "converge",
         "socrates", "report", "cite", "uncite", "used", "unsupported", "stale", "questions_from", "event",
-        "about", "reindex_mentions", "deadsources",
+        "about", "reindex_mentions", "deadsources", "drift",
     ]))]
     Research {
         /// Open (or create) a named research thread. Without it: the thread
@@ -1295,6 +1295,23 @@ pub enum Command {
         /// changed since it was cited. Exits.
         #[arg(long, value_name = "DAYS", num_args = 0..=1, default_missing_value = "90")]
         stale: Option<i64>,
+        /// 3.24 RESRCH-ANSWER — `/drift` from the shell: re-judge every citation
+        /// whose paragraph changed since it was cited (the `/stale` "changed
+        /// paragraphs" half) under a book, a `book/chapter`, or `all`. One
+        /// provider call per changed paragraph; contradictions are recorded as
+        /// stance edges and Output rows. Still-supported links are cleared only
+        /// with `--auto-clear`. `--dry-run` prints the plan and the call count;
+        /// `--json` for scripts. Exits non-zero when a link contradicts.
+        #[arg(long, value_name = "BOOK|CHAPTER|all", num_args = 0..=1, default_missing_value = "all")]
+        drift: Option<String>,
+        /// With `--drift`: refresh the fingerprint and clear the flag on every
+        /// link the judge finds still supported.
+        #[arg(long, requires = "drift")]
+        auto_clear: bool,
+        /// With `--drift`: list the paragraphs and links that would be judged,
+        /// make no provider call, change nothing.
+        #[arg(long, requires = "drift")]
+        dry_run: bool,
         /// 3.23 RESRCH-LOOP — write a `--batch` questions file from the manuscript:
         /// one `Is it true that "<sentence>"?` per claim-bearing sentence under a
         /// book, a `book/chapter`, or `all`, each `→ facts/<book>/<chapter>` so the
@@ -7435,6 +7452,9 @@ impl Cli {
                 about,
                 reindex_mentions,
                 deadsources,
+                drift,
+                auto_clear,
+                dry_run,
             } => crate::research::run(
                 &project,
                 crate::research::ResearchInvocation {
@@ -7476,6 +7496,9 @@ impl Cli {
                     about,
                     reindex_mentions,
                     deadsources,
+                    drift,
+                    auto_clear,
+                    dry_run,
                 },
             )
             .map_err(Into::into),
@@ -7878,6 +7901,12 @@ mod research_mode_tests {
         assert!(Cli::try_parse_from(["inkhaven", "research", "--batch", "q.txt", "--auto-confirm", "--confidence", "0.9"]).is_ok());
         assert!(Cli::try_parse_from(["inkhaven", "research", "--event", "facts/x", "--book", "b", "--start", "1821"]).is_ok());
         assert!(Cli::try_parse_from(["inkhaven", "research", "--thread", "rome"]).is_ok());
+        // 3.24 RESRCH-ANSWER — `--drift` is a mode; its modifiers need it.
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--drift"]).is_ok());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--drift", "harbor", "--auto-clear", "--json"]).is_ok());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--drift", "--dry-run"]).is_ok());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--drift", "--stale"]).is_err());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--auto-clear"]).is_err());
     }
 }
 
