@@ -241,7 +241,11 @@ retrieved alongside your Facts and prepended (cited as `[source: name]`) to grou
   corpus (R3-D).
 - **`inkhaven research --sync <folder>`** registers a folder for **re-import-on-change**: it imports the
   folder now, and every subsequent `inkhaven research` launch re-imports it **if its files changed**
-  (mtime-gated) — so a working vault stays in sync without a manual `/import` each time.
+  (mtime-gated) — so a working vault stays in sync without a manual `/import` each time. Since 3.23 the
+  launch-time re-import honours the project trust boundary: the manifest travels with the project, so in a
+  project without `.inkhaven/trust` only folders *inside the project tree* are re-imported automatically;
+  a registered folder elsewhere on the machine is skipped, logged, and named in the status line until you
+  `--sync` it again or `inkhaven trust --grant`.
 
 This is the first step of *grounded research*: your corpus can now stand on real documents, with every
 derived fact citing where it came from.
@@ -261,6 +265,13 @@ Bring **live web sources** in — with the safety posture you choose. Configure 
 
 Set the default with `research.web.pipeline` (`chat` or `ingest`); `--chat` / `--ingest` override it per
 call. Web search needs network and a provider; without one, `/web` simply reports it's unavailable.
+
+Two 3.23 notes. The Tavily key should come from the environment — `TAVILY_API_KEY`, or the variable named
+by `research.web.api_key_env` — rather than `research.web.api_key`, which is copied into every backup zip
+and every clone of the project (a key in the config still works, with a warning in the log). And the
+pages a SearXNG search returns are fetched only when their address is public: a result pointing at
+`localhost`, a private or link-local address (`10.…`, `192.168.…`, `169.254.169.254`), or a name that
+resolves to one is skipped, and a redirect towards such an address is refused.
 
 ### Public-domain books — `/gutenberg` (1.5.8)
 
@@ -519,8 +530,10 @@ A knowledge base decays; these tend it.
 - **`/deadsources`** (alias `/deadlinks`) sweeps every URL a **`web`** fact recorded and every file a
   **`document`** fact was imported from, and reports the ones that no longer resolve — `HTTP 404`,
   `HTTP 410`, `unreachable`, `file missing`. It is deliberately conservative: a bot-block (403/429), a
-  5xx, or a timeout is *not* a dead source, so the sweep never cries wolf. Read-only; it never deletes
-  a fact — re-source it or `/upgrade` it. (R5-F.) From the shell:
+  5xx, or a timeout is *not* a dead source, so the sweep never cries wolf. Since 3.23 a URL naming a
+  non-public address (loopback, private, link-local, `.local` / `.internal` names, or a name resolving to
+  one) is not probed at all — and not reported dead: the sweep must not scan your own network. Read-only;
+  it never deletes a fact — re-source it or `/upgrade` it. (R5-F.) From the shell:
   `inkhaven research --deadsources` prints the same report (`--json` for scripts) and, like
   `inkhaven docs links`, exits non-zero when anything is dead, so it fits a CI step. A corpus with no
   external sources is a clean pass.
@@ -636,6 +649,11 @@ question failed outright (provider unreachable, no Facts book, extraction or ins
 that merely fell below the threshold still exit 0. Each inserted fact gets its own `order` and file,
 even when two questions distil to the same title.
 
+The same rules reach **`--agentic`** since 3.23: `--confidence` sets its emission threshold (default
+0.6 there, where `--batch` defaults to 0.7), a run in which *every* sub-question errored exits non-zero
+after writing its report, and the headless modes are mutually exclusive — `--batch … --agentic …`, or
+`--about … --reindex-mentions`, is a usage error rather than the first flag quietly winning.
+
 ---
 
 ## 9¾. Closing the loop with the manuscript (3.23)
@@ -666,7 +684,9 @@ carrying a fingerprint of the paragraph as it was when you cited.
   *name* the project knows — a Glossary term, a Character, a Place, a declared World place — **only in
   a sentence that already carries a quantity or a date**. Bare names would flag every paragraph.
   `Mara walked the quay and said nothing` has no claim; `In 1821 the harbor froze for six weeks` has
-  two. Each row shows the path, the claim count and the first claim-bearing sentence.
+  two. Each row shows the path, the claim count and the first claim-bearing sentence. The book's
+  Timeline chapter is skipped (its paragraphs are event records, dates and numbers by construction) and
+  is refused as a scope; `/questions` skips it the same way.
 - **Let the manuscript write the research agenda.** **`/questions [book|book/chapter|all]`** turns
   every claim-bearing sentence into a `--batch` line — `Is it true that "In 1821 the harbor froze for
   six weeks"? → facts/harbor-lights/arrival` — and writes the file under `.inkhaven/`; the reply shows
@@ -678,17 +698,22 @@ carrying a fingerprint of the paragraph as it was when you cited.
   provider call per chapter turning the templated lines into real questions (numbers, dates and names
   kept, targets kept; a reply with the wrong line count leaves that chapter templated).
 - **A dated fact becomes a Timeline event.** **`/event [facts/path] [--book name] [--track name]
-  [--start date]`** reads the first date in the fact (a year, or a dotted date; `--start` overrides) and
+  [--start date]`** reads the first date in the fact (`--start` overrides) and
   creates the event in the user book's Timeline chapter through the same path as `inkhaven event add`,
   then records an evidence edge from the event back to the fact — so the event inspector knows where
   it came from and `/used` lists the event among the fact's users (`[event] <title>`). Needs
-  `timeline.enabled: true`; a fact with no readable date is refused, never guessed. From the shell:
+  `timeline.enabled: true`; a fact with no readable date is refused, never guessed. What counts as a
+  date: a calendar date in either order (`1847.3.12`, or `12/03/1847`, which reaches the calendar
+  year-first as `1847.03.12`), a decade (`1820s` → `1820`), or a four-digit year **beside a marker** — a
+  month name, an era marker (`AD`, `BC`, `CE`, `BCE`), or a temporal preposition (`in 1821`, `since
+  1821`, `circa 1200`). A bare number such as `2000 men` is a quantity, not a year. From the shell:
   **`inkhaven research --event <fact> [--book B] [--track T] [--start D]`**.
 - **Everything the corpus knows about a name.** **`/about <name>`** — a Glossary term, a Character, a
   Place, or a place declared in `world.hjson` — lists every fact that mentions it, each with its origin
   and age, and under each fact the paragraphs (and promoted events) that rest on it. Mentions are
   recorded as edges when a fact is inserted, by every path (`/fact`, batch, agentic, `/promote`); the
-  first `/about` on an older corpus indexes it and says so, and
+  first `/about` on an older corpus indexes it and says so (once per session, even when the corpus
+  mentions nothing yet), and
   **`inkhaven research --reindex-mentions`** rebuilds the index after a glossary import or a renamed
   character. Whole words only, so *harbormaster* is not *Harbor*. From the shell:
   **`inkhaven research --about <name>`** (`--json` for scripts).

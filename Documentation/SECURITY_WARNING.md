@@ -96,7 +96,24 @@ know well) may grant that project the ability to:
     (`scripting.fs_unsandboxed: true`) those words can read
     or write anywhere your user account can reach.  Do not
     set `fs_unsandboxed: true` on a project you did not
-    author.
+    author.  Since 3.23 the sandbox also follows symlinks:
+    a path whose real location (or whose deepest existing
+    ancestor) is outside the project, or that passes through
+    a dangling link, is refused by every fs word.
+
+  * **Run a `bund:` text-expansion snippet.**  Snippet
+    bodies live in `inkhaven.hjson`; since 3.23 a `bund:`
+    body is evaluated only in a trusted project — in any
+    other the trigger is left as typed and the status line
+    says why.
+
+  * **Re-import folders on launch.**  The research sync
+    manifest (`.inkhaven/research-sync.json`) travels with
+    the project.  Since 3.23 an untrusted project re-imports
+    only folders inside its own tree; a registered folder
+    elsewhere on your machine is skipped and reported until
+    you run `inkhaven research --sync <folder>` yourself or
+    grant trust.
 
   * **Display arbitrary text in input modals.**  A Bund
     script can pop a modal with any prompt string.  A
@@ -118,8 +135,11 @@ listed by `inkhaven trust` and `inkhaven doctor`.  Run
 the Scripts book.  See `CONFIGURATION.md` § *Trust boundary*.
 
 3.4 **Keep your LLM API keys in environment variables, never
-in committed config.**  Inkhaven reads keys only from env
-vars by design.  Pasting keys into the AI prompt pane risks
+in committed config.**  Inkhaven reads LLM keys only from env
+vars by design, and since 3.23 the research web key too:
+set `TAVILY_API_KEY` (or the variable named by
+`research.web.api_key_env`) instead of `research.web.api_key`,
+which would otherwise be copied into every backup zip.  Pasting keys into the AI prompt pane risks
 their inclusion in a crash report (see §4.1 below).
 
 3.5 **Review crash reports before sharing them.**  The

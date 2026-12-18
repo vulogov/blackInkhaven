@@ -1538,6 +1538,17 @@ to string) becomes the expansion.
   category policy — a `bund:` body that calls
   a `store_write` word in an untrusted project
   is denied with a warning.
+* 3.23 — a `bund:` snippet is a program that
+  arrives through the project's
+  `inkhaven.hjson`, so in a project without
+  `.inkhaven/trust` (and no
+  `scripting.trust_decision: "trust"`) it is
+  not evaluated at all: the trigger text stays
+  in the buffer and the status line says
+  `bund snippet not run — this project is not
+  trusted`. Plain (placeholder) snippets are
+  unaffected. `inkhaven trust --grant` after
+  auditing the config enables them.
 * Empty stack / non-string top → empty
   expansion (snippet pastes nothing) plus a
   status-bar warning.
@@ -2746,7 +2757,8 @@ research: {
   web: {
     enabled: false
     provider: "none"            // tavily | searxng | none
-    api_key: ""                 // Tavily key
+    api_key: ""                 // Tavily key — prefer api_key_env (3.23): a key here lands in every backup zip
+    api_key_env: "TAVILY_API_KEY" // environment variable holding the Tavily key; wins over api_key when set
     endpoint: ""                // SearXNG base URL, e.g. https://searx.example.org
     max_results: 5
     fetch: true                 // fetch full page text (SearXNG; Tavily inlines it)
