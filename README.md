@@ -27,43 +27,48 @@ one HJSON line away.
 
 ![Inkhaven screenshot](screen.png)
 
-## Latest release · 3.22.0 — Every Save Counted
+## Latest release · 3.23.0 — The Corpus Joins the Prose
 
-3.22.0 closes the verification track by probing what the editor keeps: the
-writing streak, every export, the lifecycle hooks, the doctor and every
-mutating CLI command. The streak had read 0 for months, jinja paragraphs
-shipped as template source, Scrivener 3 imports landed empty — all fixed, with
-a stability pass behind them. No new dependency, no new store:
+3.23.0 connects the Facts corpus to the manuscript, and closes a full
+performance, correctness and security audit of the tree — every finding
+fixed. One new explicit dependency (`encoding_rs`, already in the tree);
+zip 9, quick-xml 0.42, lopdf 0.42, rusqlite 0.44; minimum Rust 1.89:
 
-- **The streak counts** — a float division binned every writing day as a
-  DOUBLE the reader dropped; midnight is noticed with the editor open, an
-  unwritten today is pending rather than missed, history begins at the first
-  baseline, and a multi-select status cycle reaches the ledger and the hook.
-- **Exports are what the build shows** — `jinja` paragraphs render in every
-  export; `#image`, `#include`, `#set` and the other Typst directives never
-  reach an EPUB, DOCX or audiobook reader; the Timeline chapter stays out;
-  duplicate snippet slugs, bad bibliography keys and colliding HTML assets
-  refuse or rename instead of silently overwriting;
-  `inkhaven epub --paragraph-headings` keeps the scene titles.
-- **Hooks see the editor** — every hook fire enters the App guard so
-  `ink.editor.*` works inside a lambda, the workbench is drained after each
-  eval, and a hook touching the store no longer deadlocks the TUI;
-  `inkhaven doctor` says when the trust decision keeps hooks from running.
-- **Four more doctor sections and four small commands** — project scan,
-  Scripting, AI providers and Progress in the plain doctor;
-  `inkhaven event set`, `inkhaven snapshots prune`, `inkhaven ai --resolve`
-  (where a request would go, without sending one) and a startup notice when
-  the default provider's key is unset.
-- **Stability pass** — image nodes import again (EISDIR), `delete_subtree`
-  stays inside `books/`, failed embeds and reorders roll back, replace-all
-  cannot loop, Scrivener 3 packages are found, timeline years keep their
-  sign, 33 footers clamp on tiny terminals. Eleven new ignored probes.
+- **A paragraph cites a fact** — `Ctrl+V @`, Tab, Enter records a
+  paragraph → fact link; `Ctrl+V =` lists the facts behind the open
+  paragraph; `/used` and `/unsupported` read the link from either side
+  (a deterministic claim detector: quantities, dates, project names);
+  a citation goes **stale** when the prose it supports changes, and
+  `/stale` says which paragraphs moved.
+- **The manuscript writes its research agenda** — `/questions` turns a
+  book's claims into a `--batch` file whose answers file beside the chapter
+  they support; `/event` makes a Timeline event out of a dated fact with an
+  evidence edge back to it; `/about <name>` lists everything the corpus
+  knows about a glossary term, character or place.
+- **The project config is a trust boundary** — a project you have not
+  trusted cannot grant itself script trust, widen the sandbox, redirect
+  prompts to its own endpoint, name spawned binaries or point absolute
+  directories; `inkhaven trust --grant` after you have read it. `bund:`
+  snippets, the research sync's out-of-tree folders and the Tavily key
+  (now from `TAVILY_API_KEY`) sit behind the same line; `/web` and
+  `/deadsources` refuse non-public addresses.
+- **The editor keeps what you typed** — a failed save says so and keeps
+  the buffer dirty; nothing closes a dirty buffer without saving it;
+  autosave never overwrites a file changed outside the editor; undo-delete
+  cannot lose the paragraph it restores; comment sidecars follow their
+  paragraph; config writes are atomic; project replace reads and writes the
+  same text; no modal panics on a small terminal.
+- **Faster where it was slow** — a save re-reads one file instead of the
+  project, startup loads the hierarchy once instead of nine times, rendered
+  markdown is cached, the research TUI redraws on demand, health checks run
+  off the runtime. Advisories 66 → 15, the rest transitive. Six new ignored
+  probes and five new research probe sections.
 
-Read the full notes: [`Documentation/RELEASE_NOTES/3.22.0.md`](Documentation/RELEASE_NOTES/3.22.0.md).
-Behaviour changes are listed there under *Upgrade notes* (the streak value,
-directives dropped from reader exports, a build refusing duplicate snippet
-slugs, the drained workbench, `inkhaven ai` exit status, `?` in the
-companions); existing projects open unchanged.
+Read the full notes: [`Documentation/RELEASE_NOTES/3.23.0.md`](Documentation/RELEASE_NOTES/3.23.0.md).
+Behaviour changes are listed there under *Upgrade notes* (privileged config
+keys ignored until the project is trusted, `research.web.api_key_env`,
+Rust 1.89, visible save failures, replace refusing a stale scan, the
+`/event` date rule, `--agentic` exit status); existing projects open unchanged.
 
 **Stable baseline · 3.0.0.** 3.0.0 remains the stable, maintained edition — the
 intelligence suite that watches, reads, and remembers itself (SEMNET → GRAPHMIND →
@@ -261,6 +266,10 @@ hardened surface. Every release's notes live under
   bibliography checks (CI-ready; exit non-zero on a problem).
 - `inner-socrates` / `inner-editor` / `realworld` — the companions from the
   shell; `check` runs the fast deterministic pass over the project.
+- `research --cite` / `--uncite` / `--used` / `--unsupported` / `--stale` /
+  `--questions-from` / `--event` / `--about` / `--deadsources` — the
+  research assistant's manuscript loop from the shell (3.23; `--json` on
+  the readers, `--batch` and `--agentic` for headless runs).
 - `canon list` / `read` / `impact` / `why` / `history` / `log` / `graph` /
   `commit` / `ground` / `reground` / `compact` / `harvest` / `accept` / `discard`
   — the Canon Ledger from the shell (read = the ledger checked against the
