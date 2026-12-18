@@ -129,14 +129,12 @@ pub(crate) fn cite(
     fingerprint: u64,
     via: &str,
 ) -> Result<bool> {
-    let existing: Vec<Edge> = store
+    let existing: Vec<Uuid> = store
         .edges_out(paragraph, &[EdgeKind::Cites])?
         .into_iter()
         .filter(|e| matches!(e.dst, EndpointRef::Node(d) if d == fact))
+        .map(|e| e.id)
         .collect();
-    for e in &existing {
-        store.delete_edge(e.id)?;
-    }
     let edge = Edge::new(
         EndpointRef::Node(paragraph),
         EdgeKind::Cites,
@@ -144,20 +142,20 @@ pub(crate) fn cite(
         EdgeOrigin::Authorial,
     )
     .with_attrs(serde_json::json!({ "fingerprint": fingerprint_hex(fingerprint), "via": via }));
-    store.add_edge(&edge)?;
+    // 3.23 (audit C5) — one transaction: a failure keeps the old link.
+    store.replace_edges(&existing, &[edge])?;
     Ok(existing.is_empty())
 }
 
 /// Remove the link. Returns `true` when something was removed.
 pub(crate) fn uncite(store: &Store, paragraph: Uuid, fact: Uuid) -> Result<bool> {
-    let existing: Vec<Edge> = store
+    let existing: Vec<Uuid> = store
         .edges_out(paragraph, &[EdgeKind::Cites])?
         .into_iter()
         .filter(|e| matches!(e.dst, EndpointRef::Node(d) if d == fact))
+        .map(|e| e.id)
         .collect();
-    for e in &existing {
-        store.delete_edge(e.id)?;
-    }
+    store.replace_edges(&existing, &[])?;
     Ok(!existing.is_empty())
 }
 
@@ -218,11 +216,12 @@ pub(crate) fn stale_transition(stored: Option<u64>, current: u64, already_stale:
 }
 
 /// Re-write an edge with new attrs (the store has no in-place update). The
-/// endpoints, kind and origin are kept; the id changes.
+/// endpoints, kind and origin are kept; the id changes. 3.23 (audit C5) —
+/// delete and insert run in one transaction, so a failure leaves the old
+/// edge in place instead of dropping the citation.
 fn replace_edge_attrs(store: &Store, old: &Edge, attrs: serde_json::Value) -> Result<()> {
-    store.delete_edge(old.id)?;
     let fresh = Edge::new(old.src.clone(), old.kind, old.dst.clone(), old.origin).with_attrs(attrs);
-    store.add_edge(&fresh)?;
+    store.replace_edges(&[old.id], &[fresh])?;
     Ok(())
 }
 
@@ -1395,11 +1394,12 @@ fn declared_ref(e: &Entity) -> EndpointRef {
 /// Write `fact → Declared{kind,label}` `Mentions` edges (origin `Derived`) for
 /// `text`, replacing the fact's previous derived mentions. Returns how many.
 pub(crate) fn index_mentions(store: &Store, fact: Uuid, text: &str, index: &[Entity]) -> Result<usize> {
-    for e in store.edges_out(fact, &[EdgeKind::Mentions])? {
-        if e.origin == EdgeOrigin::Derived {
-            store.delete_edge(e.id)?;
-        }
-    }
+    let stale: Vec<Uuid> = store
+        .edges_out(fact, &[EdgeKind::Mentions])?
+        .into_iter()
+        .filter(|e| e.origin == EdgeOrigin::Derived)
+        .map(|e| e.id)
+        .collect();
     let hits = mentions_in(text, index);
     let edges: Vec<Edge> = hits
         .iter()
@@ -1408,9 +1408,8 @@ pub(crate) fn index_mentions(store: &Store, fact: Uuid, text: &str, index: &[Ent
                 .with_attrs(serde_json::json!({ "via": "mentions" }))
         })
         .collect();
-    if !edges.is_empty() {
-        store.add_edges(&edges)?;
-    }
+    // 3.23 (audit C5) — the previous mentions go only when the new ones land.
+    store.replace_edges(&stale, &edges)?;
     Ok(edges.len())
 }
 

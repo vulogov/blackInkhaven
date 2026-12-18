@@ -22974,7 +22974,7 @@ impl App {
                 return;
             }
         };
-        if let Err(e) = std::fs::write(&config_path, &updated) {
+        if let Err(e) = crate::io_atomic::write(&config_path, updated.as_bytes()) {
             self.status = format!("LLM switch aborted: write {}: {e}", config_path.display());
             return;
         }
@@ -25475,7 +25475,7 @@ impl App {
             return;
         };
         let bytes: String = textarea.lines().join("\n");
-        match std::fs::write(&path, &bytes) {
+        match crate::io_atomic::write(&path, bytes.as_bytes()) {
             Ok(_) => {
                 let changed = bytes != *original_content;
                 if changed {
@@ -26570,7 +26570,7 @@ impl App {
             Err(e) => return format!(" (session only: read config: {e})"),
         };
         match set_key_in_hjson_block(&raw, block, key, value_lit) {
-            Ok(updated) => match std::fs::write(&path, &updated) {
+            Ok(updated) => match crate::io_atomic::write(&path, updated.as_bytes()) {
                 Ok(()) => " · saved".to_string(),
                 Err(e) => format!(" (session only: write config: {e})"),
             },
@@ -26599,7 +26599,7 @@ impl App {
                 return;
             }
         };
-        if let Err(e) = std::fs::write(&config_path, &updated) {
+        if let Err(e) = crate::io_atomic::write(&config_path, updated.as_bytes()) {
             self.status =
                 format!("sound toggle aborted: write {}: {e}", config_path.display());
             return;
@@ -34569,7 +34569,7 @@ impl App {
         let value_lit = format!("\"{}\"", hex);
         match set_key_in_hjson_block(&raw, "theme", field, &value_lit) {
             Ok(updated) => {
-                if let Err(e) = std::fs::write(&config_path, &updated) {
+                if let Err(e) = crate::io_atomic::write(&config_path, updated.as_bytes()) {
                     tracing::warn!(
                         target: "inkhaven::theme",
                         "theme persist: write {}: {e}",

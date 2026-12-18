@@ -203,6 +203,11 @@ impl DocumentStorage {
         self.edges.delete(id)
     }
 
+    /// 3.23 (audit C5) — delete and insert edges in one transaction.
+    pub fn replace_edges(&self, delete: &[Uuid], insert: &[Edge]) -> Result<()> {
+        self.edges.replace(delete, insert)
+    }
+
     /// Cascade-GC every edge touching any of `nodes` (either endpoint). Returns
     /// the count removed. Called from `Store::delete_subtree`.
     pub fn gc_edges_for_nodes(&self, nodes: &HashSet<Uuid>) -> Result<usize> {
@@ -222,6 +227,11 @@ impl DocumentStorage {
     /// Delete every edge of the given kinds (e.g. clearing the lexical bridge).
     pub fn delete_edges_by_kinds(&self, kinds: &[EdgeKind]) -> Result<usize> {
         self.edges.delete_by_kinds(kinds)
+    }
+
+    /// 3.23 (audit C6) — delete every edge of the given kinds that has `origin`.
+    pub fn delete_edges_by_kinds_and_origin(&self, kinds: &[EdgeKind], origin: EdgeOrigin) -> Result<usize> {
+        self.edges.delete_by_kinds_and_origin(kinds, origin)
     }
 
     pub fn edge_count(&self) -> Result<usize> {

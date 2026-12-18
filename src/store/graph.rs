@@ -72,7 +72,10 @@ pub struct GraphGroundingSignals {
 }
 
 /// The lexical-bridge edge kinds (cleared + rebuilt together by the WordNet
-/// import; `origin = Imported`, so `graph_rebuild` leaves them alone).
+/// import; `origin = Imported`, so `graph_rebuild` leaves them alone). 3.23
+/// (audit C6) — the clear is by kind *and* `Imported` origin: `Mentions` is
+/// also the research index's `fact → Declared` edge (`Derived`) and a
+/// relation the user judged, and a WordNet import must not take those.
 const LEXICAL_KINDS: &[EdgeKind] = &[
     EdgeKind::Mentions,
     EdgeKind::Hypernym,
@@ -134,6 +137,12 @@ impl Store {
     /// Delete one edge by id.
     pub fn delete_edge(&self, id: Uuid) -> Result<()> {
         self.raw().delete_edge(id).map_err(map_edge_err)
+    }
+
+    /// 3.23 (audit C5) — delete `delete` and insert `insert` in one
+    /// transaction (the "replace this edge with a fresh one" primitive).
+    pub fn replace_edges(&self, delete: &[Uuid], insert: &[Edge]) -> Result<()> {
+        self.raw().replace_edges(delete, insert).map_err(map_edge_err)
     }
 
     /// Summarise the graph (node/edge counts + per-kind breakdown).
@@ -485,7 +494,10 @@ impl Store {
         }
 
         let edges = derive_lexical_edges(&occ, &lang);
-        let cleared = self.raw().delete_edges_by_kinds(LEXICAL_KINDS).map_err(map_edge_err)?;
+        let cleared = self
+            .raw()
+            .delete_edges_by_kinds_and_origin(LEXICAL_KINDS, EdgeOrigin::Imported)
+            .map_err(map_edge_err)?;
         let added = edges.len();
         if !edges.is_empty() {
             self.raw().add_edges(&edges).map_err(map_edge_err)?;
