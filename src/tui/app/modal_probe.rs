@@ -710,6 +710,7 @@ fn modal_probe() {
                 a.kill_ring.push_back(super::super::state::DeletedParagraphStash {
                     parent_id: None,
                     anchor_id: None,
+                    before_id: None,
                     title: format!("Stash {i}"),
                     slug: format!("stash-{i}"),
                     word_count: 3,

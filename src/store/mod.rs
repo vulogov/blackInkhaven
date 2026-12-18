@@ -1000,13 +1000,41 @@ symbol/motif proposals you can accept straight into this book.";
         body: &[u8],
         content_type: Option<&str>,
     ) -> Result<Node> {
+        self.create_paragraph_with_body_slug(
+            cfg,
+            hierarchy,
+            title,
+            parent,
+            None,
+            position,
+            body,
+            content_type,
+        )
+    }
+
+    /// 3.23 (audit C3) — `create_paragraph_with_body` with the slug the
+    /// paragraph had before it was deleted, for the kill-ring restore. The
+    /// body is written before the node is stored, so a failed write leaves
+    /// no empty paragraph behind and the caller still holds the stash.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_paragraph_with_body_slug(
+        &self,
+        cfg: &Config,
+        hierarchy: &Hierarchy,
+        title: &str,
+        parent: Option<&Node>,
+        slug: Option<&str>,
+        position: InsertPosition,
+        body: &[u8],
+        content_type: Option<&str>,
+    ) -> Result<Node> {
         let node = self.create_node_inner(
             cfg,
             hierarchy,
             NodeKind::Paragraph,
             title,
             parent,
-            None,
+            slug,
             position,
             Some((body, content_type)),
         )?;

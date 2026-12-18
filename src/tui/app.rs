@@ -2763,6 +2763,8 @@ mod save_probe;
 mod save_cost_probe;
 #[cfg(test)]
 mod dirty_probe;
+#[cfg(test)]
+mod undo_probe;
 
 /// The next rung in the leaf-type morph cycle (`t`/`T` in the Tree pane, and
 /// `Ctrl+B M`). Single source of truth for both the single-node and bulk paths
@@ -23027,10 +23029,11 @@ impl App {
         let siblings = self.hierarchy.children_of(node.parent_id);
         let pos = siblings.iter().position(|s| s.id == node.id);
         let anchor_id = match pos {
-            Some(0) => None, // first child — restore at end via fallback
+            Some(0) => None, // first child — restored before `before_id`
             Some(i) => siblings.get(i - 1).map(|n| n.id),
             None => None,
         };
+        let before_id = pos.and_then(|i| siblings.get(i + 1).map(|n| n.id));
         let content = node
             .file
             .as_ref()
@@ -23040,6 +23043,7 @@ impl App {
         self.kill_ring.push_front(DeletedParagraphStash {
             parent_id: node.parent_id,
             anchor_id,
+            before_id,
             title: node.title.clone(),
             slug: node.slug.clone(),
             word_count: node.word_count,
@@ -23056,6 +23060,70 @@ impl App {
         }
     }
 
+    /// 3.23 (audit C3) — re-create a stashed paragraph: body, slug,
+    /// position and metadata. The body goes in with the create
+    /// (`create_paragraph_with_body_slug` writes the file before the node
+    /// is stored), so a failed write leaves nothing behind and the stash
+    /// comes back to the caller in `Err` for re-insertion. Metadata that
+    /// fails to restore is reported, not hidden: the paragraph exists with
+    /// its body, so the stash is consumed either way.
+    fn restore_stashed_paragraph(
+        &mut self,
+        stash: DeletedParagraphStash,
+    ) -> std::result::Result<(Node, Option<String>), (DeletedParagraphStash, String)> {
+        let parent = stash
+            .parent_id
+            .and_then(|id| self.hierarchy.get(id).cloned());
+        let alive = |id: &Option<Uuid>| id.filter(|id| self.hierarchy.get(*id).is_some());
+        let position = match (alive(&stash.anchor_id), alive(&stash.before_id)) {
+            (Some(id), _) => crate::store::InsertPosition::After(id),
+            (None, Some(id)) => crate::store::InsertPosition::Before(id),
+            (None, None) => crate::store::InsertPosition::End,
+        };
+        let created = match self.store.create_paragraph_with_body_slug(
+            &self.cfg,
+            &self.hierarchy,
+            &stash.title,
+            parent.as_ref(),
+            Some(&stash.slug),
+            position,
+            &stash.content,
+            stash.content_type.as_deref(),
+        ) {
+            Ok(n) => n,
+            Err(e) => {
+                // An After-insert may have shifted later siblings before
+                // the write failed; pick that up so the tree matches disk.
+                self.reload_hierarchy();
+                return Err((stash, e.to_string()));
+            }
+        };
+        // Restore the metadata (tags, linked_paragraphs,
+        // status, target_words, event).
+        let mut updated = created.clone();
+        updated.tags = stash.tags;
+        updated.linked_paragraphs = stash.linked_paragraphs;
+        updated.status = stash.status;
+        updated.target_words = stash.target_words;
+        updated.event = stash.event;
+        updated.modified_at = chrono::Utc::now();
+        crate::store::reconcile_event_orphan_tag(&mut updated);
+        let meta_err = match self
+            .store
+            .raw()
+            .update_metadata(updated.id, updated.to_json())
+        {
+            Ok(()) => None,
+            Err(e) => {
+                tracing::warn!(target: "inkhaven::undo",
+                    "metadata restore failed for {}: {e}", updated.id);
+                Some(e.to_string())
+            }
+        };
+        self.reload_hierarchy();
+        Ok((updated, meta_err))
+    }
+
     /// 1.2.7+ — Ctrl+B U. Pop the front of the kill-ring
     /// (= most-recent delete); re-create the paragraph at
     /// its original position; restore body + metadata. The
@@ -23067,68 +23135,19 @@ impl App {
             return;
         };
         let restored_words = stash.word_count;
-        let parent = stash
-            .parent_id
-            .and_then(|id| self.hierarchy.get(id).cloned());
-        let position = match stash.anchor_id {
-            Some(id) if self.hierarchy.get(id).is_some() => {
-                crate::store::InsertPosition::After(id)
-            }
-            _ => crate::store::InsertPosition::End,
-        };
-        let created = match self.store.create_node(
-            &self.cfg,
-            &self.hierarchy,
-            NodeKind::Paragraph,
-            &stash.title,
-            parent.as_ref(),
-            Some(&stash.slug),
-            position,
-        ) {
-            Ok(n) => n,
-            Err(e) => {
-                // Re-stash to the front so the user can
-                // retry after fixing whatever rejected the
-                // create.
-                self.kill_ring.push_front(stash);
-                self.status = format!("undo: create_node failed: {e}");
-                return;
-            }
-        };
-        // Write the body to disk.
-        if let Some(rel) = created.file.as_ref() {
-            let abs = self.layout.root.join(rel);
-            if let Err(e) = std::fs::write(&abs, &stash.content) {
+        let (updated, meta_err) = match self.restore_stashed_paragraph(stash) {
+            Ok(r) => r,
+            Err((stash, e)) => {
+                // Re-stash to the front so the user can retry after
+                // fixing whatever rejected the create.
                 self.status = format!(
-                    "undo: paragraph created at `{}` but body write failed: {e}",
-                    created.slug
+                    "undo: couldn't restore `{}`: {e} — still in the kill-ring, Ctrl+B U to retry",
+                    stash.title
                 );
-                self.reload_hierarchy();
+                self.kill_ring.push_front(stash);
                 return;
             }
-        }
-        // Restore the metadata (tags, linked_paragraphs,
-        // status, target_words, content_type, event).
-        let mut updated = created.clone();
-        updated.tags = stash.tags;
-        updated.linked_paragraphs = stash.linked_paragraphs;
-        updated.status = stash.status;
-        updated.target_words = stash.target_words;
-        if stash.content_type.is_some() {
-            updated.content_type = stash.content_type;
-        }
-        updated.event = stash.event;
-        updated.modified_at = chrono::Utc::now();
-        crate::store::reconcile_event_orphan_tag(&mut updated);
-        if let Err(e) = self
-            .store
-            .raw()
-            .update_metadata(updated.id, updated.to_json())
-        {
-            tracing::warn!(target: "inkhaven::undo",
-                "metadata restore failed for {}: {e}", updated.id);
-        }
-        self.reload_hierarchy();
+        };
         let word_str = if restored_words > 0 {
             format!(
                 " ({} word{})",
@@ -23138,8 +23157,11 @@ impl App {
         } else {
             String::new()
         };
+        let meta_str = meta_err
+            .map(|e| format!(" · metadata (tags/status/links) not restored: {e}"))
+            .unwrap_or_default();
         self.status = format!(
-            "↺ restored `{}`{word_str} (new uuid {} — cross-refs to old uuid stay broken)",
+            "↺ restored `{}`{word_str} (new uuid {} — cross-refs to old uuid stay broken){meta_str}",
             updated.title,
             updated.id.simple()
         );
@@ -26397,69 +26419,24 @@ impl App {
             return;
         }
         let stash = self.kill_ring.remove(idx).expect("idx checked");
-        let parent = stash
-            .parent_id
-            .and_then(|id| self.hierarchy.get(id).cloned());
-        let position = match stash.anchor_id {
-            Some(id) if self.hierarchy.get(id).is_some() => {
-                crate::store::InsertPosition::After(id)
-            }
-            _ => crate::store::InsertPosition::End,
-        };
-        let created = match self.store.create_node(
-            &self.cfg,
-            &self.hierarchy,
-            NodeKind::Paragraph,
-            &stash.title,
-            parent.as_ref(),
-            Some(&stash.slug),
-            position,
-        ) {
-            Ok(n) => n,
-            Err(e) => {
+        let (updated, meta_err) = match self.restore_stashed_paragraph(stash) {
+            Ok(r) => r,
+            Err((stash, e)) => {
                 // Reinsert at the same index so the user can
                 // retry; status names the failure.
+                self.status = format!(
+                    "kill-ring restore: couldn't restore `{}`: {e} — still in the kill-ring",
+                    stash.title
+                );
                 self.kill_ring.insert(idx, stash);
-                self.status = format!("kill-ring restore: create_node failed: {e}");
                 return;
             }
         };
-        if let Some(rel) = created.file.as_ref() {
-            let abs = self.layout.root.join(rel);
-            if let Err(e) = std::fs::write(&abs, &stash.content) {
-                self.status = format!(
-                    "kill-ring restore: paragraph created at `{}` but body write failed: {e}",
-                    created.slug
-                );
-                self.reload_hierarchy();
-                return;
-            }
-        }
-        let mut updated = created.clone();
-        updated.tags = stash.tags;
-        updated.linked_paragraphs = stash.linked_paragraphs;
-        updated.status = stash.status;
-        updated.target_words = stash.target_words;
-        if stash.content_type.is_some() {
-            updated.content_type = stash.content_type;
-        }
-        updated.event = stash.event;
-        updated.modified_at = chrono::Utc::now();
-        crate::store::reconcile_event_orphan_tag(&mut updated);
-        if let Err(e) = self
-            .store
-            .raw()
-            .update_metadata(updated.id, updated.to_json())
-        {
-            tracing::warn!(
-                target: "inkhaven::undo",
-                "kill-ring metadata restore failed for {}: {e}",
-                updated.id
-            );
-        }
-        self.reload_hierarchy();
+        let meta_str = meta_err
+            .map(|e| format!(" · metadata (tags/status/links) not restored: {e}"))
+            .unwrap_or_default();
         self.status = format!(
-            "↺ restored `{}` from kill-ring (new uuid {} — cross-refs to old uuid stay broken)",
+            "↺ restored `{}` from kill-ring (new uuid {} — cross-refs to old uuid stay broken){meta_str}",
             updated.title,
             updated.id.simple()
         );
