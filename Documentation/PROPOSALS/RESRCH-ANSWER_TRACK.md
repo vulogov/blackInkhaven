@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | **Proposed 2026-12-18 for 3.24.0** · phases ANSWER-A … ANSWER-F · decisions D1–D5 **confirmed 2026-12-18** (card on Enter; tiered endnote text + `strict`; `--citations` off by default with a config key; `/drift` clears on confirm / `--auto-clear`; deterministic nouns only, editable curated list, misses cached) · **ANSWER-A + ANSWER-C built 2026-12-18** · **ANSWER-B + ANSWER-D built 2026-12-19** |
+| **Status** | **Proposed 2026-12-18 for 3.24.0** · phases ANSWER-A … ANSWER-F · decisions D1–D5 **confirmed 2026-12-18** (card on Enter; tiered endnote text + `strict`; `--citations` off by default with a config key; `/drift` clears on confirm / `--auto-clear`; deterministic nouns only, editable curated list, misses cached) · **ANSWER-A + ANSWER-C built 2026-12-18** · **ANSWER-B + ANSWER-D + ANSWER-F built 2026-12-19** |
 | **Builds on** | RESRCH-LOOP (the paragraph → fact `Cites` edge, fingerprints, `stale_since`, `/used`, `/unsupported`, `/about`, `/event`), RESRCH-5 (`/upgrade`, `/stale`), SCHOLAR P4 (the Confront judge), RESRCH-3 (`/wikidata`), SOURCING (`@key` + `.bib`), TIMELINE-1/2 (events, `linked_paragraphs`, `Calendar`), the export pipeline (Typst → Markdown / DOCX / TeX / HTML) |
 | **Theme** | 3.23.0 joined the corpus to the prose: a paragraph can cite a fact, the corpus can say where a fact is used, and a changed paragraph flags the facts under it. The link is stored but still mostly **mute** — the editor shows it as an Output row, the exporters do not know it exists, a stale flag only says "something changed", and nothing checks the prose against the world the facts describe. RESRCH-ANSWER makes the link **speak**: the fact behind a sentence opens as a card in the editor, every cited paragraph exports with its endnote and bibliography entry, a stale link is re-judged instead of merely flagged, the Timeline and Wikidata together catch anachronisms, and the whole health picture runs headless as one gate. |
 | **New runtime crates** | **none** · network only in ANSWER-D (Wikidata, keyless) and ANSWER-E (existing `/upgrade` adapters) · LLM only in ANSWER-C and ANSWER-E, both behind the existing cost gate |
@@ -173,6 +173,13 @@ holds both `allow` and extra `terms`; the headless twin exits 1 on a hit; the cu
   `--max` honoured; `--dry-run` makes no call and writes nothing.
 
 ### ANSWER-F — `inkhaven research --check`: the health gate
+✅ built 3.24.0-dev (`e5ebc134`). As specified, with these corrections: there was no
+`/deadsources` cache to reuse, so one now exists — `.inkhaven/deadsources-cache.json`, written by
+`--deadsources` and `--check --probe`, read by a plain `--check` (reported as `[cached <date>]`, or
+`[no cache — run with --probe]`); the anachronism count runs over the curated list and the Wikidata
+cache with no lookup and reports pending terms beside it; `--aging-days` is a knob (default 180);
+`inkhaven doctor`'s Research section prints the gate's command line.
+
 - One headless run, no LLM, no network except the optional dead-source probe: counts unsupported
   paragraphs (`unsupported`), stale links (`stale_links`), aging facts (`aging_facts`, default 180
   days), dead sources (reuses the `/deadsources` cache when fresh, `--probe` forces), open

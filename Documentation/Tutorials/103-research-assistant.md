@@ -538,6 +538,24 @@ A knowledge base decays; these tend it.
   `inkhaven research --deadsources` prints the same report (`--json` for scripts) and, like
   `inkhaven docs links`, exits non-zero when anything is dead, so it fits a CI step. A corpus with no
   external sources is a clean pass.
+- **`inkhaven research --check` — the health gate (3.24).** One headless run, no provider call, no
+  network unless `--probe`: it counts **unsupported paragraphs** (claims, no citation), **stale
+  links** (citations whose paragraph changed), **aging facts** (`model` / `web` facts older than
+  `--aging-days`, default 180), **dead sources** (from the last `--deadsources` or `--check --probe`
+  sweep's cache, `.inkhaven/deadsources-cache.json`; `--probe` sweeps now), **open contradictions**
+  (`contradicts` / `in_tension` edges), and **anachronism hits** (curated terms and the Wikidata
+  cache, never a lookup). Six lines and a verdict, or `--json`; exit **1** when any
+  `--max-unsupported`, `--max-stale`, `--max-dead`, `--max-contradictions` is exceeded — unset
+  never fails, so a bare `--check` is a report. `inkhaven doctor` names it. A pre-push hook:
+
+  ```sh
+  #!/bin/sh
+  # .git/hooks/pre-push — refuse to push a manuscript that cites less than it claims
+  inkhaven research --check --max-unsupported 0 --max-stale 0 --max-contradictions 0 || exit 1
+  ```
+
+  Add `--probe --max-dead 0` when the network is at hand, or run `inkhaven research --deadsources`
+  from time to time so the cache the gate reads is fresh.
 - **Insert-time contradiction warning.** When a `/fact` about to be confirmed is a near-duplicate of a
   fact you already hold *and* flips its polarity or changes its number (*X is Y* vs *X is not Y*,
   *40 km* vs *60 km*), the overlay says `⚠ contradicts <path>` instead of `similar to`; `Ctrl+S` again
