@@ -65,6 +65,7 @@ pub(crate) use app::report_render;
 pub(crate) mod contradiction;
 pub(crate) mod manuscript;
 pub(crate) mod drift;
+pub(crate) mod upgrade;
 pub(crate) mod anachronism;
 pub(crate) mod check;
 mod scholar_report;
@@ -234,6 +235,9 @@ pub(crate) struct ResearchInvocation {
     pub max_stale: Option<usize>,
     pub max_dead: Option<usize>,
     pub max_contradictions: Option<usize>,
+    /// 3.24 RESRCH-ANSWER-E — `--upgrade [all|PATH]` (+ `--max N`, `--dry-run`, `--json`).
+    pub upgrade: Option<String>,
+    pub max: Option<usize>,
 }
 
 /// Launch the Research Assistant, or run a non-interactive thread operation.
@@ -330,6 +334,10 @@ pub(crate) fn run(project: &Path, inv: ResearchInvocation) -> Result<()> {
     if let Some(scope) = inv.anachronism.as_deref() {
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
         return anachronism::anachronism_cli(&layout, &cfg, &store, scope, inv.json);
+    }
+    if let Some(target) = inv.upgrade.as_deref() {
+        let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
+        return upgrade::upgrade_cli(&layout, &cfg, &store, target, inv.max.unwrap_or(upgrade::DEFAULT_MAX), inv.dry_run, inv.json);
     }
     if inv.check {
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;

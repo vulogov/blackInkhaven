@@ -29,6 +29,7 @@ use super::facts_tree::FactsTree;
 use super::llm;
 use super::anachronism;
 use super::drift;
+use super::upgrade;
 use super::render;
 use super::thread::{self, ResearchThread, ResearchTurn, TurnKind};
 use crate::tui::theme::Theme;
@@ -226,7 +227,20 @@ pub(super) struct TriGate {
 /// provenance tier. Non-destructive to the fact text.
 enum UpgradePhase {
     Gather(mpsc::UnboundedReceiver<Vec<(String, String)>>),
-    Judge { rx: mpsc::UnboundedReceiver<StreamMsg>, buf: String },
+    Judge { rx: mpsc::UnboundedReceiver<StreamMsg>, buf: String, model: String, user: String },
+}
+
+/// 3.24 ANSWER-E — an in-flight `/upgrade all`: the facts still to run, the
+/// rows so far, and the preview turn that becomes the table. Each fact goes
+/// through the single `/upgrade` state machine (`self.upgrade`); when it
+/// finishes, the next one starts, until the queue, `--max` or the session
+/// budget ends the run.
+pub(super) struct UpgradeAllState {
+    scope: String,
+    queue: std::collections::VecDeque<upgrade::Candidate>,
+    rows: Vec<upgrade::Row>,
+    max: usize,
+    preview_idx: usize,
 }
 /// 3.24 RESRCH-ANSWER (ANSWER-C) — `/drift` in flight: the changed paragraphs
 /// still to judge, the call under way, and what the judge has said so far.
@@ -528,6 +542,7 @@ pub(crate) struct ResearchApp {
     triangulate: Option<TriangulateState>,
     tri_gate: Option<TriGate>,
     upgrade: Option<UpgradeState>,
+    upgrade_all: Option<UpgradeAllState>,
     drift: Option<DriftState>,
     anachronism: Option<AnachronismState>,
     drift_review: Option<DriftReview>,
@@ -692,6 +707,7 @@ impl ResearchApp {
             triangulate: None,
             tri_gate: None,
             upgrade: None,
+            upgrade_all: None,
             pending_cite: None,
             fc_confirm: None,
             drift: None,
@@ -745,6 +761,7 @@ impl ResearchApp {
             || self.triangulate.is_some()
             || self.tri_gate.is_some()
             || self.upgrade.is_some()
+            || self.upgrade_all.is_some()
             || self.drift.is_some()
             || self.anachronism.is_some()
             || self.fc_confirm.is_some()
@@ -1240,6 +1257,7 @@ impl ResearchApp {
             Command::Gaps(topic) => self.run_grounded(&topic, GroundedKind::Gaps),
             Command::Bibliography => self.run_bibliography(),
             Command::Upgrade(path) => self.start_upgrade(path.as_deref()),
+            Command::UpgradeAll { path, max, dry_run } => self.start_upgrade_all(path.as_deref(), max, dry_run),
             Command::Stale(arg) => self.run_stale(arg.as_deref()),
             Command::Drift(arg) => self.run_drift(arg.as_deref()),
             Command::Anachronism(arg) => self.run_anachronism(arg.as_deref()),
@@ -2016,7 +2034,7 @@ impl ResearchApp {
             .for_node(&id.to_string())
             .map(|r| r.origin.clone())
             .unwrap_or_else(|| "model".to_string());
-        if matches!(origin.as_str(), "computed" | "simulation" | "wikidata" | "geonames" | "openalex" | "arxiv") {
+        if upgrade::is_structured(&origin) {
             self.status_message = Some(format!("already structured ({origin}) — nothing to upgrade"));
             return;
         }
@@ -2028,46 +2046,144 @@ impl ResearchApp {
             self.status_message = Some("/upgrade: select a fact paragraph with text".to_string());
             return;
         }
-        let wd_cfg = self.cfg.research.wikidata.clone();
-        let sc_cfg = self.cfg.research.scholarly.clone();
-        let wd_on = super::wikidata::available(&wd_cfg);
-        let sc_on = super::scholarly::available(&sc_cfg);
-        if !wd_on && !sc_on {
+        if upgrade::enabled_sources(&self.cfg).is_empty() {
             self.status_message = Some("/upgrade: no structured sources enabled".to_string());
             return;
         }
-        let (lang, _note) = crate::prose::resolve_prose_language(None, &self.cfg.language);
-        let code = match lang.as_code() {
-            "other" => "en".to_string(),
-            c => c.to_string(),
-        };
-        let q = claim.clone();
-        let (tx, rx) = mpsc::unbounded_channel();
-        tokio::spawn(async move {
-            let mut evidence: Vec<(String, String)> = Vec::new();
-            if wd_on {
-                if let Ok(e) = super::wikidata::fetch(wd_cfg, q.clone(), code).await {
-                    evidence.push(("Wikidata".to_string(), super::wikidata::render(&e)));
-                }
-            }
-            if sc_on {
-                if let Ok(p) = super::scholarly::openalex(sc_cfg.clone(), q.clone()).await {
-                    evidence.push(("OpenAlex".to_string(), super::scholarly::render(&p)));
-                }
-                if let Ok(p) = super::scholarly::arxiv(q.clone()).await {
-                    evidence.push(("arXiv".to_string(), super::scholarly::render(&p)));
-                }
-            }
-            let _ = tx.send(evidence);
-        });
         let loc = self.hierarchy.get(id).map(|n| self.hierarchy.slug_path(n)).unwrap_or_default();
         let mut preview = ChatTurn::new(format!("/upgrade {loc}"));
         preview.streaming = true;
         self.chat_history.push(preview);
         self.chat_scroll = 0;
         let preview_idx = Some(self.chat_history.len() - 1);
+        self.spawn_upgrade_gather(id, claim, loc, preview_idx);
+    }
+
+    /// Start one fact's gather (Wikidata / OpenAlex / arXiv, keyless) and park
+    /// it in `self.upgrade`; `poll_upgrade` takes it from there. Shared by the
+    /// single `/upgrade` and `/upgrade all` (3.24 ANSWER-E).
+    fn spawn_upgrade_gather(&mut self, id: Uuid, claim: String, loc: String, preview_idx: Option<usize>) {
+        let wd_cfg = self.cfg.research.wikidata.clone();
+        let sc_cfg = self.cfg.research.scholarly.clone();
+        let code = super::anachronism::language_code(&self.cfg);
+        let q = claim.clone();
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let _ = tx.send(upgrade::gather(wd_cfg, sc_cfg, q, code).await);
+        });
         self.upgrade = Some(UpgradeState { node_id: id, claim, query: loc, phase: UpgradePhase::Gather(rx), preview_idx });
         self.status_message = Some("upgrade: gathering structured evidence…".to_string());
+    }
+
+    /// 3.24 ANSWER-E — `/upgrade all [facts/path] [--max N] [--dry-run]`: the
+    /// single `/upgrade` over every `model` fact under the target (default the
+    /// whole Facts book), at most `--max` (default 25) this run, stopping early
+    /// when the session passes `research.session_budget_warn`. Prints the plan
+    /// first (and only the plan with `--dry-run`), then a table.
+    fn start_upgrade_all(&mut self, path: Option<&str>, max: Option<usize>, dry_run: bool) {
+        if self.upgrade.is_some() || self.upgrade_all.is_some() || self.stream_rx.is_some() {
+            self.status_message = Some("a response is already in flight".to_string());
+            return;
+        }
+        let max = max.unwrap_or(upgrade::DEFAULT_MAX);
+        let plan = match upgrade::plan(&self.store, &self.hierarchy, &self.fact_provenance, &self.cfg, path, max) {
+            Ok(p) => p,
+            Err(e) => {
+                self.status_message = Some(format!("/upgrade all: {e}"));
+                return;
+            }
+        };
+        let scope = plan.scope.clone();
+        if plan.candidates.is_empty() {
+            self.status_message = Some(format!("no model fact under `{scope}` — nothing to upgrade"));
+            return;
+        }
+        let plan_text = upgrade::render_plan(&plan);
+        if dry_run {
+            self.chat_history.push(ChatTurn::with_response(format!("/upgrade all {scope} --dry-run"), plan_text));
+            self.chat_scroll = 0;
+            self.status_message = Some(format!("dry run — {} judge call(s) would be made, nothing changed", plan.calls()));
+            return;
+        }
+        let mut preview = ChatTurn::new(format!("/upgrade all {scope}"));
+        preview.response = plan_text;
+        preview.streaming = true;
+        self.chat_history.push(preview);
+        self.chat_scroll = 0;
+        let preview_idx = self.chat_history.len() - 1;
+        self.upgrade_all = Some(UpgradeAllState {
+            scope,
+            queue: plan.candidates.into_iter().collect(),
+            rows: Vec::new(),
+            max: plan.max,
+            preview_idx,
+        });
+        self.advance_upgrade_all(None);
+    }
+
+    /// Start the next fact of `/upgrade all`, or finish the run: the queue is
+    /// empty, `--max` is reached, the session budget is passed, or `stopped`
+    /// names a provider failure.
+    fn advance_upgrade_all(&mut self, stopped: Option<String>) {
+        let budget = self.cfg.research.session_budget_warn;
+        let cost = self.session_cost;
+        let next = {
+            let Some(st) = self.upgrade_all.as_mut() else { return };
+            let stopped = stopped.or_else(|| {
+                (budget > 0.0 && cost > budget)
+                    .then(|| format!("session cost ~${cost:.3} passed the ${budget:.2} budget note (research.session_budget_warn)"))
+            });
+            match stopped {
+                Some(why) => Err(Some(why)),
+                None if st.rows.len() >= st.max => Err(None),
+                None => match st.queue.pop_front() {
+                    Some(c) => Ok((c, st.rows.len() + 1, st.max.min(st.rows.len() + 1 + st.queue.len()))),
+                    None => Err(None),
+                },
+            }
+        };
+        match next {
+            Ok((c, n, total)) => {
+                self.status_message = Some(format!("upgrade all: {n}/{total} — {}", c.path));
+                self.spawn_upgrade_gather(c.node, c.claim, c.path, None);
+            }
+            Err(why) => self.finish_upgrade_all(why),
+        }
+    }
+
+    /// Replace the `/upgrade all` preview with the table.
+    fn finish_upgrade_all(&mut self, stopped: Option<String>) {
+        let Some(st) = self.upgrade_all.take() else { return };
+        let t = upgrade::tally(&st.rows, st.queue.len());
+        let report = upgrade::render_report(&st.scope, &st.rows, &t, stopped.as_deref());
+        match self.chat_history.get_mut(st.preview_idx) {
+            Some(turn) => {
+                turn.response = report;
+                turn.streaming = false;
+            }
+            None => self.chat_history.push(ChatTurn::with_response(format!("/upgrade all {}", st.scope), report)),
+        }
+        self.chat_scroll = 0;
+        self.status_message = Some(format!(
+            "upgrade all: {} upgraded · {} no corroboration · {} contradicted · {} skipped",
+            t.upgraded, t.no_corroboration, t.contradicted, t.skipped
+        ));
+        self.maybe_warn_budget();
+    }
+
+    /// A provider failure ends the single `/upgrade` as "skipped" and stops a
+    /// `/upgrade all` run (the next call would fail the same way).
+    fn abort_upgrade(&mut self, why: &str) {
+        if self.upgrade_all.is_some() {
+            if let Some(up) = self.upgrade.take() {
+                if let Some(st) = self.upgrade_all.as_mut() {
+                    st.rows.push(upgrade::Row { node: up.node_id, path: up.query, outcome: upgrade::Outcome::Skipped(why.to_string()) });
+                }
+            }
+            self.finish_upgrade_all(Some(why.to_string()));
+        } else {
+            self.finish_upgrade(upgrade::Outcome::Skipped(why.to_string()));
+        }
     }
 
     /// Drive the `/upgrade` pipeline: gather → judge → (on corroboration) raise
@@ -2088,10 +2204,8 @@ impl ResearchApp {
             match res {
                 // BUG-5 — finalise the preview turn (not just drop state) so its
                 // spinner resolves instead of streaming forever.
-                Err(()) => self.finish_upgrade(None, "evidence gathering failed"),
-                Ok(ev) if ev.is_empty() => {
-                    self.finish_upgrade(None, "no structured source returned evidence about this fact")
-                }
+                Err(()) => self.finish_upgrade(upgrade::Outcome::Skipped("evidence gathering failed".to_string())),
+                Ok(ev) if ev.is_empty() => self.finish_upgrade(upgrade::no_evidence()),
                 Ok(ev) => {
                     let claim = self.upgrade.as_ref().unwrap().claim.clone();
                     self.start_upgrade_judge(&claim, &ev);
@@ -2104,17 +2218,19 @@ impl ResearchApp {
         // verdict (it could raise the tier on half the evidence).
         let preview_idx = self.upgrade.as_ref().and_then(|u| u.preview_idx);
         let mut done = false;
+        let mut usage = None;
         let mut aborted = false;
         let mut new_tokens = String::new();
-        if let Some(UpgradeState { phase: UpgradePhase::Judge { rx, buf }, .. }) = self.upgrade.as_mut() {
+        if let Some(UpgradeState { phase: UpgradePhase::Judge { rx, buf, .. }, .. }) = self.upgrade.as_mut() {
             loop {
                 match rx.try_recv() {
                     Ok(StreamMsg::Token(t)) => {
                         new_tokens.push_str(&t);
                         buf.push_str(&t);
                     }
-                    Ok(StreamMsg::Done(_)) => {
+                    Ok(StreamMsg::Done(u)) => {
                         done = true;
+                        usage = u;
                         break;
                     }
                     Ok(StreamMsg::Error(_)) | Err(mpsc::error::TryRecvError::Disconnected) => {
@@ -2135,20 +2251,31 @@ impl ResearchApp {
             }
         }
         if aborted {
-            self.finish_upgrade(None, "judge interrupted — not upgraded");
+            self.abort_upgrade("judge interrupted — not upgraded");
             return;
         }
         if !done {
             return;
         }
-        let buf = match self.upgrade.as_ref().map(|u| &u.phase) {
-            Some(UpgradePhase::Judge { buf, .. }) => buf.clone(),
+        let (buf, model, user, cand) = match self.upgrade.as_ref() {
+            Some(UpgradeState { phase: UpgradePhase::Judge { buf, model, user, .. }, node_id, claim, query, .. }) => (
+                buf.clone(),
+                model.clone(),
+                user.clone(),
+                upgrade::Candidate { node: *node_id, path: query.clone(), claim: claim.clone() },
+            ),
             _ => return,
         };
-        match pick_corroborator(&buf) {
-            Some(origin) => self.finish_upgrade(Some(origin), ""),
-            None => self.finish_upgrade(None, "no structured source corroborated the claim"),
+        // The judge call is a provider call like any other: it counts toward the
+        // session cost that gates `/upgrade all` (3.24 ANSWER-E).
+        let (cost, exact) = llm::cost_for(&self.cfg.cost, &model, usage, &user, &buf);
+        self.session_cost += cost;
+        self.session_cost_exact &= exact;
+        let outcome = upgrade::settle(&self.layout, &cand, upgrade::judgement(&buf), &self.thread.name);
+        if matches!(outcome, upgrade::Outcome::Upgraded(_)) {
+            self.fact_provenance = super::provenance::Provenance::load(&self.layout);
         }
+        self.finish_upgrade(outcome);
     }
 
     /// Spawn the `/upgrade` corroboration-judge over the gathered evidence.
@@ -2158,62 +2285,59 @@ impl ResearchApp {
         let ai = match crate::ai::AiClient::from_config(&self.cfg.llm) {
             Ok(a) => a,
             Err(_) => {
-                self.finish_upgrade(None, "no LLM provider for the judge");
+                self.abort_upgrade("no LLM provider for the judge");
                 return;
             }
         };
         let (model, _env) = match ai.resolve_provider(&self.cfg.llm, None) {
             Ok(m) => m,
             Err(_) => {
-                self.finish_upgrade(None, "LLM provider error");
+                self.abort_upgrade("LLM provider error");
                 return;
             }
         };
         let (lang, _note) = crate::prose::resolve_prose_language(None, &self.cfg.language);
         let language = super::extract::language_name(&lang);
-        let mut ev = String::new();
-        for (label, text) in evidence {
-            let body: String = text.chars().take(1200).collect();
-            ev.push_str(&format!("[{label}]\n{}\n\n", body.trim()));
-        }
-        let system = format!(
-            "You are checking whether INDEPENDENT structured sources CORROBORATE a claim from a writer's \
-             database. For EACH source below, judge from the source text alone: does it SUPPORT, \
-             CONTRADICT, or is it SILENT on the claim? Output one line per source:\n\
-             <source>: SUPPORTS | CONTRADICTS | SILENT — <short reason>\n\
-             Do not use outside knowledge. Write in {language}."
-        );
-        let user = format!("Claim:\n{claim}\n\nSources:\n{ev}");
-        let rx = spawn_chat_stream(ai.client.clone(), model.to_string(), Some(system), Vec::new(), user, llm::CATEGORY);
+        let (system, user) = upgrade::judge_prompts(claim, evidence, language);
+        let rx = spawn_chat_stream(ai.client.clone(), model.to_string(), Some(system), Vec::new(), user.clone(), llm::CATEGORY);
         if let Some(up) = self.upgrade.as_mut() {
-            up.phase = UpgradePhase::Judge { rx, buf: String::new() };
+            up.phase = UpgradePhase::Judge { rx, buf: String::new(), model: model.to_string(), user };
         }
         self.status_message = Some(format!("upgrade: judging {} source(s)…", evidence.len()));
     }
 
-    /// Finalise `/upgrade`: raise the fact's provenance tier on corroboration (the
-    /// text is never touched), or report it stays `model`.
-    fn finish_upgrade(&mut self, corroborator: Option<String>, note: &str) {
+    /// Finalise one `/upgrade`: the writes already happened in `upgrade::settle`
+    /// (the text is never touched); this reports. Inside `/upgrade all` the
+    /// outcome becomes a table row and the next fact starts.
+    fn finish_upgrade(&mut self, outcome: upgrade::Outcome) {
         let Some(up) = self.upgrade.take() else { return };
-        let (report, status) = match corroborator {
-            Some(origin) => {
-                let now = chrono::Utc::now().to_rfc3339();
-                let prov_err = super::provenance::Provenance::record(
-                    &self.layout,
-                    &up.node_id.to_string(),
-                    super::provenance::SourceRecord::new(&origin, "corroborated (was model)", &up.query, &self.thread.name, now),
-                )
-                .err();
-                self.fact_provenance = super::provenance::Provenance::load(&self.layout);
-                let warn = prov_err
-                    .map(|e| format!(" (warning: provenance not saved: {e})"))
-                    .unwrap_or_default();
+        if let Some(st) = self.upgrade_all.as_mut() {
+            let line = format!("  {} {}  {}\n", outcome.glyph(), up.query, outcome.describe());
+            st.rows.push(upgrade::Row { node: up.node_id, path: up.query, outcome });
+            let idx = st.preview_idx;
+            if let Some(t) = self.chat_history.get_mut(idx) {
+                t.response.push_str(&line);
+            }
+            self.advance_upgrade_all(None);
+            return;
+        }
+        let (report, status) = match &outcome {
+            upgrade::Outcome::Upgraded(origin) => (
+                format!("[/upgrade] ✓ corroborated by {origin} — provenance raised to `{origin}` (the fact text is unchanged)."),
+                format!("upgraded → {origin}"),
+            ),
+            upgrade::Outcome::Contradicted(why) => {
+                let tail = if why.is_empty() { String::new() } else { format!(" — {why}") };
                 (
-                    format!("[/upgrade] ✓ corroborated by {origin} — provenance raised to `{origin}` (the fact text is unchanged).{warn}"),
-                    format!("upgraded → {origin}"),
+                    format!("[/upgrade] ✗ a structured source contradicts the claim{tail}; stays `model`. A research_upgrade Output row marks the fact — /confront or /triangulate it."),
+                    "contradicted — not upgraded".to_string(),
                 )
             }
-            None => (format!("[/upgrade] — {note}; stays `model`. Verify it by hand, or /triangulate it."), "not upgraded".to_string()),
+            upgrade::Outcome::NoCorroboration(why) => (
+                format!("[/upgrade] — {why}; stays `model`. Verify it by hand, or /triangulate it."),
+                "not upgraded".to_string(),
+            ),
+            upgrade::Outcome::Skipped(why) => (format!("[/upgrade] — {why}; stays `model`."), "not upgraded".to_string()),
         };
         match up.preview_idx.and_then(|i| self.chat_history.get_mut(i)) {
             Some(turn) => {
@@ -8003,13 +8127,13 @@ mod completion_tests {
 /// `contains("SUPPORT")` check and raised a fact's tier with no corroboration.
 /// Contradiction is checked first.
 #[derive(PartialEq)]
-enum SupportVerdict {
+pub(super) enum SupportVerdict {
     Contradict,
     Support,
     Silent,
 }
 
-fn classify_support(line: &str) -> SupportVerdict {
+pub(super) fn classify_support(line: &str) -> SupportVerdict {
     let u = line.to_ascii_uppercase();
     // Inspect only the verdict clause: drop the `<source>:` prefix and the
     // reason after the separator (em-dash or ` - `).
@@ -8031,36 +8155,14 @@ fn classify_support(line: &str) -> SupportVerdict {
 
 /// R5-E — from the `/upgrade` corroboration judgement, the origin tier of the
 /// best corroborating source (highest tier that SUPPORTS with **no** source
-/// CONTRADICTING), or `None`. Priority: wikidata > openalex > arxiv.
+/// CONTRADICTING), or `None`. Priority: wikidata > openalex > arxiv. Since 3.24
+/// (ANSWER-E) the parser lives in `upgrade::judgement`, shared with the bulk run.
+#[cfg(test)]
 fn pick_corroborator(buf: &str) -> Option<String> {
-    let mut supports: Vec<&str> = Vec::new();
-    let mut any_contradict = false;
-    for line in buf.lines() {
-        // Detect the source from the name prefix (before `:`), not the reason
-        // text — a reason may *mention* another source.
-        let u = line.to_ascii_uppercase();
-        let source_part = u.splitn(2, ':').next().unwrap_or(&u);
-        match classify_support(line) {
-            SupportVerdict::Contradict => any_contradict = true,
-            SupportVerdict::Support => {
-                if source_part.contains("WIKIDATA") {
-                    supports.push("wikidata");
-                } else if source_part.contains("OPENALEX") {
-                    supports.push("openalex");
-                } else if source_part.contains("ARXIV") {
-                    supports.push("arxiv");
-                }
-            }
-            SupportVerdict::Silent => {}
-        }
+    match super::upgrade::judgement(buf) {
+        super::upgrade::Judgement::Corroborated(o) => Some(o),
+        _ => None,
     }
-    if any_contradict {
-        return None;
-    }
-    ["wikidata", "openalex", "arxiv"]
-        .into_iter()
-        .find(|tier| supports.contains(tier))
-        .map(str::to_string)
 }
 
 /// R3-E — parse the triangulation judge's output into a one-line verdict and a

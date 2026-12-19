@@ -91,6 +91,11 @@ pub mod kinds {
     /// it cites. One Warning row per link, anchored to the paragraph; Enter
     /// opens the fact card (`metadata.cited_paragraph` / `target_paragraph`).
     pub const RESEARCH_DRIFT: &str = "research_drift";
+    /// RESRCH-ANSWER (3.24, ANSWER-E) — `/upgrade all` asked the structured
+    /// sources about a `model` fact and one of them contradicts it. One Warning
+    /// row per fact, anchored to the fact; Enter jumps to it. The fact keeps
+    /// its `model` tier.
+    pub const RESEARCH_UPGRADE: &str = "research_upgrade";
     /// LOCI (1.6.19+) — a `Ctrl+V c` locus-lint finding: an `@key[locus]` in the
     /// open paragraph whose reference does not match its source's scheme.
     /// Deterministic; anchored to the paragraph; always a Warning.

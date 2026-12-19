@@ -1186,8 +1186,9 @@ pub enum Command {
         "list_threads", "export_thread", "import", "sync", "batch", "agentic", "snowball", "bibliography",
         "gutenberg", "archive", "wikisource", "bible", "quran", "bookofmormon", "contradict", "converge",
         "socrates", "report", "cite", "uncite", "used", "unsupported", "stale", "questions_from", "event",
-        "about", "reindex_mentions", "deadsources", "drift", "anachronism", "check",
+        "about", "reindex_mentions", "deadsources", "drift", "anachronism", "check", "upgrade",
     ]))]
+    #[command(group = clap::ArgGroup::new("plan_modes").multiple(true).args(["drift", "upgrade"]))]
     Research {
         /// Open (or create) a named research thread. Without it: the thread
         /// picker (>1 thread) or the `default` thread (0–1).
@@ -1324,9 +1325,9 @@ pub enum Command {
         /// link the judge finds still supported.
         #[arg(long, requires = "drift")]
         auto_clear: bool,
-        /// With `--drift`: list the paragraphs and links that would be judged,
-        /// make no provider call, change nothing.
-        #[arg(long, requires = "drift")]
+        /// With `--drift` / `--upgrade`: print the plan (what would be judged
+        /// and how many provider calls), make no call, change nothing.
+        #[arg(long, requires = "plan_modes")]
         dry_run: bool,
         /// 3.24 RESRCH-ANSWER — `/anachronism` from the shell: date every
         /// paragraph under a book, a `book/chapter`, or `all` from the Timeline
@@ -1366,6 +1367,21 @@ pub enum Command {
         /// With `--check`: fail when more contradiction / tension edges are open.
         #[arg(long, requires = "check", value_name = "N")]
         max_contradictions: Option<usize>,
+        /// 3.24 RESRCH-ANSWER — `/upgrade all` from the shell: for every
+        /// `model`-origin fact under the Facts book (`all`) or a Facts path,
+        /// gather what Wikidata / OpenAlex / arXiv say about the claim, ask the
+        /// judge whether a source corroborates it, and raise the fact's
+        /// provenance tier when one does and none contradicts. The fact text is
+        /// never changed. One judge call per fact, at most `--max` (default
+        /// 25). Prints a table: upgraded / no corroboration / contradicted /
+        /// skipped; contradicted facts get a `research_upgrade` Output row.
+        /// `--dry-run` lists the facts and the call count; `--json` for
+        /// scripts. Exits non-zero when a fact was contradicted.
+        #[arg(long, value_name = "all|PATH", num_args = 0..=1, default_missing_value = "all")]
+        upgrade: Option<String>,
+        /// With `--upgrade`: judge at most N facts this run (default 25).
+        #[arg(long, requires = "upgrade", value_name = "N")]
+        max: Option<usize>,
         /// 3.23 RESRCH-LOOP — write a `--batch` questions file from the manuscript:
         /// one `Is it true that "<sentence>"?` per claim-bearing sentence under a
         /// book, a `book/chapter`, or `all`, each `→ facts/<book>/<chapter>` so the
@@ -7525,6 +7541,8 @@ impl Cli {
                 max_stale,
                 max_dead,
                 max_contradictions,
+                upgrade,
+                max,
             } => crate::research::run(
                 &project,
                 crate::research::ResearchInvocation {
@@ -7577,6 +7595,8 @@ impl Cli {
                     max_stale,
                     max_dead,
                     max_contradictions,
+                    upgrade,
+                    max,
                 },
             )
             .map_err(Into::into),
@@ -7995,6 +8015,13 @@ mod research_mode_tests {
         assert!(Cli::try_parse_from(["inkhaven", "research", "--max-stale", "3"]).is_err());
         assert!(Cli::try_parse_from(["inkhaven", "research", "--check", "--drift"]).is_err());
         assert!(Cli::try_parse_from(["inkhaven", "research", "--auto-clear"]).is_err());
+        // 3.24 ANSWER-E — `--upgrade` is a mode; `--max` needs it; `--dry-run` takes either plan mode.
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--upgrade"]).is_ok());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--upgrade", "facts/harbor", "--max", "5", "--dry-run", "--json"]).is_ok());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--upgrade", "--drift"]).is_err());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--max", "5"]).is_err());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--dry-run"]).is_err());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--check", "--dry-run"]).is_err());
     }
 }
 
