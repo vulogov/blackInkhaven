@@ -212,9 +212,17 @@ pub(crate) fn record_findings(store: &Store, layout: &ProjectLayout, c: &DriftCa
             Some(Relation { label: l.fact_path.clone(), stance, reason: lv.reason.clone() })
         })
         .collect();
-    if !against.is_empty() {
-        let edges = contradiction::confront_stance_edges(c.paragraph, &against);
-        store.replace_edges(&[], &edges)?;
+    // Every link that got a verdict is re-judged: its earlier Judged stance
+    // edges go, the against-edges come back. Append-only writes made
+    // `open contradictions` grow by one per run (3.24 stability).
+    let judged_labels: Vec<String> = v
+        .iter()
+        .filter(|lv| lv.verdict != Verdict::Unjudged)
+        .filter_map(|lv| c.links.get(lv.link).map(|l| l.fact_path.clone()))
+        .collect();
+    let edges = contradiction::confront_stance_edges(c.paragraph, &against);
+    if !judged_labels.is_empty() || !edges.is_empty() {
+        store.replace_judged_edges_for(c.paragraph, &judged_labels, &edges)?;
     }
     let contradicted: Vec<&LinkVerdict> = v.iter().filter(|lv| lv.verdict == Verdict::Contradicted).collect();
     if contradicted.is_empty() {
@@ -378,7 +386,8 @@ pub(crate) fn render_report(scope: &str, judged: &[Judged], pending_clears: Opti
 }
 
 /// `inkhaven research --drift [scope] [--auto-clear] [--dry-run] [--json]`.
-/// Exits non-zero when a link contradicts (the `--deadsources` convention).
+/// Exits 1 when a link contradicts (the `--deadsources` convention) and 2
+/// when a provider failure stopped the run before every paragraph was judged.
 pub(crate) fn drift_cli(
     layout: &ProjectLayout,
     cfg: &Config,
@@ -411,11 +420,21 @@ pub(crate) fn drift_cli(
     let (lang, _note) = crate::prose::resolve_prose_language(None, &cfg.language);
     let language = super::extract::language_name(&lang);
     let mut judged = Vec::with_capacity(cands.len());
+    let total = cands.len();
+    let mut stopped: Option<String> = None;
     for c in cands {
         let (system, user) = c.prompts(language);
         eprintln!("judging {} ({} link{})…", c.path, c.links.len(), if c.links.len() == 1 { "" } else { "s" });
-        let reply = crate::ai::stream::collect_blocking(ai.client.clone(), model.to_string(), Some(system), user)
-            .map_err(|e| anyhow!("judge {}: {e}", c.path))?;
+        // A provider failure ends the run but keeps the report: edges, Output
+        // rows and (with --auto-clear) cleared flags of the paragraphs already
+        // judged are on disk, and a script must see which ones.
+        let reply = match crate::ai::stream::collect_blocking(ai.client.clone(), model.to_string(), Some(system), user) {
+            Ok(r) => r,
+            Err(e) => {
+                stopped = Some(format!("judge {}: {e} — {} of {total} paragraph(s) judged", c.path, judged.len()));
+                break;
+            }
+        };
         let v = verdicts(&reply, &c);
         record_findings(store, layout, &c, &v)?;
         let cleared = if auto_clear { clear_supported(store, &c, &v)? } else { Vec::new() };
@@ -423,12 +442,18 @@ pub(crate) fn drift_cli(
     }
     let t = tally(&judged);
     if json {
-        println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "scope": scope, "paragraphs": judged, "tally": t }))?);
+        println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "scope": scope, "paragraphs": judged, "tally": t, "stopped": stopped }))?);
     } else {
         print!("{}", render_report(scope, &judged, None));
+        if let Some(why) = &stopped {
+            println!("Stopped early: {why}. Run again to judge the rest.");
+        }
     }
     if t.contradicted > 0 {
         std::process::exit(1);
+    }
+    if stopped.is_some() {
+        std::process::exit(2);
     }
     Ok(())
 }

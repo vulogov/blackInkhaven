@@ -34,6 +34,8 @@ pub(crate) const OK_TAG: &str = "anachronism-ok";
 pub(crate) const CACHE_TTL_DAYS: i64 = 90;
 /// Wikidata lookups per run; the rest are reported as pending.
 pub(crate) const MAX_LOOKUPS: usize = 60;
+/// Network failures in a row that end a lookup run (offline, throttled).
+const MAX_CONSECUTIVE_ERRORS: usize = 3;
 const CURATED: &str = include_str!("anachronism_terms.txt");
 
 // ───────────────────────── terms ─────────────────────────
@@ -54,7 +56,7 @@ impl TermSource {
             TermSource::Curated => "curated",
             TermSource::Project => "anachronism.hjson",
             TermSource::Glossary => "glossary",
-            TermSource::Roster => "cast",
+            TermSource::Roster => "places",
             TermSource::World => "world",
             TermSource::Phrase => "phrase",
         }
@@ -134,7 +136,9 @@ impl AllowList {
     }
 
     fn allows(&self, key: &str) -> bool {
-        self.allow.iter().any(|a| a.trim().eq_ignore_ascii_case(key))
+        // Keys are Unicode-lowercased; `Łódź` in the allowlist must match.
+        let key = key.to_lowercase();
+        self.allow.iter().any(|a| a.trim().to_lowercase() == key)
     }
 }
 
@@ -174,10 +178,11 @@ impl Vocabulary {
                 put(s, TermSource::Glossary, None);
             }
         }
-        for tag in [crate::store::SYSTEM_TAG_CHARACTERS, crate::store::SYSTEM_TAG_PLACES] {
-            for (_, name) in crate::continuity_intel::introduce::roster(h, tag) {
-                put(&name, TermSource::Roster, None);
-            }
+        // The Places roster only: a character's name can only be dated by a
+        // namesake (a town, a ship, a company called `Victoria`), never by the
+        // character, so cast names are not looked up at all.
+        for (_, name) in crate::continuity_intel::introduce::roster(h, crate::store::SYSTEM_TAG_PLACES) {
+            put(&name, TermSource::Roster, None);
         }
         if let Ok(raw) = std::fs::read_to_string(layout.root.join("world.hjson")) {
             if let Ok(def) = crate::world::types::WorldDefinition::from_hjson(&raw) {
@@ -427,6 +432,19 @@ impl Plan {
         keys.into_iter().collect()
     }
 
+    /// The keys of the undated terms in the plan (the ones Wikidata answers for).
+    pub(crate) fn term_keys(&self) -> BTreeSet<String> {
+        let mut keys = BTreeSet::new();
+        for c in &self.candidates {
+            for t in &c.terms {
+                if t.year.is_none() {
+                    keys.insert(t.key.clone());
+                }
+            }
+        }
+        keys
+    }
+
     pub(crate) fn term_count(&self) -> usize {
         let mut keys: BTreeSet<&str> = BTreeSet::new();
         for c in &self.candidates {
@@ -457,7 +475,7 @@ pub(crate) fn plan(
 ) -> std::result::Result<Plan, String> {
     if !real_world_calendar(cfg) {
         return Err(format!(
-            "the Timeline calendar is `{}`, not `gregorian` — a fictional calendar has no real-world dates to meet (timeline.calendar.preset)",
+            "the Timeline calendar is `{}`, {NOT_GREGORIAN} — a fictional calendar has no real-world dates to meet (timeline.calendar.preset)",
             cfg.timeline.calendar.preset.trim()
         ));
     }
@@ -630,7 +648,9 @@ pub(crate) fn compare(plan: &Plan, cache: &Cache, now: chrono::DateTime<chrono::
     }
     out.pending = pending.into_iter().collect();
     out.undated_terms = undated.len();
-    out.from_cache = cached.len().saturating_sub(looked_up);
+    // Dated entries that were already in the cache before this run looked
+    // anything up (a miss is a cache entry too, so count hits and misses).
+    out.from_cache = plan.term_keys().iter().filter(|k| cache.get(k, now).is_some()).count().saturating_sub(looked_up);
     out.findings.sort_by(|a, b| (a.kind != FindingKind::Hit).cmp(&(b.kind != FindingKind::Hit)).then(a.path.cmp(&b.path)).then(a.term.cmp(&b.term)));
     out
 }
@@ -646,13 +666,28 @@ pub(crate) async fn resolve(
 ) -> (usize, Vec<String>) {
     let mut errors = Vec::new();
     let mut n = 0;
-    for key in pending.into_iter().take(MAX_LOOKUPS) {
+    let mut consecutive = 0usize;
+    let total = pending.len().min(MAX_LOOKUPS);
+    for (i, key) in pending.into_iter().take(MAX_LOOKUPS).enumerate() {
         match super::wikidata::fetch_dates(wd.clone(), key.clone(), language.clone()).await {
             Ok(dated) => {
                 cache.put(&key, dated, chrono::Utc::now());
                 n += 1;
+                consecutive = 0;
             }
-            Err(e) => errors.push(format!("{key}: {e}")),
+            Err(e) => {
+                errors.push(format!("{key}: {e}"));
+                consecutive += 1;
+                // Offline or throttled: three failures in a row end the run
+                // rather than waiting out a timeout per remaining term.
+                if consecutive >= MAX_CONSECUTIVE_ERRORS {
+                    let left = total - i - 1;
+                    if left > 0 {
+                        errors.push(format!("stopped after {consecutive} consecutive failures — {left} term(s) not looked up; run again when Wikidata is reachable"));
+                    }
+                    break;
+                }
+            }
         }
     }
     (n, errors)
@@ -794,20 +829,33 @@ fn finding_json(f: &Finding) -> serde_json::Value {
     })
 }
 
+/// The fragment every "the calendar is not gregorian" plan error carries.
+pub(crate) const NOT_GREGORIAN: &str = "not `gregorian`";
+
+/// Does a `plan` error mean the check does not apply here (fictional
+/// calendar), as opposed to a broken allowlist or an unknown scope?
+pub(crate) fn is_not_applicable(err: &str) -> bool {
+    err.contains(NOT_GREGORIAN)
+}
+
 /// The whole run, synchronous: plan, look up what the cache lacks, compare.
 /// Used headless; the TUI splits it around a spawned lookup.
 pub(crate) fn anachronism_cli(layout: &ProjectLayout, cfg: &Config, store: &Store, scope: &str, json: bool) -> Result<()> {
     let h = Hierarchy::load(store).map_err(|e| anyhow!("{e}"))?;
     let plan = match plan(store, layout, &h, cfg, scope) {
         Ok(p) => p,
-        Err(e) => {
+        // A fictional calendar is a clean skip (exit 0 — a hook on a fantasy
+        // project must stay green); a bad allowlist or an unknown scope is an
+        // error (exit 1), not a silently green gate.
+        Err(e) if is_not_applicable(&e) => {
             if json {
                 println!("{}", serde_json::json!({ "scope": scope, "skipped": e }));
-                return Ok(());
+            } else {
+                println!("anachronism: {e}");
             }
-            println!("anachronism: {e}");
             return Ok(());
         }
+        Err(e) => return Err(anyhow!("anachronism: {e}")),
     };
     let mut cache = Cache::load(layout);
     let now = chrono::Utc::now();
@@ -993,6 +1041,8 @@ mod tests {
         let a: AllowList = serde_hjson::from_str("{\n  allow: [\n    \"telephone\"\n    \"Royal Navy\"\n  ]\n  terms: [\n    { term: \"steam tram\", year: 1873 }\n  ]\n}").unwrap();
         assert!(a.allows("Telephone"));
         assert!(!a.allows("railway"));
+        let u: AllowList = serde_hjson::from_str("{ allow: [ \"Łódź\" ] }").unwrap();
+        assert!(u.allows("łódź"), "allowlist case folding must be Unicode, not ASCII");
         assert_eq!(a.terms[0].year, 1873);
     }
 

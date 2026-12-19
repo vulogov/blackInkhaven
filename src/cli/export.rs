@@ -38,7 +38,7 @@ pub fn run(
     // 3.24 ANSWER-B — the cited facts that ride along with the prose. The flag
     // wins over `export.citations`; `off` builds nothing and changes nothing.
     let mode = CitationPlan::resolve_mode(citations, &cfg).map_err(Error::Store)?;
-    let plan = CitationPlan::build(&store, &layout, &h, &cfg, mode, strict_citations || cfg.export.strict_citations)
+    let plan = CitationPlan::build(&store, &layout, &h, &cfg, mode, strict_citations || cfg.export.strict_citations, scope.root_id)
         .map_err(|e| Error::Store(format!("citations: {e:#}")))?;
     if plan.is_on() {
         eprintln!("{}", plan.summary());

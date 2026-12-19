@@ -529,13 +529,17 @@ A knowledge base decays; these tend it.
   `model` fact** under the Facts book (or a chapter / fact path), in tree order, at most `--max` per run
   (default 25). The plan prints first — the facts, the judge-call count, the sources enabled — and
   `--dry-run` stops there; otherwise each fact's line is appended as it is judged and the turn ends as a
-  table: *upgraded / no corroboration / contradicted / skipped*. The run also stops early when the
-  session cost passes `research.session_budget_warn` (the note that is only informative elsewhere is a
-  hard stop here, since nobody is watching a bulk run); facts not reached count as skipped, and the
-  report says to run again. A provider failure stops the run too — the next call would fail the same
-  way. Gathering is keyless network; the one provider call per fact is the judge. From the shell:
-  `inkhaven research --upgrade [all|facts/path] [--max N] [--dry-run] [--json]` prints the same table
-  and exits non-zero when a fact was contradicted, so an overnight re-grounding can run from cron.
+  table: *upgraded / no corroboration / contradicted / skipped*. In the research TUI the run also
+  stops early when the session cost passes `research.session_budget_warn` (the note that is only
+  informative elsewhere is a hard stop here, since nobody is watching a bulk run); facts not reached
+  count as skipped, and the report says to run again. A provider failure stops the run too — the
+  next call would fail the same way. Gathering is keyless network; the one provider call per fact is
+  the judge. From the shell: `inkhaven research --upgrade [all|facts/path] [--max N] [--dry-run]
+  [--json]` prints the same table (bounded by `--max` only — the shell keeps no session cost) and
+  exits **1** when a fact was contradicted and **2** when a provider failure stopped the run, so an
+  overnight re-grounding can run from cron without an outage reading as a clean pass. A malformed
+  `/upgrade all …` (a bad `--max`, an unknown flag) shows the usage line; it is never sent to the
+  provider as a question.
 - **`/stale [days]`** lists your **`model` / `web`** facts older than *N* days (default 90) — the ones
   whose grounding may have drifted — so you can re-verify or `/upgrade` them. Read-only. (R5-F.) Since
   3.23 the same reply has a second half — the manuscript paragraphs whose citations predate the text
@@ -804,8 +808,11 @@ research assistant.
   while the first call runs, and a provider error stops the run with what was judged so far and
   nothing cleared. From the shell: **`inkhaven research --drift [scope]`** judges and reports;
   **`--auto-clear`** also refreshes the still-supported links; **`--dry-run`** prints the plan and
-  makes no call; `--json` for scripts. It exits non-zero when any link contradicts, so it can sit in
-  a pre-push hook beside `--deadsources`.
+  makes no call; `--json` for scripts. It exits **1** when any link contradicts, so it can sit in
+  a pre-push hook beside `--deadsources`, and **2** when a provider failure stopped it part-way —
+  the report (and the JSON's `stopped`) still lists the paragraphs already judged, whose findings
+  and, with `--auto-clear`, cleared flags are on disk. Re-judging a link replaces its earlier
+  stance edges, so a contradiction that is fixed and judged again clears from `--check`'s count.
 - **Endnotes on export — the evidence leaves with the prose.** `inkhaven export <format>
   --citations footnotes|endnotes|keys` (or `export.citations` in `inkhaven.hjson`, default `off`)
   attaches each paragraph's cited facts: one `#footnote[…]` per fact, or superscript markers and a
@@ -821,12 +828,15 @@ research assistant.
   a chapter with no dated event is listed once under *Undated (skipped)*. Year-precision events
   carry ±1 year. Only a **`gregorian`** Timeline calendar takes part — a fictional calendar is
   refused in one line, since its years meet no real-world dates. The paragraph's **nouns** are the
-  Glossary terms and synonyms, the Characters and Places rosters, the World's declared places,
-  bare capitalised multi-word phrases (`Royal Navy`, `Great Western Railway`), and a curated
-  technology list shipped with the binary (`telephone` 1876, `railway` 1825, `aspirin` 1899, …;
+  Glossary terms and synonyms, the Places roster (not the cast — a character's name can only be
+  dated by a namesake town or ship, never by the character), the World's declared places, bare
+  capitalised multi-word phrases (`Royal Navy`, `Great Western Railway`), and a curated
+  technology list shipped with the binary (`telephone` 1876, `railway` 1803, `aspirin` 1899, …;
   `inkhaven anachronism-list` prints it). Curated terms carry their year; everything else is dated
   by Wikidata's inception / invention / earliest-record claims — only an entity whose label
-  **equals** the term is accepted, so a fuzzy best match never dates the wrong thing — and the
+  **equals** the term is accepted, so a fuzzy best match is never used; a namesake with the same
+  label still can be (a glossary term `Victoria` meets the Australian state), which is what the
+  allowlist is for — and the
   answer, hit or miss, is cached in `.inkhaven/anachronism-cache.json` for 90 days (at most 60
   lookups per run; the rest are reported as pending). A term whose earliest year is later than
   the scene is a **hit** — `harbor/arrival/quay  "telephone" — first in 1876 (curated), scene

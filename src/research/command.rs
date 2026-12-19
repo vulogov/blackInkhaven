@@ -54,6 +54,9 @@ pub(super) enum Command {
     /// `/upgrade all [facts/path] [--max N] [--dry-run]` — the same re-grounding
     /// over every `model` fact under the target (3.24 RESRCH-ANSWER, ANSWER-E).
     UpgradeAll { path: Option<String>, max: Option<usize>, dry_run: bool },
+    /// A command whose arguments did not parse: the usage line to show. Never
+    /// falls through to the provider as a question.
+    Usage(String),
     /// `/stale [days]` — list `model`/`web` facts older than N days (R5-F).
     Stale(Option<String>),
     /// `/drift [book|book/chapter|all]` — re-judge the flagged citations in
@@ -271,29 +274,41 @@ fn arrow_tail(s: &str) -> Option<String> {
 }
 
 /// Parse `/command …`. Returns `None` for non-command input (no leading `/`).
+const UPGRADE_ALL_USAGE: &str = "usage: /upgrade all [facts/path] [--max N] [--dry-run]";
+
 /// `/upgrade all [facts/path] [--max N] [--dry-run]`: the first word is `all`;
-/// the rest is flags and at most one path. A bad `--max` is a parse failure.
-fn parse_upgrade_all(rest: &str) -> Option<Command> {
+/// the rest is flags and at most one path. A bad `--max`, an unknown flag or a
+/// second path is a `Usage` command (shown, never sent to the provider).
+fn parse_upgrade_all(rest: &str) -> Command {
+    let usage = || Command::Usage(UPGRADE_ALL_USAGE.to_string());
     let mut words = rest.split_whitespace();
-    let _all = words.next()?;
+    let _all = words.next();
     let mut path = None;
     let mut max = None;
     let mut dry_run = false;
     while let Some(w) = words.next() {
-        match w {
-            "--dry-run" | "--dry" => dry_run = true,
-            "--max" => max = Some(words.next()?.parse::<usize>().ok()?),
-            _ if w.starts_with("--max=") => max = Some(w["--max=".len()..].parse::<usize>().ok()?),
-            _ if w.starts_with("--") => return None,
+        let n = match w {
+            "--dry-run" | "--dry" => {
+                dry_run = true;
+                continue;
+            }
+            "--max" => words.next().and_then(|v| v.parse::<usize>().ok()),
+            _ if w.starts_with("--max=") => w["--max=".len()..].parse::<usize>().ok(),
+            _ if w.starts_with("--") => return usage(),
             _ => {
                 if path.is_some() {
-                    return None;
+                    return usage();
                 }
                 path = Some(w.to_string());
+                continue;
             }
+        };
+        match n {
+            Some(n) if n > 0 => max = Some(n),
+            _ => return usage(),
         }
     }
-    Some(Command::UpgradeAll { path, max, dry_run })
+    Command::UpgradeAll { path, max, dry_run }
 }
 
 pub(super) fn parse(input: &str) -> Option<Command> {
@@ -332,7 +347,7 @@ pub(super) fn parse(input: &str) -> Option<Command> {
         "gaps" => Command::Gaps(rest.to_string()),
         "bibliography" | "bib" => Command::Bibliography,
         "upgrade" => match rest.split_whitespace().next() {
-            Some(first) if first.eq_ignore_ascii_case("all") => parse_upgrade_all(rest)?,
+            Some(first) if first.eq_ignore_ascii_case("all") => parse_upgrade_all(rest),
             _ => Command::Upgrade(if rest.is_empty() { None } else { Some(rest.to_string()) }),
         },
         "stale" => Command::Stale(if rest.is_empty() { None } else { Some(rest.to_string()) }),
@@ -493,9 +508,10 @@ mod tests {
             Command::UpgradeAll { path: Some("facts/harbor".into()), max: Some(5), dry_run: true }
         );
         assert_eq!(parse("/upgrade ALL --max=3").unwrap(), Command::UpgradeAll { path: None, max: Some(3), dry_run: false });
-        assert!(parse("/upgrade all --max x").is_none());
-        assert!(parse("/upgrade all --bogus").is_none());
-        assert!(parse("/upgrade all a b").is_none());
+        // A malformed bulk form is a usage line, never a question for the provider.
+        for bad in ["/upgrade all --max x", "/upgrade all --max", "/upgrade all --max 0", "/upgrade all --bogus", "/upgrade all a b"] {
+            assert!(matches!(parse(bad).unwrap(), Command::Usage(u) if u.starts_with("usage: /upgrade all")), "{bad}");
+        }
         assert_eq!(parse("/upgrade facts/harbor/allusion").unwrap(), Command::Upgrade(Some("facts/harbor/allusion".into())));
         assert_eq!(parse("/stale 30").unwrap(), Command::Stale(Some("30".into())));
         assert_eq!(parse("/drift").unwrap(), Command::Drift(None));

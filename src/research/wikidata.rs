@@ -59,6 +59,9 @@ pub(super) async fn fetch(cfg: WikidataConfig, query: String, language: String) 
         .json()
         .await
         .map_err(|e| anyhow!("wikidata search decode: {e}"))?;
+    if let Some(e) = api_error(&search) {
+        return Err(anyhow!("wikidata search: {e}"));
+    }
     let qid = search
         .get("search")
         .and_then(|s| s.as_array())
@@ -172,6 +175,9 @@ pub(super) async fn fetch_dates(
         .json()
         .await
         .map_err(|e| anyhow!("wikidata search decode: {e}"))?;
+    if let Some(e) = api_error(&search) {
+        return Err(anyhow!("wikidata search: {e}"));
+    }
     let hits = exact_search_hits(&search, &query);
     if hits.is_empty() {
         return Ok(None);
@@ -195,6 +201,9 @@ pub(super) async fn fetch_dates(
         .json()
         .await
         .map_err(|e| anyhow!("wikidata entity decode: {e}"))?;
+    if let Some(e) = api_error(&entities) {
+        return Err(anyhow!("wikidata entity: {e}"));
+    }
     let mut first: Option<super::anachronism::Dated> = None;
     for (qid, label) in &hits {
         let Some(entity) = entities.get("entities").and_then(|e| e.get(qid)) else { continue };
@@ -207,6 +216,17 @@ pub(super) async fn fetch_dates(
         }
     }
     Ok(first)
+}
+
+/// The MediaWiki API answers HTTP 200 with `{"error": {"code": …, "info": …}}`
+/// when throttled (`ratelimited`, `maxlag`) or misused; a reply like that must
+/// not be read as "no such entity" — the anachronism cache would keep that
+/// miss for 90 days.
+fn api_error(json: &Json) -> Option<String> {
+    let e = json.get("error")?;
+    let code = e.get("code").and_then(|c| c.as_str()).unwrap_or("error");
+    let info = e.get("info").and_then(|c| c.as_str()).unwrap_or("");
+    Some(if info.is_empty() { code.to_string() } else { format!("{code}: {info}") })
 }
 
 /// Every search result whose label or matched alias equals `query`, in

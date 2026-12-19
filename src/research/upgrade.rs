@@ -431,7 +431,9 @@ pub(crate) fn json_report(scope: &str, rows: &[Row], t: &Tally, stopped: Option<
 }
 
 /// `inkhaven research --upgrade [all|PATH] [--max N] [--dry-run] [--json]`.
-/// Exits non-zero when a fact was contradicted (the `--drift` convention).
+/// Exits 1 when a fact was contradicted (the `--drift` convention) and 2 when
+/// the run stopped early on a provider failure — cron must not read a judge
+/// outage as a clean pass.
 pub(crate) fn upgrade_cli(layout: &ProjectLayout, cfg: &Config, store: &Store, target: &str, max: usize, dry_run: bool, json: bool) -> Result<()> {
     let h = Hierarchy::load(store).map_err(|e| anyhow!("{e}"))?;
     let prov = Provenance::load(layout);
@@ -484,6 +486,9 @@ pub(crate) fn upgrade_cli(layout: &ProjectLayout, cfg: &Config, store: &Store, t
     }
     if t.contradicted > 0 {
         std::process::exit(1);
+    }
+    if stopped.is_some() {
+        std::process::exit(2);
     }
     Ok(())
 }

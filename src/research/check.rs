@@ -35,7 +35,8 @@ pub(crate) enum Basis {
     Live,
     /// Read from a cache written earlier (`checked_at` says when).
     Cached { checked_at: String },
-    /// No cache and no probe: the count is unknown, reported as 0.
+    /// No cache and no probe: web sources were not checked; the count is the
+    /// `document` files found missing on disk (an immediate check, no network).
     Unknown,
     /// The scan does not apply (fictional calendar, no external sources).
     NotApplicable { why: String },
@@ -193,7 +194,7 @@ pub(crate) fn run(layout: &ProjectLayout, cfg: &Config, store: &Store, probe: bo
 }
 
 fn short_reason(why: &str) -> String {
-    if why.contains("not `gregorian`") {
+    if super::anachronism::is_not_applicable(why) {
         "fictional calendar".to_string()
     } else {
         why.split(" — ").next().unwrap_or(why).to_string()

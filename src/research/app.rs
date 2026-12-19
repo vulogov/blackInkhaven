@@ -264,6 +264,8 @@ struct DriftCall {
     candidate: drift::DriftCandidate,
     rx: mpsc::UnboundedReceiver<StreamMsg>,
     buf: String,
+    model: String,
+    user: String,
 }
 
 /// The confirm step after a `/drift` run (decision D4): still-supported links
@@ -763,6 +765,7 @@ impl ResearchApp {
             || self.upgrade.is_some()
             || self.upgrade_all.is_some()
             || self.drift.is_some()
+            || self.drift_review.is_some()
             || self.anachronism.is_some()
             || self.fc_confirm.is_some()
             || self.refute_confirm.is_some()
@@ -773,7 +776,14 @@ impl ResearchApp {
     /// streams at a time: a second `stream_rx` assignment would orphan the
     /// first turn (`streaming = true` forever, never saved to the thread).
     fn answer_in_flight(&self) -> bool {
-        self.stream_rx.is_some() || self.web.is_some() || self.triangulate.is_some()
+        self.stream_rx.is_some()
+            || self.web.is_some()
+            || self.triangulate.is_some()
+            // The judge workers stream too; a question over them would race
+            // for the status line and double the spend.
+            || self.drift.is_some()
+            || self.upgrade.is_some()
+            || self.upgrade_all.is_some()
     }
 
     /// 3.23 — a `/web` or `/triangulate` gather finished while another answer
@@ -1235,6 +1245,7 @@ impl ResearchApp {
             Command::Unknown(name) => {
                 self.status_message = Some(format!("unknown command: /{name}"));
             }
+            Command::Usage(usage) => self.status_message = Some(usage),
             Command::Fact { prompt, path } => {
                 self.start_extraction(TargetBook::Facts, prompt, path, "/fact")
             }
@@ -1798,6 +1809,10 @@ impl ResearchApp {
             self.status_message = Some("drift: a run is still in progress (y / n to finish the review)".to_string());
             return;
         }
+        if self.stream_rx.is_some() || self.upgrade.is_some() || self.upgrade_all.is_some() {
+            self.status_message = Some("a response is already in flight".to_string());
+            return;
+        }
         let scope = arg.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("all").to_string();
         let cands = match drift::candidates(&self.store, &self.layout, &self.hierarchy, &scope) {
             Ok(c) => c,
@@ -1859,7 +1874,7 @@ impl ResearchApp {
         let (lang, _note) = crate::prose::resolve_prose_language(None, &self.cfg.language);
         let language = super::extract::language_name(&lang);
         let (system, user) = c.prompts(language);
-        let rx = spawn_chat_stream(ai.client.clone(), model.to_string(), Some(system), Vec::new(), user, llm::CATEGORY);
+        let rx = spawn_chat_stream(ai.client.clone(), model.to_string(), Some(system), Vec::new(), user.clone(), llm::CATEGORY);
         let to_go = self.drift.as_ref().map(|st| st.queue.len()).unwrap_or(0);
         self.status_message = Some(format!(
             "drift: judging {} ({} link{})… {to_go} to go",
@@ -1868,7 +1883,7 @@ impl ResearchApp {
             if c.links.len() == 1 { "" } else { "s" }
         ));
         if let Some(st) = self.drift.as_mut() {
-            st.current = Some(DriftCall { candidate: c, rx, buf: String::new() });
+            st.current = Some(DriftCall { candidate: c, rx, buf: String::new(), model: model.to_string(), user });
         }
     }
 
@@ -1876,17 +1891,23 @@ impl ResearchApp {
         let (done, aborted, path) = {
             let Some(st) = self.drift.as_mut() else { return };
             let Some(call) = st.current.as_mut() else { return };
-            let mut done = false;
-            let mut aborted = false;
+            let mut done = None;
+            let mut aborted: Option<String> = None;
             loop {
                 match call.rx.try_recv() {
                     Ok(StreamMsg::Token(t)) => call.buf.push_str(&t),
-                    Ok(StreamMsg::Done(_)) => {
-                        done = true;
+                    Ok(StreamMsg::Done(usage)) => {
+                        done = Some(usage);
                         break;
                     }
-                    Ok(StreamMsg::Error(_)) | Err(mpsc::error::TryRecvError::Disconnected) => {
-                        aborted = true;
+                    // Keep the provider's words: "judge interrupted" alone
+                    // hid a bad API key behind a shrug.
+                    Ok(StreamMsg::Error(e)) => {
+                        aborted = Some(e);
+                        break;
+                    }
+                    Err(mpsc::error::TryRecvError::Disconnected) => {
+                        aborted = Some("the judge stream closed".to_string());
                         break;
                     }
                     Err(mpsc::error::TryRecvError::Empty) => break,
@@ -1894,14 +1915,17 @@ impl ResearchApp {
             }
             (done, aborted, call.candidate.path.clone())
         };
-        if aborted {
-            self.finish_drift_aborted(&format!("judge interrupted at {path}"));
+        if let Some(why) = aborted {
+            self.finish_drift_aborted(&format!("judge interrupted at {path}: {why}"));
             return;
         }
-        if !done {
-            return;
-        }
-        let Some(DriftCall { candidate, buf, .. }) = self.drift.as_mut().and_then(|st| st.current.take()) else { return };
+        let Some(usage) = done else { return };
+        let Some(DriftCall { candidate, buf, model, user, .. }) = self.drift.as_mut().and_then(|st| st.current.take()) else { return };
+        // One provider call per paragraph: it counts toward the session cost
+        // like any other (3.24 stability — `/drift` used to show $0).
+        let (cost, exact) = llm::cost_for(&self.cfg.cost, &model, usage, &user, &buf);
+        self.session_cost += cost;
+        self.session_cost_exact &= exact;
         let v = drift::verdicts(&buf, &candidate);
         // Findings are observations: recorded now, whatever the confirm says.
         if let Err(e) = drift::record_findings(&self.store, &self.layout, &candidate, &v) {
@@ -1991,6 +2015,12 @@ impl ResearchApp {
                     format!("drift: {} cleared, {failed} paragraph{} failed to re-cite", t.cleared, if failed == 1 { "" } else { "s" })
                 });
             }
+            // The report under review lives in the chat pane; reading it
+            // must not wait for the decision.
+            KeyCode::Up | KeyCode::Char('k') => self.chat_scroll = self.chat_scroll.saturating_add(1),
+            KeyCode::Down | KeyCode::Char('j') => self.chat_scroll = self.chat_scroll.saturating_sub(1),
+            KeyCode::PageUp => self.chat_scroll = self.chat_scroll.saturating_add(10),
+            KeyCode::PageDown => self.chat_scroll = self.chat_scroll.saturating_sub(10),
             KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
                 let Some(rv) = self.drift_review.take() else { return };
                 let mut report = drift::render_report(&rv.scope, &rv.judged, Some(0));
@@ -2219,7 +2249,7 @@ impl ResearchApp {
         let preview_idx = self.upgrade.as_ref().and_then(|u| u.preview_idx);
         let mut done = false;
         let mut usage = None;
-        let mut aborted = false;
+        let mut aborted: Option<String> = None;
         let mut new_tokens = String::new();
         if let Some(UpgradeState { phase: UpgradePhase::Judge { rx, buf, .. }, .. }) = self.upgrade.as_mut() {
             loop {
@@ -2233,8 +2263,12 @@ impl ResearchApp {
                         usage = u;
                         break;
                     }
-                    Ok(StreamMsg::Error(_)) | Err(mpsc::error::TryRecvError::Disconnected) => {
-                        aborted = true;
+                    Ok(StreamMsg::Error(e)) => {
+                        aborted = Some(e);
+                        break;
+                    }
+                    Err(mpsc::error::TryRecvError::Disconnected) => {
+                        aborted = Some("the judge stream closed".to_string());
                         break;
                     }
                     Err(mpsc::error::TryRecvError::Empty) => break,
@@ -2250,8 +2284,8 @@ impl ResearchApp {
                 }
             }
         }
-        if aborted {
-            self.abort_upgrade("judge interrupted — not upgraded");
+        if let Some(why) = aborted {
+            self.abort_upgrade(&format!("judge interrupted — not upgraded ({why})"));
             return;
         }
         if !done {

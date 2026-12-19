@@ -124,6 +124,7 @@ impl CitationPlan {
         layout: &ProjectLayout,
         h: &Hierarchy,
         cfg: &crate::config::Config,
+        root: Option<Uuid>,
     ) -> Result<CitationPlan> {
         let mode = match CitationMode::parse(&cfg.export.citations) {
             Some(m) => m,
@@ -137,10 +138,12 @@ impl CitationPlan {
                 CitationMode::Off
             }
         };
-        CitationPlan::build(store, layout, h, cfg, mode, cfg.export.strict_citations)
+        CitationPlan::build(store, layout, h, cfg, mode, cfg.export.strict_citations, root)
     }
 
-    /// Collect the notes of every cited paragraph. `Off` touches nothing.
+    /// Collect the notes of every cited paragraph under `root` (`None` = the
+    /// whole project), so the summary, the `.bib` and the `#bibliography`
+    /// line describe what the export actually carries. `Off` touches nothing.
     pub fn build(
         store: &Store,
         layout: &ProjectLayout,
@@ -148,6 +151,7 @@ impl CitationPlan {
         cfg: &crate::config::Config,
         mode: CitationMode,
         strict: bool,
+        root: Option<Uuid>,
     ) -> Result<CitationPlan> {
         let mut plan = CitationPlan {
             mode,
@@ -160,15 +164,27 @@ impl CitationPlan {
             return Ok(plan);
         }
         let prov = crate::research::provenance::Provenance::load(layout);
-        let mut cited: Vec<Uuid> = ms::cited_paragraph_ids(store, h)?.into_iter().collect();
+        let in_scope: Option<std::collections::HashSet<Uuid>> = root.map(|r| h.collect_subtree(r).into_iter().collect());
+        let mut cited: Vec<Uuid> = ms::cited_paragraph_ids(store, h)?
+            .into_iter()
+            .filter(|p| in_scope.as_ref().map_or(true, |s| s.contains(p)))
+            .collect();
         cited.sort();
+        // The Sources lookup re-reads the Sources book per detail; facts share
+        // details (one DOI cited from many paragraphs), so memoise it.
+        let mut key_memo: HashMap<String, Option<String>> = HashMap::new();
         for para in cited {
             let mut entries: Vec<(String, Note)> = Vec::new();
             for c in ms::cited_facts(store, h, para)? {
                 let node = h.get(c.fact);
                 let path = node.map(|n| h.slug_path(n)).unwrap_or_else(|| c.fact.to_string());
                 let rec = prov.for_node(&c.fact.to_string());
-                let key = rec.and_then(|r| ms::source_key_for_detail(store, h, &r.detail));
+                let key = rec.and_then(|r| {
+                    key_memo
+                        .entry(r.detail.clone())
+                        .or_insert_with(|| ms::source_key_for_detail(store, h, &r.detail))
+                        .clone()
+                });
                 let stale = c.stale_since.is_some();
                 let text = match (mode, &key) {
                     (CitationMode::Keys, Some(k)) => k.clone(),
@@ -294,7 +310,7 @@ impl Endnotes {
         let single_unnamed = self.sections.len() == 1 && self.sections[0].0.is_empty();
         for (chapter, notes) in &self.sections {
             if !single_unnamed && !chapter.is_empty() {
-                out.push_str(&format!("== {chapter}\n\n"));
+                out.push_str(&format!("== {}\n\n", escape_note(chapter)));
             }
             for (i, n) in notes.iter().enumerate() {
                 out.push_str(&format!("{}. {n}\n", i + 1));
@@ -364,23 +380,17 @@ pub fn chapter_title_of(h: &Hierarchy, node: &Node) -> String {
 
 /// Insert `suffix` at the end of the body's last prose line — the last
 /// non-empty line that is not a heading, a Typst directive, a comment, a
-/// template tag or a code fence — so a footnote never attaches to an
-/// `#image(…)` that closes the paragraph. Falls back to appending.
+/// template tag, a code fence or inside one, inside a display-math block or
+/// inside a multi-line `#call(…)` — so a footnote never attaches to an
+/// `#image(…)` that closes the paragraph, lands inside a code block, or sits
+/// in a call's arguments. On the chosen line the suffix goes before a trailing
+/// hard linebreak `\` (else `\#footnote` would be an escaped hash) and before
+/// an inline `// comment` (else the note would be commented out). Falls back
+/// to appending.
 pub fn attach_after_last_prose(body: &str, suffix: &str) -> String {
     let lines: Vec<&str> = body.split('\n').collect();
-    let is_prose = |l: &str| {
-        let t = l.trim_start();
-        !t.is_empty()
-            && !t.starts_with('#')
-            && !t.starts_with("= ")
-            && !t.starts_with("==")
-            && !t.starts_with("//")
-            && !t.starts_with("{%")
-            && !t.starts_with("```")
-            && !t.starts_with("$ ")
-            && t != "$"
-    };
-    let Some(idx) = lines.iter().rposition(|l| is_prose(l)) else {
+    let idx = last_prose_line(&lines);
+    let Some(idx) = idx else {
         let mut out = body.trim_end().to_string();
         out.push_str(suffix);
         out.push('\n');
@@ -393,14 +403,106 @@ pub fn attach_after_last_prose(body: &str, suffix: &str) -> String {
         }
         if i == idx {
             let trimmed = l.trim_end();
-            out.push_str(trimmed);
+            let cut = suffix_insertion_point(trimmed);
+            out.push_str(trimmed[..cut].trim_end());
             out.push_str(suffix);
+            if cut < trimmed.len() {
+                out.push(' ');
+                out.push_str(&trimmed[cut..]);
+            }
             out.push_str(&l[trimmed.len()..]);
         } else {
             out.push_str(l);
         }
     }
     out
+}
+
+/// The index of the last line that is prose in the sense above, walking
+/// forward so fences, math blocks and multi-line calls are tracked as state.
+fn last_prose_line(lines: &[&str]) -> Option<usize> {
+    let mut in_fence = false;
+    let mut in_math = false;
+    let mut call_depth: i64 = 0;
+    let mut last = None;
+    for (i, l) in lines.iter().enumerate() {
+        let t = l.trim_start();
+        if t.starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        if call_depth > 0 {
+            call_depth += paren_balance(t);
+            continue;
+        }
+        // Display math: `$ … $` over several lines toggles on an odd count.
+        let dollars = t.matches('$').count();
+        if in_math {
+            if dollars % 2 == 1 {
+                in_math = false;
+            }
+            continue;
+        }
+        if (t.starts_with("$ ") || t == "$") && dollars % 2 == 1 {
+            in_math = true;
+            continue;
+        }
+        if t.starts_with('#') {
+            // A call whose arguments run past this line (`#figure(` …) keeps
+            // every line until the parens close out of the prose.
+            call_depth = paren_balance(t).max(0);
+            continue;
+        }
+        if t.is_empty()
+            || t.starts_with("= ")
+            || t.starts_with("==")
+            || t.starts_with("//")
+            || t.starts_with("{%")
+            || t.starts_with("$ ")
+            || t == "$"
+        {
+            continue;
+        }
+        last = Some(i);
+    }
+    last
+}
+
+/// Opening minus closing parens / brackets on a line.
+fn paren_balance(t: &str) -> i64 {
+    let mut n = 0i64;
+    for c in t.chars() {
+        match c {
+            '(' | '[' => n += 1,
+            ')' | ']' => n -= 1,
+            _ => {}
+        }
+    }
+    n
+}
+
+/// Where on a (right-trimmed) prose line the note goes: before a trailing
+/// hard linebreak `\`, and before an inline ` //` comment (a `://` in a URL is
+/// not one). Byte offset; always on a char boundary.
+fn suffix_insertion_point(t: &str) -> usize {
+    let mut cut = t.len();
+    if t.ends_with('\\') && !t.ends_with("\\\\") {
+        cut = t.len() - 1;
+    }
+    let mut from = 0;
+    while let Some(pos) = t[from..].find("//") {
+        let at = from + pos;
+        let before = t[..at].chars().next_back();
+        if at < cut && (at == 0 || before.map_or(false, char::is_whitespace)) {
+            cut = at;
+            break;
+        }
+        from = at + 2;
+    }
+    cut
 }
 
 /// `12` → `¹²`: plain text that survives every converter.
@@ -439,17 +541,24 @@ pub fn first_sentence(text: &str) -> String {
     out
 }
 
-/// Escape what would break the note's `[…]` or start a Typst call.
+/// Escape what would break the note's `[…]`, start Typst markup or math, or
+/// open a comment: a provenance line is often a URL (`https://…` — `//` is a
+/// line comment) and a fact sentence can carry `$40`, `@`, `*`, `_`, `` ` ``
+/// or `<label>`. Every escaped char reads back as itself in Typst, and the
+/// Markdown converter drops the backslashes.
 fn escape_note(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
+    let mut out = String::with_capacity(s.len() + 8);
+    let mut prev_slash = false;
     for c in s.chars() {
         match c {
-            '\\' => out.push_str("\\\\"),
-            '[' => out.push_str("\\["),
-            ']' => out.push_str("\\]"),
-            '#' => out.push_str("\\#"),
+            '\\' | '[' | ']' | '#' | '$' | '@' | '`' | '<' | '>' | '*' | '_' => {
+                out.push('\\');
+                out.push(c);
+            }
+            '/' if prev_slash => out.push_str("\\/"),
             _ => out.push(c),
         }
+        prev_slash = c == '/';
     }
     out
 }
@@ -492,6 +601,26 @@ mod tests {
         // Heading only: append.
         assert_eq!(attach_after_last_prose("= Quay\n", "¹"), "= Quay¹\n");
         assert_eq!(attach_after_last_prose("", "¹"), "¹\n");
+    }
+
+    #[test]
+    fn suffix_avoids_linebreaks_comments_fences_math_and_open_calls() {
+        // A trailing hard linebreak: the note goes before the `\`.
+        assert_eq!(attach_after_last_prose("Roses are red \\\n", "#footnote[k]"), "Roses are red#footnote[k] \\\n");
+        // An inline comment: before it, not inside it; a URL's `://` is not a comment.
+        assert_eq!(attach_after_last_prose("Forty ships. // check\n", "¹"), "Forty ships.¹ // check\n");
+        assert_eq!(attach_after_last_prose("See https://x.y/z now.\n", "¹"), "See https://x.y/z now.¹\n");
+        // A code fence closes the paragraph: the prose before it takes the note.
+        assert_eq!(attach_after_last_prose("Prose.\n\n```\ncode\n```\n", "¹"), "Prose.¹\n\n```\ncode\n```\n");
+        // Display math over several lines is not prose.
+        assert_eq!(attach_after_last_prose("Prose.\n\n$ a\n  + b $\n", "¹"), "Prose.¹\n\n$ a\n  + b $\n");
+        // A multi-line call's argument lines are not prose either.
+        assert_eq!(
+            attach_after_last_prose("Prose.\n\n#figure(\n  image(\"a.png\"),\n  caption: [Map],\n)\n", "¹"),
+            "Prose.¹\n\n#figure(\n  image(\"a.png\"),\n  caption: [Map],\n)\n"
+        );
+        // Nothing but a fenced block: append (never inside the fence).
+        assert_eq!(attach_after_last_prose("```\ncode\n```\n", "¹"), "```\ncode\n```¹\n");
     }
 
     #[test]
@@ -540,6 +669,11 @@ mod tests {
     #[test]
     fn note_text_escapes_brackets_and_hashes() {
         assert_eq!(escape_note("see [p. 4] #5"), "see \\[p. 4\\] \\#5");
+        // A URL's `//` would open a Typst comment and eat the closing `]`;
+        // `$` opens math; `@` a reference; `*`/`_` emphasis.
+        assert_eq!(escape_note("web: https://a.b/c"), "web: https:/\\/a.b/c");
+        assert_eq!(escape_note("Costs rose to $40 a ton, said @mara_q *loudly*"), "Costs rose to \\$40 a ton, said \\@mara\\_q \\*loudly\\*");
+        assert_eq!(escape_note("a///b"), "a/\\/\\/b");
         assert_eq!(notes_heading("ru"), "Примечания");
         assert_eq!(notes_heading("en"), "Notes");
     }
@@ -614,11 +748,20 @@ mod tests {
             super::super::assemble_typst_source_cited(&layout, &h, Some(book.id), None, None, &[], plan).unwrap()
         };
         let baseline = super::super::assemble_typst_source(&layout, &h, Some(book.id)).unwrap();
-        let off = CitationPlan::build(&store, &layout, &h, &cfg, CitationMode::Off, false).unwrap();
+        let off = CitationPlan::build(&store, &layout, &h, &cfg, CitationMode::Off, false, None).unwrap();
         assert_eq!(assemble(&off), baseline, "off must be byte-identical");
         assert_eq!(off.note_count(), 0);
 
-        let foot = CitationPlan::build(&store, &layout, &h, &cfg, CitationMode::Footnotes, false).unwrap();
+        // The plan is scoped to the export root: another book cites nothing, so
+        // an export of it carries no notes, no keys and no `.bib` trigger.
+        let other = mk(NodeKind::Book, "Elsewhere", None);
+        let h2 = Hierarchy::load(&store).unwrap();
+        let scoped = CitationPlan::build(&store, &layout, &h2, &cfg, CitationMode::Keys, false, Some(other.id)).unwrap();
+        assert_eq!((scoped.note_count(), scoped.keys().len()), (0, 0));
+        let whole = CitationPlan::build(&store, &layout, &h2, &cfg, CitationMode::Keys, false, Some(book.id)).unwrap();
+        assert_eq!(whole.keys().len(), 1);
+
+        let foot = CitationPlan::build(&store, &layout, &h, &cfg, CitationMode::Footnotes, false, None).unwrap();
         assert_eq!((foot.paragraphs(), foot.note_count(), foot.dropped), (1, 2, 0));
         assert_eq!(foot.keys().into_iter().collect::<Vec<_>>(), vec!["harbor1847".to_string()]);
         let text = assemble(&foot);
@@ -629,12 +772,12 @@ mod tests {
         assert!(text.contains("The lantern burned all night.\n"), "plain paragraph untouched");
         assert!(!text.contains("= Notes"));
 
-        let end = CitationPlan::build(&store, &layout, &h, &cfg, CitationMode::Endnotes, false).unwrap();
+        let end = CitationPlan::build(&store, &layout, &h, &cfg, CitationMode::Endnotes, false, None).unwrap();
         let text = assemble(&end);
         assert!(text.contains("held forty ships.¹,²\n"), "endnotes markers:\n{text}");
         assert!(text.ends_with("= Notes\n\n== Arrival\n\n1. @harbor1847\n2. The harbour froze for six weeks \\[that winter\\]. — manual (typed in the Facts book)\n\n"), "notes section:\n{text}");
 
-        let keys = CitationPlan::build(&store, &layout, &h, &cfg, CitationMode::Keys, false).unwrap();
+        let keys = CitationPlan::build(&store, &layout, &h, &cfg, CitationMode::Keys, false, None).unwrap();
         assert_eq!((keys.note_count(), keys.dropped), (1, 1));
         let text = assemble(&keys);
         assert!(text.contains("held forty ships. @harbor1847\n"), "keys:\n{text}");
@@ -643,14 +786,14 @@ mod tests {
         // Strict: the manual fact is dropped; a stale link is marked.
         let stale = ms::mark_stale(&store, &h, ledger.id, fp.wrapping_add(1)).unwrap();
         assert_eq!(stale.len(), 2);
-        let strict = CitationPlan::build(&store, &layout, &h, &cfg, CitationMode::Footnotes, true).unwrap();
+        let strict = CitationPlan::build(&store, &layout, &h, &cfg, CitationMode::Footnotes, true, None).unwrap();
         assert_eq!((strict.note_count(), strict.dropped), (1, 1));
         let text = assemble(&strict);
         assert!(text.contains("#footnote[(stale) @harbor1847]"), "strict:\n{text}");
         assert!(!text.contains("manual (typed"));
         assert!(strict.summary().contains("1 link(s) without a Sources entry left out (strict)"), "{}", strict.summary());
         // Not strict: the stale link exports silently.
-        let lax = CitationPlan::build(&store, &layout, &h, &cfg, CitationMode::Footnotes, false).unwrap();
+        let lax = CitationPlan::build(&store, &layout, &h, &cfg, CitationMode::Footnotes, false, None).unwrap();
         assert!(!assemble(&lax).contains("(stale)"));
     }
 

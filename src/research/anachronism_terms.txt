@@ -6,10 +6,10 @@
 # extends this in `anachronism.hjson` (`terms: [{ term, year }]`).
 # `inkhaven anachronism-list` prints it.
 telephone|1876
-telegraph|1837
+telegraph|1792
 morse code|1837
-railway|1825
-railroad|1825
+railway|1803
+railroad|1803
 locomotive|1804
 steam engine|1712
 steamship|1807
@@ -17,7 +17,6 @@ steamboat|1807
 photograph|1826
 photography|1826
 daguerreotype|1839
-camera|1826
 aspirin|1899
 typewriter|1868
 bicycle|1817
@@ -71,15 +70,12 @@ tin can|1810
 canned food|1810
 chewing gum|1869
 cigarette|1832
-sandwich|1762
 restaurant|1765
 ambulance|1792
 newspaper|1605
-magazine|1731
 paperback|1935
 fountain pen|1827
 ballpoint pen|1938
-pencil|1565
 eraser|1770
 stapler|1866
 paper clip|1899

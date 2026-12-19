@@ -831,7 +831,8 @@ Both keys are overridden per run by
 - `strict_citations` — keep only notes that
   resolve to a Sources `@key`, and prefix a note
   whose paragraph changed after citing with
-  `(stale)`.
+  `(stale)` (not in `keys` mode, where a bare
+  `@key` has nowhere to carry it).
 
 ## Migration and forward compatibility
 

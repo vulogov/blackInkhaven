@@ -24,12 +24,55 @@ use crate::store::node::{Node, NodeKind};
 const CLAIM_MEMO_CAP: usize = 4096;
 
 impl App {
-    /// Recompute the cited-paragraph set and drop the claim detector so it is
-    /// rebuilt against the current Glossary / rosters. Cheap: one edge query.
+    /// Recompute the cited-paragraph set, and drop the claim detector only
+    /// when the Glossary / rosters / `world.hjson` it was built from changed.
+    /// Runs on every save (autosave included), so it must stay cheap: one edge
+    /// query and an in-memory walk. The per-paragraph memo is keyed by
+    /// `modified_at` and invalidates itself; clearing it here made every
+    /// autosave re-read each visible paragraph on the next frame.
     pub(super) fn refresh_citation_index(&mut self) {
         self.cited_paragraphs = ms::cited_paragraph_ids(&self.store, &self.hierarchy).unwrap_or_default();
-        *self.claim_ctx.borrow_mut() = None;
-        self.claim_glyph_cache.borrow_mut().clear();
+        let sig = self.noun_signature();
+        let mut ctx = self.claim_ctx.borrow_mut();
+        if ctx.as_ref().map(|(s, _)| *s) != Some(sig) {
+            *ctx = None;
+            self.claim_glyph_cache.borrow_mut().clear();
+        }
+    }
+
+    /// A hash of what `ClaimContext::build` reads: every node under the
+    /// Glossary, Characters and Places books with its `modified_at`, plus the
+    /// `world.hjson` size and mtime.
+    fn noun_signature(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let noun_books: Vec<Uuid> = self
+            .hierarchy
+            .iter()
+            .filter(|n| {
+                n.kind == NodeKind::Book
+                    && matches!(
+                        n.system_tag.as_deref(),
+                        Some(crate::store::SYSTEM_TAG_GLOSSARY) | Some(crate::store::SYSTEM_TAG_CHARACTERS) | Some(crate::store::SYSTEM_TAG_PLACES)
+                    )
+            })
+            .map(|n| n.id)
+            .collect();
+        for b in noun_books {
+            for id in self.hierarchy.collect_subtree(b) {
+                if let Some(n) = self.hierarchy.get(id) {
+                    n.id.hash(&mut hasher);
+                    n.modified_at.timestamp_micros().hash(&mut hasher);
+                }
+            }
+        }
+        if let Ok(meta) = std::fs::metadata(self.layout.root.join("world.hjson")) {
+            meta.len().hash(&mut hasher);
+            if let Ok(m) = meta.modified() {
+                m.hash(&mut hasher);
+            }
+        }
+        hasher.finish()
     }
 
     /// The tree glyph for a manuscript paragraph, or `None` for a paragraph
@@ -61,8 +104,8 @@ impl App {
                 let text = ms::paragraph_text(&self.store, &self.layout, node).unwrap_or_default();
                 let has = {
                     let mut ctx = self.claim_ctx.borrow_mut();
-                    let ctx = ctx.get_or_insert_with(|| {
-                        ms::ClaimContext::build(&self.store, &self.layout, &self.hierarchy, &self.cfg)
+                    let (_, ctx) = ctx.get_or_insert_with(|| {
+                        (self.noun_signature(), ms::ClaimContext::build(&self.store, &self.layout, &self.hierarchy, &self.cfg))
                     });
                     !ms::claims_in(&text, ctx).is_empty()
                 };
@@ -239,9 +282,12 @@ impl App {
         }
     }
 
+    /// Scroll the card, clamped to the entry's text so a run of `Down` past
+    /// the end does not have to be undone before `Up` moves again.
     fn fact_card_scroll(&mut self, f: impl FnOnce(usize) -> usize) {
-        if let Modal::FactCard { scroll, .. } = &mut self.modal {
-            *scroll = f(*scroll);
+        if let Modal::FactCard { scroll, entries, index, .. } = &mut self.modal {
+            let max = entries.get(*index).map(|e| e.body.lines().count() + 8).unwrap_or(0);
+            *scroll = f(*scroll).min(max);
         }
     }
 

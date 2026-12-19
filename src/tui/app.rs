@@ -2090,7 +2090,9 @@ pub(crate) struct App {
     claim_glyph_cache: std::cell::RefCell<std::collections::HashMap<Uuid, (chrono::DateTime<chrono::Utc>, bool)>>,
     /// ANSWER-A — the claim detector's name lists, built lazily on first use
     /// and dropped on hierarchy reload.
-    claim_ctx: std::cell::RefCell<Option<crate::research::manuscript::ClaimContext>>,
+    /// The claim detector with the signature of the Glossary / rosters /
+    /// `world.hjson` it was built from; rebuilt only when that changes.
+    claim_ctx: std::cell::RefCell<Option<(u64, crate::research::manuscript::ClaimContext)>>,
     /// 1.8.34 hardening — the banned-synonym (Glossary) style detector, cached so
     /// the editor doesn't rebuild it — a blocking `fs::read_to_string` per Glossary
     /// paragraph — on every repaint when style warnings are on. `None` means
@@ -10824,6 +10826,16 @@ impl App {
                 .get("target_paragraph")
                 .and_then(|v| v.as_str())
                 .and_then(|s| uuid::Uuid::parse_str(s).ok());
+            // A stale row names the flagged facts; open the card on the first
+            // of them, not on whichever fact happens to be listed first.
+            let fact = fact.or_else(|| {
+                m.metadata
+                    .get("stale_facts")
+                    .and_then(|v| v.as_array())
+                    .and_then(|a| a.first())
+                    .and_then(|v| v.as_str())
+                    .and_then(|s| uuid::Uuid::parse_str(s).ok())
+            });
             match para {
                 Some(p) => self.open_fact_card(p, fact),
                 None => self.status = "no paragraph behind this row".into(),
@@ -13853,7 +13865,7 @@ impl App {
     ) -> std::result::Result<(String, std::path::PathBuf, String), String> {
         let layout = crate::project::ProjectLayout::new(self.store.project_root());
         // 3.24 ANSWER-B — `export.citations` applies to the TUI's markdown too.
-        let plan = crate::export::citations::CitationPlan::from_config(&self.store, &layout, &self.hierarchy, &self.cfg)
+        let plan = crate::export::citations::CitationPlan::from_config(&self.store, &layout, &self.hierarchy, &self.cfg, Some(root.id))
             .map_err(|e| format!("citations: {e:#}"))?;
         let combined = crate::export::assemble_typst_source_cited(
             &layout,
@@ -28864,7 +28876,7 @@ impl App {
         };
         let layout = crate::project::ProjectLayout::new(self.store.project_root());
         // 3.24 ANSWER-B — `export.citations` applies to Ctrl+B O's extra formats.
-        let plan = match crate::export::citations::CitationPlan::from_config(&self.store, &layout, &hierarchy, &self.cfg) {
+        let plan = match crate::export::citations::CitationPlan::from_config(&self.store, &layout, &hierarchy, &self.cfg, Some(book.id)) {
             Ok(p) => p,
             Err(e) => {
                 tracing::warn!(target: "inkhaven::take", "extra formats: citations: {e}");
