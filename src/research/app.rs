@@ -27,6 +27,7 @@ use super::chat::ChatTurn;
 use super::extract::{self, TargetBook};
 use super::facts_tree::FactsTree;
 use super::llm;
+use super::anachronism;
 use super::drift;
 use super::render;
 use super::thread::{self, ResearchThread, ResearchTurn, TurnKind};
@@ -229,6 +230,14 @@ enum UpgradePhase {
 }
 /// 3.24 RESRCH-ANSWER (ANSWER-C) — `/drift` in flight: the changed paragraphs
 /// still to judge, the call under way, and what the judge has said so far.
+/// 3.24 ANSWER-D — an in-flight `/anachronism`: the plan is built at once;
+/// the Wikidata lookups run on a task and send the refreshed cache back.
+pub(super) struct AnachronismState {
+    plan: anachronism::Plan,
+    rx: mpsc::UnboundedReceiver<(anachronism::Cache, usize, Vec<String>)>,
+    preview_idx: usize,
+}
+
 pub(super) struct DriftState {
     scope: String,
     queue: std::collections::VecDeque<drift::DriftCandidate>,
@@ -520,6 +529,7 @@ pub(crate) struct ResearchApp {
     tri_gate: Option<TriGate>,
     upgrade: Option<UpgradeState>,
     drift: Option<DriftState>,
+    anachronism: Option<AnachronismState>,
     drift_review: Option<DriftReview>,
     /// R3-B — a pending SOURCES-1 citation to write when the current `/fact` from
     /// a paper is confirmed (set at extraction, consumed on insert).
@@ -685,6 +695,7 @@ impl ResearchApp {
             pending_cite: None,
             fc_confirm: None,
             drift: None,
+            anachronism: None,
             drift_review: None,
             refute_confirm: None,
             confirmation: None,
@@ -735,6 +746,7 @@ impl ResearchApp {
             || self.tri_gate.is_some()
             || self.upgrade.is_some()
             || self.drift.is_some()
+            || self.anachronism.is_some()
             || self.fc_confirm.is_some()
             || self.refute_confirm.is_some()
     }
@@ -792,6 +804,7 @@ impl ResearchApp {
         self.poll_tri_gate();
         self.poll_upgrade();
         self.poll_drift();
+        self.poll_anachronism();
         self.poll_fc_confirm();
         self.poll_refute();
     }
@@ -1229,6 +1242,7 @@ impl ResearchApp {
             Command::Upgrade(path) => self.start_upgrade(path.as_deref()),
             Command::Stale(arg) => self.run_stale(arg.as_deref()),
             Command::Drift(arg) => self.run_drift(arg.as_deref()),
+            Command::Anachronism(arg) => self.run_anachronism(arg.as_deref()),
             Command::Used(arg) => self.run_used(arg.as_deref()),
             Command::Unsupported(arg) => self.run_unsupported(arg.as_deref()),
             Command::Questions(arg) => self.run_questions(arg.as_deref()),
@@ -1672,6 +1686,89 @@ impl ResearchApp {
         let body = ms::render_stale_report(days, &aging, &changed);
         self.chat_history.push(ChatTurn::with_response(format!("/stale {days}"), body));
         self.chat_scroll = 0;
+    }
+
+    /// 3.24 RESRCH-ANSWER (ANSWER-D) — `/anachronism [book|book/chapter|all]`:
+    /// date every scope paragraph from the Timeline, gather its nouns, date
+    /// them (curated list, then Wikidata through the 90-day cache) and report
+    /// the terms younger than their scene. Deterministic; no provider call.
+    fn run_anachronism(&mut self, arg: Option<&str>) {
+        if self.anachronism.is_some() {
+            self.status_message = Some("anachronism: a run is still in progress".to_string());
+            return;
+        }
+        let scope = arg.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("all").to_string();
+        let plan = match anachronism::plan(&self.store, &self.layout, &self.hierarchy, &self.cfg, &scope) {
+            Ok(p) => p,
+            Err(e) => {
+                self.chat_history.push(ChatTurn::with_response(format!("/anachronism {scope}"), format!("anachronism: {e}")));
+                self.chat_scroll = 0;
+                self.status_message = Some("anachronism: skipped".to_string());
+                return;
+            }
+        };
+        let cache = anachronism::Cache::load(&self.layout);
+        let now = chrono::Utc::now();
+        let pending = plan.pending(&cache, now);
+        let enabled = super::wikidata::available(&self.cfg.research.wikidata);
+        if pending.is_empty() || !enabled {
+            let outcome = anachronism::compare(&plan, &cache, now, 0);
+            let hits = outcome.findings.iter().filter(|f| f.kind == anachronism::FindingKind::Hit).count();
+            let body = anachronism::render_report(&plan, &outcome, &[], enabled);
+            self.chat_history.push(ChatTurn::with_response(format!("/anachronism {scope}"), body));
+            self.chat_scroll = 0;
+            self.status_message = Some(format!("anachronism: {hits} hit(s) · no lookup needed"));
+            return;
+        }
+        let n = pending.len().min(anachronism::MAX_LOOKUPS);
+        let mut turn = ChatTurn::new(format!("/anachronism {scope}"));
+        turn.response = anachronism::render_plan(&plan, n);
+        turn.streaming = true;
+        self.chat_history.push(turn);
+        let preview_idx = self.chat_history.len() - 1;
+        self.chat_scroll = 0;
+        let wd = self.cfg.research.wikidata.clone();
+        let lang = anachronism::language_code(&self.cfg);
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let mut cache = cache;
+            let (looked_up, errors) = anachronism::resolve(wd, lang, pending, &mut cache).await;
+            let _ = tx.send((cache, looked_up, errors));
+        });
+        self.anachronism = Some(AnachronismState { plan, rx, preview_idx });
+        self.status_message = Some(format!("anachronism: looking {n} term(s) up on Wikidata…"));
+    }
+
+    fn poll_anachronism(&mut self) {
+        let Some(st) = self.anachronism.as_mut() else { return };
+        let (cache, looked_up, errors) = match st.rx.try_recv() {
+            Ok(r) => r,
+            Err(mpsc::error::TryRecvError::Empty) => return,
+            Err(mpsc::error::TryRecvError::Disconnected) => {
+                let st = self.anachronism.take().unwrap();
+                if let Some(t) = self.chat_history.get_mut(st.preview_idx) {
+                    t.streaming = false;
+                    t.response.push_str("\nThe lookup ended without a result.\n");
+                }
+                self.status_message = Some("anachronism: lookup cancelled".to_string());
+                return;
+            }
+        };
+        let AnachronismState { plan, preview_idx, .. } = self.anachronism.take().unwrap();
+        if looked_up > 0 {
+            if let Err(e) = cache.save(&self.layout) {
+                self.status_message = Some(format!("anachronism: cache not saved: {e}"));
+            }
+        }
+        let outcome = anachronism::compare(&plan, &cache, chrono::Utc::now(), looked_up);
+        let hits = outcome.findings.iter().filter(|f| f.kind == anachronism::FindingKind::Hit).count();
+        let body = anachronism::render_report(&plan, &outcome, &errors, true);
+        if let Some(t) = self.chat_history.get_mut(preview_idx) {
+            t.response = body;
+            t.streaming = false;
+        }
+        self.chat_scroll = 0;
+        self.status_message = Some(format!("anachronism: {hits} hit(s), {} dissolved · {looked_up} looked up", outcome.findings.len() - hits));
     }
 
     /// 3.24 RESRCH-ANSWER (ANSWER-C) — `/drift [book|book/chapter|all]`: re-judge

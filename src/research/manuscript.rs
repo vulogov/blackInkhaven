@@ -854,7 +854,7 @@ pub(crate) fn user_books(h: &Hierarchy) -> Vec<Uuid> {
 /// 3.23 (audit C10) — whether a paragraph sits in a book's Timeline chapter.
 /// Its paragraphs are event records (dates and numbers by construction), not
 /// prose that can be unsupported or turned into a research question.
-fn under_timeline(h: &Hierarchy, node: &crate::store::node::Node) -> bool {
+pub(crate) fn under_timeline(h: &Hierarchy, node: &crate::store::node::Node) -> bool {
     h.ancestors(node).iter().any(|a| a.system_tag.as_deref() == Some(crate::store::SYSTEM_TAG_BOOK_TIMELINE))
 }
 

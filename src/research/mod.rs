@@ -65,6 +65,7 @@ pub(crate) use app::report_render;
 pub(crate) mod contradiction;
 pub(crate) mod manuscript;
 pub(crate) mod drift;
+pub(crate) mod anachronism;
 mod scholar_report;
 mod socrates;
 
@@ -222,6 +223,8 @@ pub(crate) struct ResearchInvocation {
     pub drift: Option<String>,
     pub auto_clear: bool,
     pub dry_run: bool,
+    /// 3.24 RESRCH-ANSWER-D — `--anachronism [scope]`: the headless `/anachronism`.
+    pub anachronism: Option<String>,
 }
 
 /// Launch the Research Assistant, or run a non-interactive thread operation.
@@ -314,6 +317,10 @@ pub(crate) fn run(project: &Path, inv: ResearchInvocation) -> Result<()> {
     if let Some(scope) = inv.drift.as_deref() {
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
         return drift::drift_cli(&layout, &cfg, &store, scope, inv.auto_clear, inv.dry_run, inv.json);
+    }
+    if let Some(scope) = inv.anachronism.as_deref() {
+        let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
+        return anachronism::anachronism_cli(&layout, &cfg, &store, scope, inv.json);
     }
     if let Some(scope) = inv.unsupported.as_deref() {
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;

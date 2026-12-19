@@ -56,6 +56,8 @@ pub(super) enum Command {
     /// `/drift [book|book/chapter|all]` — re-judge the flagged citations in
     /// scope with the Confront prompt (3.24 RESRCH-ANSWER, ANSWER-C).
     Drift(Option<String>),
+    /// 3.24 ANSWER-D — `/anachronism [book|book/chapter|all]`.
+    Anachronism(Option<String>),
     /// `/used [facts/path]` — the manuscript paragraphs that cite a fact
     /// (3.23 RESRCH-LOOP); bare → the selected fact.
     Used(Option<String>),
@@ -161,6 +163,7 @@ pub(super) const SPECS: &[CommandSpec] = &[
     CommandSpec { name: "upgrade", summary: "re-ground a model fact on a structured source", usage: "/upgrade [facts/path]" },
     CommandSpec { name: "stale", summary: "list aging model/web facts", usage: "/stale [days]" },
     CommandSpec { name: "drift", summary: "re-judge citations whose paragraph changed", usage: "/drift [book|book/chapter|all]" },
+    CommandSpec { name: "anachronism", summary: "terms younger than their Timeline-dated scene", usage: "/anachronism [book|book/chapter|all]" },
     CommandSpec { name: "used", summary: "which paragraphs rest on a fact", usage: "/used [facts/path]" },
     CommandSpec { name: "unsupported", summary: "claims in the manuscript that cite no fact", usage: "/unsupported [book|book/chapter|all]" },
     CommandSpec { name: "questions", summary: "write a --batch questions file from the manuscript", usage: "/questions [book|book/chapter|all]" },
@@ -303,6 +306,7 @@ pub(super) fn parse(input: &str) -> Option<Command> {
         "upgrade" => Command::Upgrade(if rest.is_empty() { None } else { Some(rest.to_string()) }),
         "stale" => Command::Stale(if rest.is_empty() { None } else { Some(rest.to_string()) }),
         "drift" => Command::Drift(if rest.is_empty() { None } else { Some(rest.to_string()) }),
+        "anachronism" | "anachron" => Command::Anachronism(if rest.is_empty() { None } else { Some(rest.to_string()) }),
         "used" => Command::Used(if rest.is_empty() { None } else { Some(rest.to_string()) }),
         "unsupported" => Command::Unsupported(if rest.is_empty() { None } else { Some(rest.to_string()) }),
         "questions" => Command::Questions(if rest.is_empty() { None } else { Some(rest.to_string()) }),
@@ -454,6 +458,8 @@ mod tests {
         assert_eq!(parse("/stale 30").unwrap(), Command::Stale(Some("30".into())));
         assert_eq!(parse("/drift").unwrap(), Command::Drift(None));
         assert_eq!(parse("/drift harbor/arrival").unwrap(), Command::Drift(Some("harbor/arrival".into())));
+        assert_eq!(parse("/anachronism").unwrap(), Command::Anachronism(None));
+        assert_eq!(parse("/anachronism harbor").unwrap(), Command::Anachronism(Some("harbor".into())));
         assert_eq!(parse("/sources").unwrap(), Command::Sources);
         assert_eq!(parse("/import /docs/rome.md").unwrap(), Command::Import(Some("/docs/rome.md".into())));
         assert_eq!(parse("/import").unwrap(), Command::Import(None));

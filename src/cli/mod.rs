@@ -705,6 +705,10 @@ pub enum Command {
     /// writes the marker after you have audited the config and the
     /// Scripts book; `--revoke` removes it. The same marker gates
     /// Bund script auto-load.
+    /// 3.24 RESRCH-ANSWER — print the curated anachronism term list
+    /// (`term`, earliest year) that `/anachronism` dates prose against, plus a
+    /// project's `anachronism.hjson` extras and allowances when run inside one.
+    AnachronismList,
     Trust {
         /// Trust this project: write `.inkhaven/trust`.
         #[arg(long, conflicts_with = "revoke")]
@@ -1182,7 +1186,7 @@ pub enum Command {
         "list_threads", "export_thread", "import", "sync", "batch", "agentic", "snowball", "bibliography",
         "gutenberg", "archive", "wikisource", "bible", "quran", "bookofmormon", "contradict", "converge",
         "socrates", "report", "cite", "uncite", "used", "unsupported", "stale", "questions_from", "event",
-        "about", "reindex_mentions", "deadsources", "drift",
+        "about", "reindex_mentions", "deadsources", "drift", "anachronism",
     ]))]
     Research {
         /// Open (or create) a named research thread. Without it: the thread
@@ -1324,6 +1328,17 @@ pub enum Command {
         /// make no provider call, change nothing.
         #[arg(long, requires = "drift")]
         dry_run: bool,
+        /// 3.24 RESRCH-ANSWER — `/anachronism` from the shell: date every
+        /// paragraph under a book, a `book/chapter`, or `all` from the Timeline
+        /// (gregorian calendar only), gather its nouns (Glossary, cast, World,
+        /// capitalised phrases, the curated list — `inkhaven anachronism-list`),
+        /// date them (curated year, else Wikidata, cached 90 days in
+        /// `.inkhaven/anachronism-cache.json`) and report the terms younger than
+        /// their scene. No provider call. `anachronism.hjson` and the
+        /// `#anachronism-ok` tag suppress. `--json` for scripts; exits non-zero
+        /// on a hit.
+        #[arg(long, value_name = "BOOK|CHAPTER|all", num_args = 0..=1, default_missing_value = "all")]
+        anachronism: Option<String>,
         /// 3.23 RESRCH-LOOP — write a `--batch` questions file from the manuscript:
         /// one `Is it true that "<sentence>"?` per claim-bearing sentence under a
         /// book, a `book/chapter`, or `all`, each `→ facts/<book>/<chapter>` so the
@@ -7322,6 +7337,10 @@ impl Cli {
                     PhonemesCommand::Status => poetry::phonemes_status().map_err(Into::into),
                 },
             },
+            Command::AnachronismList => {
+                crate::research::anachronism::print_list(Some(&project));
+                Ok(())
+            }
             Command::Trust { grant, revoke } => crate::project_trust::cli(&project, grant, revoke),
             Command::Doctor { voices, tts_test, filter_words_snippet, scan, json, class, autofix, yes } => {
                 if filter_words_snippet {
@@ -7471,6 +7490,7 @@ impl Cli {
                 drift,
                 auto_clear,
                 dry_run,
+                anachronism,
             } => crate::research::run(
                 &project,
                 crate::research::ResearchInvocation {
@@ -7515,6 +7535,7 @@ impl Cli {
                     drift,
                     auto_clear,
                     dry_run,
+                    anachronism,
                 },
             )
             .map_err(Into::into),
@@ -7922,6 +7943,11 @@ mod research_mode_tests {
         assert!(Cli::try_parse_from(["inkhaven", "research", "--drift", "harbor", "--auto-clear", "--json"]).is_ok());
         assert!(Cli::try_parse_from(["inkhaven", "research", "--drift", "--dry-run"]).is_ok());
         assert!(Cli::try_parse_from(["inkhaven", "research", "--drift", "--stale"]).is_err());
+        // 3.24 ANSWER-D — `--anachronism` is a mode too.
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--anachronism"]).is_ok());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--anachronism", "harbor/arrival", "--json"]).is_ok());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--anachronism", "--drift"]).is_err());
+        assert!(Cli::try_parse_from(["inkhaven", "anachronism-list"]).is_ok());
         assert!(Cli::try_parse_from(["inkhaven", "research", "--auto-clear"]).is_err());
     }
 }

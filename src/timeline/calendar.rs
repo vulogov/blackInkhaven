@@ -383,6 +383,12 @@ impl Calendar {
     /// (negative for pre-epoch), lower units are 1-based
     /// positive (so "1A.1.1" = year 1, month 1, day 1 from
     /// epoch).
+    /// 3.24 — the year component of a point (the top unit; year 1 is the
+    /// epoch, negative years precede it). What `/anachronism` dates scenes by.
+    pub fn year_of(&self, p: TimelinePoint) -> i64 {
+        self.decompose(p).last().copied().unwrap_or(0)
+    }
+
     fn decompose(&self, p: TimelinePoint) -> Vec<i64> {
         let mut out: Vec<i64> = vec![0; self.cfg.units.len()];
         let total = p.0;

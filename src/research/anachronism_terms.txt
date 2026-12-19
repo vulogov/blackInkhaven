@@ -1,0 +1,108 @@
+# ANSWER-D — the curated anachronism list shipped with the binary.
+# `term|earliest year` — the year the thing first existed (invention, first
+# use, founding). Matched as whole words, case-insensitive, plural tolerated.
+# Common words with older senses (match, film, battery, computer, rocket) are
+# left out on purpose: a false positive costs more than a miss. A project
+# extends this in `anachronism.hjson` (`terms: [{ term, year }]`).
+# `inkhaven anachronism-list` prints it.
+telephone|1876
+telegraph|1837
+morse code|1837
+railway|1825
+railroad|1825
+locomotive|1804
+steam engine|1712
+steamship|1807
+steamboat|1807
+photograph|1826
+photography|1826
+daguerreotype|1839
+camera|1826
+aspirin|1899
+typewriter|1868
+bicycle|1817
+automobile|1886
+motor car|1886
+motorcycle|1885
+aeroplane|1903
+airplane|1903
+helicopter|1936
+jet engine|1937
+radio|1895
+television|1927
+penicillin|1928
+antibiotic|1928
+anaesthesia|1846
+anesthesia|1846
+chloroform|1831
+stethoscope|1816
+hypodermic syringe|1853
+x-ray|1895
+vaccine|1796
+insulin|1922
+dynamite|1867
+revolver|1836
+machine gun|1884
+zipper|1913
+safety pin|1849
+light bulb|1879
+electric light|1879
+electric motor|1834
+dynamo|1831
+transistor|1947
+laser|1960
+phonograph|1877
+gramophone|1887
+cinema|1895
+postage stamp|1840
+parachute|1783
+hot-air balloon|1783
+wristwatch|1868
+pocket watch|1510
+piano|1700
+saxophone|1840
+accordion|1829
+elevator|1853
+escalator|1896
+skyscraper|1885
+traffic light|1868
+tractor|1892
+tin can|1810
+canned food|1810
+chewing gum|1869
+cigarette|1832
+sandwich|1762
+restaurant|1765
+ambulance|1792
+newspaper|1605
+magazine|1731
+paperback|1935
+fountain pen|1827
+ballpoint pen|1938
+pencil|1565
+eraser|1770
+stapler|1866
+paper clip|1899
+carbon paper|1806
+blueprint|1842
+barometer|1643
+thermometer|1593
+telescope|1608
+microscope|1620
+chronometer|1761
+sextant|1731
+lightning rod|1752
+contact lens|1888
+braille|1824
+refrigerator|1834
+barbed wire|1874
+kerosene|1846
+kerosene lamp|1853
+sewing machine|1790
+credit card|1950
+mobile phone|1973
+smartphone|1994
+email|1971
+website|1991
+nylon|1935
+radar|1935
