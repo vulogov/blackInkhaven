@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | **Proposed 2026-12-18 for 3.24.0** · phases ANSWER-A … ANSWER-F · decisions D1–D5 **confirmed 2026-12-18** (card on Enter; tiered endnote text + `strict`; `--citations` off by default with a config key; `/drift` clears on confirm / `--auto-clear`; deterministic nouns only, editable curated list, misses cached) · **ANSWER-A + ANSWER-C built 2026-12-18** · **ANSWER-B + ANSWER-D + ANSWER-F built 2026-12-19** |
+| **Status** | **Proposed 2026-12-18 for 3.24.0** · phases ANSWER-A … ANSWER-F · decisions D1–D5 **confirmed 2026-12-18** (card on Enter; tiered endnote text + `strict`; `--citations` off by default with a config key; `/drift` clears on confirm / `--auto-clear`; deterministic nouns only, editable curated list, misses cached) · **ANSWER-A + ANSWER-C built 2026-12-18** · **ANSWER-B + ANSWER-D + ANSWER-F + ANSWER-E built 2026-12-19** — **track complete** |
 | **Builds on** | RESRCH-LOOP (the paragraph → fact `Cites` edge, fingerprints, `stale_since`, `/used`, `/unsupported`, `/about`, `/event`), RESRCH-5 (`/upgrade`, `/stale`), SCHOLAR P4 (the Confront judge), RESRCH-3 (`/wikidata`), SOURCING (`@key` + `.bib`), TIMELINE-1/2 (events, `linked_paragraphs`, `Calendar`), the export pipeline (Typst → Markdown / DOCX / TeX / HTML) |
 | **Theme** | 3.23.0 joined the corpus to the prose: a paragraph can cite a fact, the corpus can say where a fact is used, and a changed paragraph flags the facts under it. The link is stored but still mostly **mute** — the editor shows it as an Output row, the exporters do not know it exists, a stale flag only says "something changed", and nothing checks the prose against the world the facts describe. RESRCH-ANSWER makes the link **speak**: the fact behind a sentence opens as a card in the editor, every cited paragraph exports with its endnote and bibliography entry, a stale link is re-judged instead of merely flagged, the Timeline and Wikidata together catch anachronisms, and the whole health picture runs headless as one gate. |
 | **New runtime crates** | **none** · network only in ANSWER-D (Wikidata, keyless) and ANSWER-E (existing `/upgrade` adapters) · LLM only in ANSWER-C and ANSWER-E, both behind the existing cost gate |
@@ -164,6 +164,19 @@ holds both `allow` and extra `terms`; the headless twin exits 1 on a hit; the cu
   Network tests `#[ignore]`.
 
 ### ANSWER-E — `/upgrade --all` (deferred from R5-E)
+✅ built 3.24.0-dev (`ffd40504`). As specified, with these corrections: the pipeline moved out of
+`ResearchApp` into `research::upgrade` (`plan`, `judgement`, `judge_prompts`, `gather`, `settle`,
+`run_all`, the table) so the single `/upgrade`, the bulk run and the shell share one parser and one
+set of writes; the single `/upgrade` now distinguishes *contradicted* from *no corroboration* (before,
+both read "not corroborated"); the Output row is a new kind, `research_upgrade`, anchored to the fact
+(Enter jumps to it — there is no prose paragraph for a card), not a `research_drift` row; the "cost
+gate" is `research.session_budget_warn`, a hard stop for the bulk run in the TUI (the judge call now
+counts toward the session cost), while the shell run is bounded by `--max` only; a provider failure
+stops the run rather than skipping 24 more facts. The judge stub test runs the loop over a seeded
+project (three `model` facts, one `wikidata`, one empty): one upgraded, one silent, one contradicted,
+only the corroborated fact's provenance moves, `--max 1` judges one and skips one, dry-run is the
+caller not calling the loop.
+
 - `/upgrade all [facts/path] [--max N] [--dry-run]` and `--upgrade all|<path>`: iterate the
   `model`-origin facts under the target (default the whole Facts book), run the existing gather →
   judge → `pick_corroborator` → `finish_upgrade` per fact, stop at `--max` (default 25) or the

@@ -522,7 +522,20 @@ A knowledge base decays; these tend it.
   model whether any source **corroborates** it. If one does (and none contradicts), the fact's
   **provenance tier is raised** to that source (its tree tier glyph updates) — a speculative claim becomes
   a cited one. **The fact text is never changed**; only the provenance. Already-structured facts are
-  skipped. (RESRCH-5 / R5-E.)
+  skipped. (RESRCH-5 / R5-E.) Since 3.24 a source that **contradicts** the claim is reported as such
+  (the fact stays `model` and gets a `research_upgrade` Output row — Enter jumps to the fact) instead of
+  reading as a plain "not corroborated".
+- **`/upgrade all [facts/path] [--max N] [--dry-run]` (3.24).** The same re-grounding over **every
+  `model` fact** under the Facts book (or a chapter / fact path), in tree order, at most `--max` per run
+  (default 25). The plan prints first — the facts, the judge-call count, the sources enabled — and
+  `--dry-run` stops there; otherwise each fact's line is appended as it is judged and the turn ends as a
+  table: *upgraded / no corroboration / contradicted / skipped*. The run also stops early when the
+  session cost passes `research.session_budget_warn` (the note that is only informative elsewhere is a
+  hard stop here, since nobody is watching a bulk run); facts not reached count as skipped, and the
+  report says to run again. A provider failure stops the run too — the next call would fail the same
+  way. Gathering is keyless network; the one provider call per fact is the judge. From the shell:
+  `inkhaven research --upgrade [all|facts/path] [--max N] [--dry-run] [--json]` prints the same table
+  and exits non-zero when a fact was contradicted, so an overnight re-grounding can run from cron.
 - **`/stale [days]`** lists your **`model` / `web`** facts older than *N* days (default 90) — the ones
   whose grounding may have drifted — so you can re-verify or `/upgrade` them. Read-only. (R5-F.) Since
   3.23 the same reply has a second half — the manuscript paragraphs whose citations predate the text
