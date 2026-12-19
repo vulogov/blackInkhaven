@@ -1186,7 +1186,7 @@ pub enum Command {
         "list_threads", "export_thread", "import", "sync", "batch", "agentic", "snowball", "bibliography",
         "gutenberg", "archive", "wikisource", "bible", "quran", "bookofmormon", "contradict", "converge",
         "socrates", "report", "cite", "uncite", "used", "unsupported", "stale", "questions_from", "event",
-        "about", "reindex_mentions", "deadsources", "drift", "anachronism",
+        "about", "reindex_mentions", "deadsources", "drift", "anachronism", "check",
     ]))]
     Research {
         /// Open (or create) a named research thread. Without it: the thread
@@ -1339,6 +1339,33 @@ pub enum Command {
         /// on a hit.
         #[arg(long, value_name = "BOOK|CHAPTER|all", num_args = 0..=1, default_missing_value = "all")]
         anachronism: Option<String>,
+        /// 3.24 RESRCH-ANSWER — the research health gate: six counts
+        /// (unsupported paragraphs, stale links, aging facts, dead sources,
+        /// open contradictions, anachronism hits) in one headless run, no
+        /// provider call, no network unless `--probe`. Exits 1 when a `--max-*`
+        /// threshold is exceeded (unset = never). For a pre-push hook.
+        #[arg(long)]
+        check: bool,
+        /// With `--check`: run the dead-source sweep now (network) instead of
+        /// reading the last sweep's cache.
+        #[arg(long, requires = "check")]
+        probe: bool,
+        /// With `--check`: a `model` / `web` fact older than this many days counts
+        /// as aging (default 180).
+        #[arg(long, requires = "check", value_name = "DAYS")]
+        aging_days: Option<i64>,
+        /// With `--check`: fail when more paragraphs with claims cite no fact.
+        #[arg(long, requires = "check", value_name = "N")]
+        max_unsupported: Option<usize>,
+        /// With `--check`: fail when more citations have a changed paragraph.
+        #[arg(long, requires = "check", value_name = "N")]
+        max_stale: Option<usize>,
+        /// With `--check`: fail when more sources are dead.
+        #[arg(long, requires = "check", value_name = "N")]
+        max_dead: Option<usize>,
+        /// With `--check`: fail when more contradiction / tension edges are open.
+        #[arg(long, requires = "check", value_name = "N")]
+        max_contradictions: Option<usize>,
         /// 3.23 RESRCH-LOOP — write a `--batch` questions file from the manuscript:
         /// one `Is it true that "<sentence>"?` per claim-bearing sentence under a
         /// book, a `book/chapter`, or `all`, each `→ facts/<book>/<chapter>` so the
@@ -7491,6 +7518,13 @@ impl Cli {
                 auto_clear,
                 dry_run,
                 anachronism,
+                check,
+                probe,
+                aging_days,
+                max_unsupported,
+                max_stale,
+                max_dead,
+                max_contradictions,
             } => crate::research::run(
                 &project,
                 crate::research::ResearchInvocation {
@@ -7536,6 +7570,13 @@ impl Cli {
                     auto_clear,
                     dry_run,
                     anachronism,
+                    check,
+                    probe,
+                    aging_days,
+                    max_unsupported,
+                    max_stale,
+                    max_dead,
+                    max_contradictions,
                 },
             )
             .map_err(Into::into),
@@ -7948,6 +7989,11 @@ mod research_mode_tests {
         assert!(Cli::try_parse_from(["inkhaven", "research", "--anachronism", "harbor/arrival", "--json"]).is_ok());
         assert!(Cli::try_parse_from(["inkhaven", "research", "--anachronism", "--drift"]).is_err());
         assert!(Cli::try_parse_from(["inkhaven", "anachronism-list"]).is_ok());
+        // 3.24 ANSWER-F — `--check` is a mode; its knobs need it.
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--check"]).is_ok());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--check", "--probe", "--max-unsupported", "0", "--max-dead", "0", "--json"]).is_ok());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--max-stale", "3"]).is_err());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--check", "--drift"]).is_err());
         assert!(Cli::try_parse_from(["inkhaven", "research", "--auto-clear"]).is_err());
     }
 }

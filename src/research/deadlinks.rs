@@ -17,7 +17,7 @@ use crate::store::hierarchy::Hierarchy;
 use crate::store::Store;
 
 /// One dead source found during a `/deadsources` sweep.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct DeadLink {
     /// The fact's slug-path (or id) in the Facts tree.
     pub loc: String,
@@ -196,6 +196,52 @@ pub(crate) fn render(checked: usize, dead: &[DeadLink]) -> String {
     s
 }
 
+/// 3.24 ANSWER-F — the last sweep's result, `.inkhaven/deadsources-cache.json`,
+/// so `research --check` can report dead sources without touching the network.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct DeadCache {
+    pub checked_at: String,
+    pub checked: usize,
+    pub dead: Vec<DeadLink>,
+}
+
+impl DeadCache {
+    fn path(layout: &ProjectLayout) -> std::path::PathBuf {
+        layout.root.join(".inkhaven").join("deadsources-cache.json")
+    }
+
+    pub(crate) fn load(layout: &ProjectLayout) -> Option<DeadCache> {
+        let raw = std::fs::read_to_string(DeadCache::path(layout)).ok()?;
+        serde_json::from_str(&raw).ok()
+    }
+
+    pub(crate) fn save(&self, layout: &ProjectLayout) -> Result<()> {
+        let dir = layout.root.join(".inkhaven");
+        std::fs::create_dir_all(&dir)?;
+        crate::io_atomic::write(&DeadCache::path(layout), serde_json::to_string_pretty(self)?.as_bytes())?;
+        Ok(())
+    }
+}
+
+/// Run a sweep synchronously (the runtime is entered by `main`) and record it
+/// in the cache. Shared by `--deadsources` and `--check --probe`.
+pub(crate) fn probe_and_cache(layout: &ProjectLayout, s: Sweep) -> Result<DeadCache> {
+    let checked = s.checked;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let _ = tx.send(sweep(s).await);
+    });
+    let dead = rx
+        .blocking_recv()
+        .map_err(|_| anyhow!("the dead-source sweep ended without a result (it panicked or was cancelled)"))?
+        .map_err(|e| anyhow!("deadsources: {e}"))?;
+    let cache = DeadCache { checked_at: chrono::Utc::now().to_rfc3339(), checked, dead };
+    if let Err(e) = cache.save(layout) {
+        tracing::warn!(target: "inkhaven::research", "deadsources cache not written: {e}");
+    }
+    Ok(cache)
+}
+
 /// `inkhaven research --deadsources [--json]` — the headless twin of
 /// `/deadsources`. Prints the report (or a JSON object) and, like
 /// `inkhaven docs links`, exits non-zero when anything is dead so it fits a CI
@@ -220,14 +266,7 @@ pub(crate) fn deadsources_cli(layout: &ProjectLayout, store: &Store, json: bool)
         }
         return Ok(());
     }
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    tokio::spawn(async move {
-        let _ = tx.send(sweep(s).await);
-    });
-    let dead = rx
-        .blocking_recv()
-        .map_err(|_| anyhow!("the dead-source sweep ended without a result (it panicked or was cancelled)"))?
-        .map_err(|e| anyhow!("deadsources: {e}"))?;
+    let dead = probe_and_cache(layout, s)?.dead;
     if json {
         println!(
             "{}",

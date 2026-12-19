@@ -66,6 +66,7 @@ pub(crate) mod contradiction;
 pub(crate) mod manuscript;
 pub(crate) mod drift;
 pub(crate) mod anachronism;
+pub(crate) mod check;
 mod scholar_report;
 mod socrates;
 
@@ -225,6 +226,14 @@ pub(crate) struct ResearchInvocation {
     pub dry_run: bool,
     /// 3.24 RESRCH-ANSWER-D — `--anachronism [scope]`: the headless `/anachronism`.
     pub anachronism: Option<String>,
+    /// 3.24 RESRCH-ANSWER-F — `--check`: the health gate and its knobs.
+    pub check: bool,
+    pub probe: bool,
+    pub aging_days: Option<i64>,
+    pub max_unsupported: Option<usize>,
+    pub max_stale: Option<usize>,
+    pub max_dead: Option<usize>,
+    pub max_contradictions: Option<usize>,
 }
 
 /// Launch the Research Assistant, or run a non-interactive thread operation.
@@ -321,6 +330,16 @@ pub(crate) fn run(project: &Path, inv: ResearchInvocation) -> Result<()> {
     if let Some(scope) = inv.anachronism.as_deref() {
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
         return anachronism::anachronism_cli(&layout, &cfg, &store, scope, inv.json);
+    }
+    if inv.check {
+        let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
+        let thresholds = check::Thresholds {
+            unsupported: inv.max_unsupported,
+            stale: inv.max_stale,
+            dead: inv.max_dead,
+            contradictions: inv.max_contradictions,
+        };
+        return check::check_cli(&layout, &cfg, &store, inv.probe, inv.aging_days.unwrap_or(check::DEFAULT_AGING_DAYS), thresholds, inv.json);
     }
     if let Some(scope) = inv.unsupported.as_deref() {
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
