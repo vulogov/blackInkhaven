@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | **Proposed 2026-12-18 for 3.24.0** · phases ANSWER-A … ANSWER-F · decisions D1–D5 **confirmed 2026-12-18** (card on Enter; tiered endnote text + `strict`; `--citations` off by default with a config key; `/drift` clears on confirm / `--auto-clear`; deterministic nouns only, editable curated list, misses cached) · **ANSWER-A + ANSWER-C built 2026-12-18** · **ANSWER-B built 2026-12-19** |
+| **Status** | **Proposed 2026-12-18 for 3.24.0** · phases ANSWER-A … ANSWER-F · decisions D1–D5 **confirmed 2026-12-18** (card on Enter; tiered endnote text + `strict`; `--citations` off by default with a config key; `/drift` clears on confirm / `--auto-clear`; deterministic nouns only, editable curated list, misses cached) · **ANSWER-A + ANSWER-C built 2026-12-18** · **ANSWER-B + ANSWER-D built 2026-12-19** |
 | **Builds on** | RESRCH-LOOP (the paragraph → fact `Cites` edge, fingerprints, `stale_since`, `/used`, `/unsupported`, `/about`, `/event`), RESRCH-5 (`/upgrade`, `/stale`), SCHOLAR P4 (the Confront judge), RESRCH-3 (`/wikidata`), SOURCING (`@key` + `.bib`), TIMELINE-1/2 (events, `linked_paragraphs`, `Calendar`), the export pipeline (Typst → Markdown / DOCX / TeX / HTML) |
 | **Theme** | 3.23.0 joined the corpus to the prose: a paragraph can cite a fact, the corpus can say where a fact is used, and a changed paragraph flags the facts under it. The link is stored but still mostly **mute** — the editor shows it as an Output row, the exporters do not know it exists, a stale flag only says "something changed", and nothing checks the prose against the world the facts describe. RESRCH-ANSWER makes the link **speak**: the fact behind a sentence opens as a card in the editor, every cited paragraph exports with its endnote and bibliography entry, a stale link is re-judged instead of merely flagged, the Timeline and Wikidata together catch anachronisms, and the whole health picture runs headless as one gate. |
 | **New runtime crates** | **none** · network only in ANSWER-D (Wikidata, keyless) and ANSWER-E (existing `/upgrade` adapters) · LLM only in ANSWER-C and ANSWER-E, both behind the existing cost gate |
@@ -130,6 +130,13 @@ are **added** beside Confront's, not replacing them. `/stale` ends with the `/dr
   clears only `agrees`; uncite never happens without confirm; `--json` shape.
 
 ### ANSWER-D — `/anachronism`: the Timeline meets the world
+✅ built 3.24.0-dev (`ee58b5d5`). As specified, with these corrections: the curated list carries
+its own earliest year (so the common case costs no network and is testable offline), and Wikidata
+dates the Glossary / roster / World / phrase terms; a Wikidata hit is accepted only when its label
+or alias equals the term; at most 60 lookups per run (the rest report as pending); `anachronism.hjson`
+holds both `allow` and extra `terms`; the headless twin exits 1 on a hit; the curated list is
+`inkhaven anachronism-list`. The deeper LLM `--deep` pass stays a later release (D5).
+
 - `/anachronism [book|book/chapter|all]` and `--anachronism [scope] [--json]`. Deterministic, no
   LLM, Wikidata only:
   1. **Date the prose.** For each scope paragraph, the Timeline events whose `linked_paragraphs`

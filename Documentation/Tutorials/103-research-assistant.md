@@ -783,6 +783,28 @@ research assistant.
   provenance line; `--strict-citations` keeps only keyed notes and marks a stale link `(stale)`.
   A keyed Typst/PDF export written with `-o` gets `sources.bib` beside it. `/bibliography` reminds
   you of the flag. Tutorial 15 has the full story.
+- **`/anachronism [book|book/chapter|all]` — the Timeline meets the world.** Deterministic, no
+  provider call, Wikidata only. Each paragraph in the scope is **dated** from the Timeline: the
+  events whose linked paragraphs include it give its years; a paragraph with no event of its own
+  inherits the dated span of its chapter (earliest start to latest end of the chapter's events);
+  a chapter with no dated event is listed once under *Undated (skipped)*. Year-precision events
+  carry ±1 year. Only a **`gregorian`** Timeline calendar takes part — a fictional calendar is
+  refused in one line, since its years meet no real-world dates. The paragraph's **nouns** are the
+  Glossary terms and synonyms, the Characters and Places rosters, the World's declared places,
+  bare capitalised multi-word phrases (`Royal Navy`, `Great Western Railway`), and a curated
+  technology list shipped with the binary (`telephone` 1876, `railway` 1825, `aspirin` 1899, …;
+  `inkhaven anachronism-list` prints it). Curated terms carry their year; everything else is dated
+  by Wikidata's inception / invention / earliest-record claims — only an entity whose label
+  **equals** the term is accepted, so a fuzzy best match never dates the wrong thing — and the
+  answer, hit or miss, is cached in `.inkhaven/anachronism-cache.json` for 90 days (at most 60
+  lookups per run; the rest are reported as pending). A term whose earliest year is later than
+  the scene is a **hit** — `harbor/arrival/quay  "telephone" — first in 1876 (curated), scene
+  dated 1851 (±1 year)`; a thing **dissolved** before the scene is a softer second list. Suppress
+  with `anachronism.hjson` in the project root (`allow: [ "railway" ]` for deliberate
+  anachronisms and invented terms; `terms: [ { term: "steam tram", year: 1873 } ]` extends the
+  curated list — quote the strings, one per line) or by tagging a paragraph `#anachronism-ok`.
+  From the shell: **`inkhaven research --anachronism [scope]`** (`--json` for scripts), exit code 1
+  on a hit. With `research.wikidata.enabled: false` only the curated terms are dated.
 
 ---
 
