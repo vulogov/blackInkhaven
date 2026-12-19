@@ -28,6 +28,7 @@ into your file.
 - [`output`](#output)
 - [`goals`](#goals)
 - [`sync_interval_seconds`](#sync_interval_seconds)
+- [`export`](#export-324)
 - [Migration and forward compatibility](#migration-and-forward-compatibility)
 
 ## How the config is read
@@ -795,6 +796,42 @@ sync_interval_seconds: 600
 | int | `600` | Seconds between background calls to `Store::sync()` — flushes the HNSW vector index and checkpoints DuckDB. `0` disables the background timer; saves still trigger sync explicitly. |
 
 You rarely need to touch this. The default is conservative.
+
+## `export` (3.24+)
+
+How the facts a paragraph cites leave the
+project with the prose (RESRCH-ANSWER-B; see
+[Tutorial 15](Tutorials/15-multi-format-export.md)).
+Both keys are overridden per run by
+`inkhaven export --citations <mode>` and
+`--strict-citations`.
+
+```hjson
+{
+  export: {
+    // off | footnotes | endnotes | keys
+    citations: "off",
+    // drop notes whose fact has no Sources entry;
+    // mark a link whose paragraph changed "(stale)"
+    strict_citations: false
+  }
+}
+```
+
+- `citations` — `off` (default: no export changes),
+  `footnotes` (one `#footnote[…]` per cited fact,
+  native footnotes in PDF / Markdown / TeX),
+  `endnotes` (superscript markers and a trailing
+  Notes section numbered per chapter; the HTML
+  site always takes this shape), `keys` (only the
+  Sources `@key` after the last sentence). An
+  unknown value fails `inkhaven export` with the
+  valid list; the TUI's `Ctrl+B O` falls back to
+  `off` with a warning in the log.
+- `strict_citations` — keep only notes that
+  resolve to a Sources `@key`, and prefix a note
+  whose paragraph changed after citing with
+  `(stale)`.
 
 ## Migration and forward compatibility
 

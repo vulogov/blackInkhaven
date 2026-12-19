@@ -775,6 +775,14 @@ research assistant.
   **`--auto-clear`** also refreshes the still-supported links; **`--dry-run`** prints the plan and
   makes no call; `--json` for scripts. It exits non-zero when any link contradicts, so it can sit in
   a pre-push hook beside `--deadsources`.
+- **Endnotes on export — the evidence leaves with the prose.** `inkhaven export <format>
+  --citations footnotes|endnotes|keys` (or `export.citations` in `inkhaven.hjson`, default `off`)
+  attaches each paragraph's cited facts: one `#footnote[…]` per fact, or superscript markers and a
+  *Notes* section numbered per chapter, or only the Sources `@key`. A note is the `@key` when the
+  fact's provenance resolves to a Sources entry, otherwise the fact's first sentence and its
+  provenance line; `--strict-citations` keeps only keyed notes and marks a stale link `(stale)`.
+  A keyed Typst/PDF export written with `-o` gets `sources.bib` beside it. `/bibliography` reminds
+  you of the flag. Tutorial 15 has the full story.
 
 ---
 

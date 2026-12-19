@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | **Proposed 2026-12-18 for 3.24.0** · phases ANSWER-A … ANSWER-F · decisions D1–D5 **confirmed 2026-12-18** (card on Enter; tiered endnote text + `strict`; `--citations` off by default with a config key; `/drift` clears on confirm / `--auto-clear`; deterministic nouns only, editable curated list, misses cached) · **ANSWER-A + ANSWER-C built 2026-12-18** |
+| **Status** | **Proposed 2026-12-18 for 3.24.0** · phases ANSWER-A … ANSWER-F · decisions D1–D5 **confirmed 2026-12-18** (card on Enter; tiered endnote text + `strict`; `--citations` off by default with a config key; `/drift` clears on confirm / `--auto-clear`; deterministic nouns only, editable curated list, misses cached) · **ANSWER-A + ANSWER-C built 2026-12-18** · **ANSWER-B built 2026-12-19** |
 | **Builds on** | RESRCH-LOOP (the paragraph → fact `Cites` edge, fingerprints, `stale_since`, `/used`, `/unsupported`, `/about`, `/event`), RESRCH-5 (`/upgrade`, `/stale`), SCHOLAR P4 (the Confront judge), RESRCH-3 (`/wikidata`), SOURCING (`@key` + `.bib`), TIMELINE-1/2 (events, `linked_paragraphs`, `Calendar`), the export pipeline (Typst → Markdown / DOCX / TeX / HTML) |
 | **Theme** | 3.23.0 joined the corpus to the prose: a paragraph can cite a fact, the corpus can say where a fact is used, and a changed paragraph flags the facts under it. The link is stored but still mostly **mute** — the editor shows it as an Output row, the exporters do not know it exists, a stale flag only says "something changed", and nothing checks the prose against the world the facts describe. RESRCH-ANSWER makes the link **speak**: the fact behind a sentence opens as a card in the editor, every cited paragraph exports with its endnote and bibliography entry, a stale link is re-judged instead of merely flagged, the Timeline and Wikidata together catch anachronisms, and the whole health picture runs headless as one gate. |
 | **New runtime crates** | **none** · network only in ANSWER-D (Wikidata, keyless) and ANSWER-E (existing `/upgrade` adapters) · LLM only in ANSWER-C and ANSWER-E, both behind the existing cost gate |
@@ -79,6 +79,14 @@ The fact behind a sentence, readable without leaving the paragraph.
   neighbour, a new `tui::app::answer_probe` that carries A, B and C.
 
 ### ANSWER-B — Endnotes on export
+✅ built 3.24.0-dev (`5c58cf97`). As specified, with these corrections: the mode is a
+`CitationPlan` built once per export and handed to `assemble_typst_source_cited` (the old entry
+points pass `off`); strictness is the separate `--strict-citations` flag / `export.strict_citations`
+key; endnote markers are Unicode superscripts (`¹,²`) so every converter keeps them; a keyed
+Typst/PDF export written with `-o` gets `sources.bib` beside it and `#bibliography(…)`; the HTML
+site renders `footnotes` and `endnotes` alike as a per-page Notes section; EPUB, `inkhaven docx`
+and `inkhaven manuscript` are untouched (they do not read the combined source).
+
 Every cited paragraph leaves the project with its evidence attached.
 - `assemble_typst_source_profiled` gains a `Citations` mode passed down from the `Export` subcommand (CLI
   `--citations off|footnotes|endnotes|keys`, config `export.citations`, default `off` so no
