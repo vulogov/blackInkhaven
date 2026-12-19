@@ -1436,7 +1436,10 @@ impl ResearchApp {
             return;
         }
         let (bibtex, n) = crate::sources::compile_bibtex(&entries);
-        let body = format!("[/bibliography — {n} entr{}]\n\n{bibtex}", if n == 1 { "y" } else { "ies" });
+        let body = format!(
+            "[/bibliography — {n} entr{}]\n\n{bibtex}\n\nCited facts can leave with the prose: `inkhaven export pdf --citations footnotes` (or `endnotes` / `keys`; `export.citations` in inkhaven.hjson sets it once).",
+            if n == 1 { "y" } else { "ies" }
+        );
         self.chat_history.push(ChatTurn::with_response("/bibliography".to_string(), body));
         self.chat_scroll = 0;
         self.status_message = Some(format!("{n} citation(s) · y to copy the BibTeX"));

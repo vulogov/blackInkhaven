@@ -174,8 +174,63 @@ fn export(
     tag: Option<&str>,
     bundle: Option<&Path>,
 ) -> Result<(), String> {
-    crate::cli::export::run(root, format, Some(output), book, status, tag, &[], None, None, false, bundle)
+    crate::cli::export::run(root, format, Some(output), book, status, tag, &[], None, None, false, bundle, None, false)
         .map_err(|e| format!("{e}"))
+}
+
+/// `export` with the 3.24 citation flags.
+fn export_cited(
+    root: &Path,
+    format: ExportFormat,
+    output: &Path,
+    book: Option<&str>,
+    citations: Option<&str>,
+    strict: bool,
+) -> Result<(), String> {
+    crate::cli::export::run(root, format, Some(output), book, None, None, &[], None, None, false, None, citations, strict)
+        .map_err(|e| format!("{e}"))
+}
+
+/// 3.24 ANSWER-B — two facts under `facts/harbor` (one whose provenance DOI
+/// resolves to a Sources entry `harbor1847`, one manual) cited from `Quay`.
+fn cite_seed(root: &Path) {
+    use crate::research::manuscript as ms;
+    use crate::store::SYSTEM_TAG_SOURCES;
+    let layout = ProjectLayout::new(root);
+    let cfg = Config::load_layered(&layout.config_path()).expect("config");
+    let store = Store::open(layout.clone(), &cfg).expect("open store");
+    let mut h = Hierarchy::load(&store).unwrap();
+    let facts_book = ms::facts_book(&h).expect("Facts book");
+    let chapter = ms::ensure_facts_target(&store, &cfg, &mut h, "facts/harbor").expect("facts/harbor");
+    let h = Hierarchy::load(&store).unwrap();
+    let keyed = crate::research::insert::insert_paragraph(
+        &store, &cfg, &h, facts_book, Some(chapter), "Forty ships",
+        "Forty ships wintered in the harbour in 1847.",
+    ).expect("keyed fact");
+    let h = Hierarchy::load(&store).unwrap();
+    let manual = crate::research::insert::insert_paragraph(
+        &store, &cfg, &h, facts_book, Some(chapter), "Harbour freeze",
+        "The harbour froze for six weeks that winter.",
+    ).expect("manual fact");
+    let prov = serde_json::json!({ "facts": { keyed.to_string(): {
+        "origin": "openalex", "detail": "doi:10.1000/harbor", "query": "", "thread": "", "created_at": "2026-12-19T00:00:00Z" } } });
+    std::fs::create_dir_all(root.join(".inkhaven")).unwrap();
+    std::fs::write(root.join(".inkhaven/fact-sources.json"), prov.to_string()).unwrap();
+    let h = Hierarchy::load(&store).unwrap();
+    let sources = h
+        .iter()
+        .find(|n| n.kind == NodeKind::Book && n.system_tag.as_deref() == Some(SYSTEM_TAG_SOURCES))
+        .cloned()
+        .expect("Sources book");
+    let entry = "= harbor1847\n\n{\n  key: harbor1847\n  type: book\n  title: The Harbour Ledger\n  author: Mara Quill\n  year: 1848\n  doi: 10.1000/harbor\n}\n";
+    store
+        .create_paragraph_with_body(&cfg, &h, "harbor1847", Some(&sources), InsertPosition::End, entry.as_bytes(), None)
+        .expect("sources entry");
+    let h = Hierarchy::load(&store).unwrap();
+    let quay = h.iter().find(|n| n.kind == NodeKind::Paragraph && n.title == "Quay").cloned().expect("Quay");
+    let fp = ms::fingerprint_body(&body("Quay", "QUAYSTONE"));
+    ms::cite(&store, quay.id, keyed, fp, ms::VIA_CLI).expect("cite keyed");
+    ms::cite(&store, quay.id, manual, fp, ms::VIA_CLI).expect("cite manual");
 }
 
 /// Read every file under `dir` (recursively) with one of `exts` and join
@@ -585,6 +640,87 @@ fn export_probe() {
                     out.push("  [BUNDLE] zipped bundle written".into());
                 }
             }
+        }
+
+        // ---- 3.24 ANSWER-B: cited facts leave with the prose ----------------
+        // Seed two facts (one keyed through a Sources DOI) and cite them from
+        // `Quay`; `off` must reproduce book.typ byte for byte, each mode attach
+        // what Tutorial 15 promises, through the real CLI entry point.
+        cite_seed(&root);
+        let plain_typ = std::fs::read_to_string(outdir.join("book.typ")).unwrap_or_default();
+        let again = outdir.join("book-again.typ");
+        match export_cited(&root, ExportFormat::Typst, &again, book, Some("off"), false) {
+            Err(e) => problems.push(format!("[CITE] off export failed: {e}")),
+            Ok(()) => {
+                if std::fs::read_to_string(&again).unwrap_or_default() == plain_typ {
+                    out.push("  [CITE] --citations off is byte-identical to the plain export".into());
+                } else {
+                    problems.push("[CITE] --citations off changed the Typst".into());
+                }
+            }
+        }
+        let md_fn = outdir.join("cited.md");
+        match export_cited(&root, ExportFormat::Markdown, &md_fn, book, Some("footnotes"), false) {
+            Err(e) => problems.push(format!("[CITE] markdown footnotes failed: {e}")),
+            Ok(()) => {
+                let t = std::fs::read_to_string(&md_fn).unwrap_or_default();
+                let marker = t.contains("QUAYSTONE sentence stands in for prose. A second sentence follows it.[^1][^2]");
+                let defs = t.contains("[^1]: [@harbor1847]") && t.contains("[^2]: The harbour froze");
+                if marker && defs {
+                    out.push("  [CITE] markdown: [^1][^2] on Quay, both definitions (@key, sentence + provenance)".into());
+                } else {
+                    problems.push(format!("[CITE] markdown footnotes: marker={marker} defs={defs}\n{t}"));
+                }
+            }
+        }
+        let keys_typ = outdir.join("keys").join("cited.typ");
+        match export_cited(&root, ExportFormat::Typst, &keys_typ, book, Some("keys"), false) {
+            Err(e) => problems.push(format!("[CITE] typst keys failed: {e}")),
+            Ok(()) => {
+                let t = std::fs::read_to_string(&keys_typ).unwrap_or_default();
+                let bib = outdir.join("keys").join("sources.bib");
+                let bib_text = std::fs::read_to_string(&bib).unwrap_or_default();
+                let once = t.matches("@harbor1847").count() == 1;
+                let closed = t.contains("#bibliography(\"sources.bib\"");
+                let entry = bib_text.contains("harbor1847");
+                if once && closed && entry {
+                    out.push("  [CITE] typst keys: @harbor1847 once, sources.bib beside it, #bibliography appended".into());
+                } else {
+                    problems.push(format!("[CITE] typst keys: once={once} closed={closed} bib_entry={entry}"));
+                }
+            }
+        }
+        let strict_typ = outdir.join("strict.typ");
+        match export_cited(&root, ExportFormat::Typst, &strict_typ, book, Some("footnotes"), true) {
+            Err(e) => problems.push(format!("[CITE] strict failed: {e}")),
+            Ok(()) => {
+                let t = std::fs::read_to_string(&strict_typ).unwrap_or_default();
+                if t.contains("#footnote[@harbor1847]") && !t.contains("harbour froze") {
+                    out.push("  [CITE] strict keeps the keyed note and drops the sourceless one".into());
+                } else {
+                    problems.push("[CITE] strict did not drop the sourceless note".into());
+                }
+            }
+        }
+        let cited_site = outdir.join("cited-site");
+        match export_cited(&root, ExportFormat::Html, &cited_site, book, Some("endnotes"), false) {
+            Err(e) => problems.push(format!("[CITE] html endnotes failed: {e}")),
+            Ok(()) => {
+                let text = read_tree(&cited_site, &["html"]);
+                let marked = text.contains("follows it.¹,²");
+                let section = text.contains("class=\"endnotes\"") && text.contains("<li>");
+                if marked && section {
+                    out.push("  [CITE] html: superscript markers on Quay and a Notes section on its page".into());
+                } else {
+                    problems.push(format!("[CITE] html endnotes: marked={marked} section={section}"));
+                }
+            }
+        }
+        match export_cited(&root, ExportFormat::Typst, &outdir.join("bad.typ"), book, Some("sidenotes"), false) {
+            Err(e) if e.contains("unknown --citations") && e.contains("footnotes") => {
+                out.push("  [CITE] unknown mode refused, valid list shown".into())
+            }
+            other => problems.push(format!("[CITE] unknown mode: {other:?}")),
         }
 
         // ---- Re-export overwrites ------------------------------------------

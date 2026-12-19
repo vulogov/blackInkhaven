@@ -13852,10 +13852,17 @@ impl App {
         root: &crate::store::node::Node,
     ) -> std::result::Result<(String, std::path::PathBuf, String), String> {
         let layout = crate::project::ProjectLayout::new(self.store.project_root());
-        let combined = crate::export::assemble_typst_source(
+        // 3.24 ANSWER-B — `export.citations` applies to the TUI's markdown too.
+        let plan = crate::export::citations::CitationPlan::from_config(&self.store, &layout, &self.hierarchy, &self.cfg)
+            .map_err(|e| format!("citations: {e:#}"))?;
+        let combined = crate::export::assemble_typst_source_cited(
             &layout,
             &self.hierarchy,
             Some(root.id),
+            None,
+            None,
+            &[],
+            &plan,
         )
         .map_err(|e| format!("assemble: {e:#}"))?;
         let md = crate::export::markdown::typst_to_markdown(&combined);
@@ -28856,10 +28863,22 @@ impl App {
             }
         };
         let layout = crate::project::ProjectLayout::new(self.store.project_root());
-        let combined = match crate::export::assemble_typst_source(
+        // 3.24 ANSWER-B — `export.citations` applies to Ctrl+B O's extra formats.
+        let plan = match crate::export::citations::CitationPlan::from_config(&self.store, &layout, &hierarchy, &self.cfg) {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::warn!(target: "inkhaven::take", "extra formats: citations: {e}");
+                return vec![format!("citations failed: {e}")];
+            }
+        };
+        let combined = match crate::export::assemble_typst_source_cited(
             &layout,
             &hierarchy,
             Some(book.id),
+            None,
+            None,
+            &[],
+            &plan,
         ) {
             Ok(s) => s,
             Err(e) => {

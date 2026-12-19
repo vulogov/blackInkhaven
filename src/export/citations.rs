@@ -1,0 +1,663 @@
+//! 3.24 RESRCH-ANSWER-B — cited facts leave the project with the prose.
+//!
+//! A paragraph that cites facts (`Cites` edges to the Facts book, 3.23
+//! RESRCH-LOOP) can carry its evidence into every export built from the
+//! combined Typst source — and into the HTML site, which reads bodies itself.
+//! Nothing changes unless asked: the mode is `off` until `--citations` or
+//! `export.citations` in `inkhaven.hjson` says otherwise.
+//!
+//! * `footnotes` — one `#footnote[…]` per cited fact after the paragraph's last
+//!   prose line; Markdown / DOCX / TeX / PDF render it with their native
+//!   footnotes.
+//! * `endnotes` — a superscript marker per fact and a trailing `= Notes`
+//!   section numbered per chapter, for readers without footnotes.
+//! * `keys` — only the Sources `@key` after the last sentence, once per key;
+//!   the bibliography then does the rest. Facts without a Sources entry are
+//!   silent in this mode.
+//!
+//! The note text is tiered (D2): `@key` when the fact's provenance resolves to
+//! a Sources entry, otherwise the fact's first sentence and its provenance
+//! line. `strict` drops the second tier and marks a stale link `(stale)`.
+
+use std::collections::{BTreeSet, HashMap};
+
+use anyhow::Result;
+use uuid::Uuid;
+
+use crate::project::ProjectLayout;
+use crate::research::manuscript as ms;
+use crate::store::hierarchy::Hierarchy;
+use crate::store::node::{Node, NodeKind};
+use crate::store::Store;
+
+/// How cited facts are attached to exported prose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CitationMode {
+    #[default]
+    Off,
+    Footnotes,
+    Endnotes,
+    Keys,
+}
+
+impl CitationMode {
+    /// Parse a `--citations` / `export.citations` value. Accepts the four modes
+    /// and a few obvious spellings; anything else is `None`.
+    pub fn parse(s: &str) -> Option<CitationMode> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "" | "off" | "none" | "no" | "false" => Some(CitationMode::Off),
+            "footnotes" | "footnote" | "fn" => Some(CitationMode::Footnotes),
+            "endnotes" | "endnote" | "notes" => Some(CitationMode::Endnotes),
+            "keys" | "key" | "bare" => Some(CitationMode::Keys),
+            _ => None,
+        }
+    }
+
+    pub fn is_on(self) -> bool {
+        self != CitationMode::Off
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CitationMode::Off => "off",
+            CitationMode::Footnotes => "footnotes",
+            CitationMode::Endnotes => "endnotes",
+            CitationMode::Keys => "keys",
+        }
+    }
+
+    pub const VALID: &'static str = "off, footnotes, endnotes, keys";
+}
+
+/// One attached note: the Typst text that goes into the note (or the bare key
+/// in `keys` mode), the Sources key when the fact resolves to one, and whether
+/// the paragraph changed after citing (LOOP-D).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    pub fact: Uuid,
+    pub text: String,
+    pub key: Option<String>,
+    pub stale: bool,
+}
+
+/// Every exported paragraph's notes, built once per export.
+#[derive(Debug, Clone, Default)]
+pub struct CitationPlan {
+    pub mode: CitationMode,
+    pub strict: bool,
+    /// The `= Notes` heading in the book's language.
+    pub notes_heading: String,
+    notes: HashMap<Uuid, Vec<Note>>,
+    /// Paragraphs with at least one link that the plan dropped (strict, or
+    /// `keys` mode without a source) — reported, never silently lost.
+    pub dropped: usize,
+}
+
+impl CitationPlan {
+    /// The plan that changes nothing — every existing export path uses it.
+    pub fn off() -> CitationPlan {
+        CitationPlan::default()
+    }
+
+    /// Resolve the mode from a flag (which wins) or the project config.
+    /// An unknown value is an error naming the valid modes.
+    pub fn resolve_mode(flag: Option<&str>, cfg: &crate::config::Config) -> std::result::Result<CitationMode, String> {
+        match flag {
+            Some(v) => CitationMode::parse(v)
+                .ok_or_else(|| format!("export: unknown --citations `{v}`. Valid: {}", CitationMode::VALID)),
+            None => CitationMode::parse(&cfg.export.citations).ok_or_else(|| {
+                format!(
+                    "export: unknown `export.citations` value `{}` in inkhaven.hjson. Valid: {}",
+                    cfg.export.citations,
+                    CitationMode::VALID
+                )
+            }),
+        }
+    }
+
+    /// Build from the project config alone (the TUI export paths): the mode is
+    /// `export.citations`, strictness `export.strict_citations`. An unknown
+    /// config value is treated as `off` with a warning rather than failing a
+    /// Ctrl+B O build.
+    pub fn from_config(
+        store: &Store,
+        layout: &ProjectLayout,
+        h: &Hierarchy,
+        cfg: &crate::config::Config,
+    ) -> Result<CitationPlan> {
+        let mode = match CitationMode::parse(&cfg.export.citations) {
+            Some(m) => m,
+            None => {
+                tracing::warn!(
+                    target: "inkhaven::export",
+                    "export.citations = `{}` is not a mode ({}); exporting without citations",
+                    cfg.export.citations,
+                    CitationMode::VALID
+                );
+                CitationMode::Off
+            }
+        };
+        CitationPlan::build(store, layout, h, cfg, mode, cfg.export.strict_citations)
+    }
+
+    /// Collect the notes of every cited paragraph. `Off` touches nothing.
+    pub fn build(
+        store: &Store,
+        layout: &ProjectLayout,
+        h: &Hierarchy,
+        cfg: &crate::config::Config,
+        mode: CitationMode,
+        strict: bool,
+    ) -> Result<CitationPlan> {
+        let mut plan = CitationPlan {
+            mode,
+            strict,
+            notes_heading: notes_heading(&cfg.language).to_string(),
+            notes: HashMap::new(),
+            dropped: 0,
+        };
+        if !mode.is_on() {
+            return Ok(plan);
+        }
+        let prov = crate::research::provenance::Provenance::load(layout);
+        let mut cited: Vec<Uuid> = ms::cited_paragraph_ids(store, h)?.into_iter().collect();
+        cited.sort();
+        for para in cited {
+            let mut entries: Vec<(String, Note)> = Vec::new();
+            for c in ms::cited_facts(store, h, para)? {
+                let node = h.get(c.fact);
+                let path = node.map(|n| h.slug_path(n)).unwrap_or_else(|| c.fact.to_string());
+                let rec = prov.for_node(&c.fact.to_string());
+                let key = rec.and_then(|r| ms::source_key_for_detail(store, h, &r.detail));
+                let stale = c.stale_since.is_some();
+                let text = match (mode, &key) {
+                    (CitationMode::Keys, Some(k)) => k.clone(),
+                    (CitationMode::Keys, None) => {
+                        plan.dropped += 1;
+                        continue;
+                    }
+                    (_, Some(k)) => format!("@{k}"),
+                    (_, None) if strict => {
+                        plan.dropped += 1;
+                        continue;
+                    }
+                    (_, None) => {
+                        let body = node
+                            .and_then(|n| ms::paragraph_text(store, layout, n))
+                            .unwrap_or_default();
+                        let sentence = first_sentence(&body);
+                        let origin = rec
+                            .map(|r| r.summary())
+                            .unwrap_or_else(|| "manual (typed in the Facts book)".to_string());
+                        let sentence = if sentence.is_empty() { path.clone() } else { sentence };
+                        format!("{} — {}", escape_note(&sentence), escape_note(&origin))
+                    }
+                };
+                let text = if strict && stale && mode != CitationMode::Keys {
+                    format!("(stale) {text}")
+                } else {
+                    text
+                };
+                entries.push((path, Note { fact: c.fact, text, key, stale }));
+            }
+            if entries.is_empty() {
+                continue;
+            }
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            plan.notes.insert(para, entries.into_iter().map(|(_, n)| n).collect());
+        }
+        Ok(plan)
+    }
+
+    pub fn is_on(&self) -> bool {
+        self.mode.is_on()
+    }
+
+    pub fn notes_for(&self, paragraph: Uuid) -> &[Note] {
+        self.notes.get(&paragraph).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// Paragraphs that carry at least one note.
+    pub fn paragraphs(&self) -> usize {
+        self.notes.len()
+    }
+
+    pub fn note_count(&self) -> usize {
+        self.notes.values().map(Vec::len).sum()
+    }
+
+    /// Every Sources key the plan will put into the export — the `.bib` the
+    /// PDF/Typst export writes beside the output must cover them.
+    pub fn keys(&self) -> BTreeSet<String> {
+        self.notes
+            .values()
+            .flatten()
+            .filter_map(|n| n.key.clone())
+            .collect()
+    }
+
+    /// One-line report for stderr / the status bar.
+    pub fn summary(&self) -> String {
+        let mut s = format!(
+            "citations: {} · {} note(s) on {} paragraph(s)",
+            self.mode.label(),
+            self.note_count(),
+            self.paragraphs()
+        );
+        if self.dropped > 0 {
+            s.push_str(&format!(
+                " · {} link(s) without a Sources entry left out{}",
+                self.dropped,
+                if self.strict { " (strict)" } else { "" }
+            ));
+        }
+        s
+    }
+}
+
+/// The endnotes collected while assembling, grouped by chapter and numbered
+/// per chapter.
+#[derive(Debug, Default, Clone)]
+pub struct Endnotes {
+    sections: Vec<(String, Vec<String>)>,
+}
+
+impl Endnotes {
+    /// Add a note under `chapter`; returns its number within that chapter.
+    pub fn push(&mut self, chapter: &str, text: &str) -> usize {
+        let idx = match self.sections.iter().position(|(c, _)| c == chapter) {
+            Some(i) => i,
+            None => {
+                self.sections.push((chapter.to_string(), Vec::new()));
+                self.sections.len() - 1
+            }
+        };
+        self.sections[idx].1.push(text.to_string());
+        self.sections[idx].1.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.sections.is_empty()
+    }
+
+    pub fn sections(&self) -> &[(String, Vec<String>)] {
+        &self.sections
+    }
+
+    /// The trailing Typst section: `= <heading>`, one `== <chapter>` per
+    /// chapter (omitted when the only chapter is unnamed), numbered items.
+    pub fn render_typst(&self, heading: &str) -> String {
+        if self.sections.is_empty() {
+            return String::new();
+        }
+        let mut out = format!("= {heading}\n\n");
+        let single_unnamed = self.sections.len() == 1 && self.sections[0].0.is_empty();
+        for (chapter, notes) in &self.sections {
+            if !single_unnamed && !chapter.is_empty() {
+                out.push_str(&format!("== {chapter}\n\n"));
+            }
+            for (i, n) in notes.iter().enumerate() {
+                out.push_str(&format!("{}. {n}\n", i + 1));
+            }
+            out.push('\n');
+        }
+        out
+    }
+}
+
+/// Attach a paragraph's notes to its rendered Typst body. `chapter` names the
+/// endnote section the paragraph belongs to; `endnotes` collects them.
+pub fn annotate_typst(
+    body: &str,
+    notes: &[Note],
+    mode: CitationMode,
+    chapter: &str,
+    endnotes: &mut Endnotes,
+) -> String {
+    if notes.is_empty() {
+        return body.to_string();
+    }
+    match mode {
+        CitationMode::Off => body.to_string(),
+        CitationMode::Footnotes => {
+            let suffix: String = notes.iter().map(|n| format!("#footnote[{}]", n.text)).collect();
+            attach_after_last_prose(body, &suffix)
+        }
+        CitationMode::Endnotes => {
+            let marks: Vec<String> = notes
+                .iter()
+                .map(|n| superscript(endnotes.push(chapter, &n.text)))
+                .collect();
+            attach_after_last_prose(body, &marks.join(","))
+        }
+        CitationMode::Keys => {
+            let present: BTreeSet<String> = crate::sources::extract_cite_keys(body).into_iter().collect();
+            let mut seen = present.clone();
+            let mut suffix = String::new();
+            for n in notes {
+                let Some(k) = &n.key else { continue };
+                if seen.insert(k.clone()) {
+                    suffix.push_str(&format!(" @{k}"));
+                }
+            }
+            if suffix.is_empty() {
+                body.to_string()
+            } else {
+                attach_after_last_prose(body, &suffix)
+            }
+        }
+    }
+}
+
+/// The endnote section a paragraph belongs to: its nearest Chapter ancestor's
+/// title, else the book's, else empty.
+pub fn chapter_title_of(h: &Hierarchy, node: &Node) -> String {
+    let anc = h.ancestors(node);
+    if let Some(ch) = anc.iter().find(|a| a.kind == NodeKind::Chapter) {
+        return ch.title.clone();
+    }
+    anc.iter()
+        .find(|a| a.kind == NodeKind::Book)
+        .map(|b| b.title.clone())
+        .unwrap_or_default()
+}
+
+/// Insert `suffix` at the end of the body's last prose line — the last
+/// non-empty line that is not a heading, a Typst directive, a comment, a
+/// template tag or a code fence — so a footnote never attaches to an
+/// `#image(…)` that closes the paragraph. Falls back to appending.
+pub fn attach_after_last_prose(body: &str, suffix: &str) -> String {
+    let lines: Vec<&str> = body.split('\n').collect();
+    let is_prose = |l: &str| {
+        let t = l.trim_start();
+        !t.is_empty()
+            && !t.starts_with('#')
+            && !t.starts_with("= ")
+            && !t.starts_with("==")
+            && !t.starts_with("//")
+            && !t.starts_with("{%")
+            && !t.starts_with("```")
+            && !t.starts_with("$ ")
+            && t != "$"
+    };
+    let Some(idx) = lines.iter().rposition(|l| is_prose(l)) else {
+        let mut out = body.trim_end().to_string();
+        out.push_str(suffix);
+        out.push('\n');
+        return out;
+    };
+    let mut out = String::with_capacity(body.len() + suffix.len());
+    for (i, l) in lines.iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        if i == idx {
+            let trimmed = l.trim_end();
+            out.push_str(trimmed);
+            out.push_str(suffix);
+            out.push_str(&l[trimmed.len()..]);
+        } else {
+            out.push_str(l);
+        }
+    }
+    out
+}
+
+/// `12` → `¹²`: plain text that survives every converter.
+pub fn superscript(n: usize) -> String {
+    const DIGITS: [char; 10] = ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'];
+    n.to_string()
+        .chars()
+        .map(|c| DIGITS[c.to_digit(10).unwrap_or(0) as usize])
+        .collect()
+}
+
+/// The first sentence of a fact's body: the first line that is neither a
+/// heading nor a comment, cut at the first sentence end, capped at 240 chars.
+pub fn first_sentence(text: &str) -> String {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with("= ") && !l.starts_with("//"))
+        .unwrap_or("");
+    let mut end = line.len();
+    let bytes = line.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if matches!(b, b'.' | b'!' | b'?') {
+            let next = bytes.get(i + 1).copied();
+            if next.is_none() || next == Some(b' ') {
+                end = i + 1;
+                break;
+            }
+        }
+    }
+    let s = &line[..end];
+    let mut out: String = s.chars().take(240).collect();
+    if s.chars().count() > 240 {
+        out.push('…');
+    }
+    out
+}
+
+/// Escape what would break the note's `[…]` or start a Typst call.
+fn escape_note(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '[' => out.push_str("\\["),
+            ']' => out.push_str("\\]"),
+            '#' => out.push_str("\\#"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// The `= Notes` heading in the book's language (the HTML site's chrome uses
+/// the same words).
+pub fn notes_heading(language: &str) -> &'static str {
+    match language.trim().to_lowercase().as_str() {
+        "ru" | "russian" | "русский" => "Примечания",
+        "fr" | "french" | "français" | "francais" => "Notes",
+        "de" | "german" | "deutsch" => "Anmerkungen",
+        "es" | "spanish" | "español" | "espanol" => "Notas",
+        _ => "Notes",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn note(text: &str, key: Option<&str>) -> Note {
+        Note { fact: Uuid::new_v4(), text: text.to_string(), key: key.map(String::from), stale: false }
+    }
+
+    #[test]
+    fn mode_parses_the_documented_values_and_rejects_the_rest() {
+        assert_eq!(CitationMode::parse("off"), Some(CitationMode::Off));
+        assert_eq!(CitationMode::parse(""), Some(CitationMode::Off));
+        assert_eq!(CitationMode::parse("Footnotes"), Some(CitationMode::Footnotes));
+        assert_eq!(CitationMode::parse("endnotes"), Some(CitationMode::Endnotes));
+        assert_eq!(CitationMode::parse("keys"), Some(CitationMode::Keys));
+        assert_eq!(CitationMode::parse("sidenotes"), None);
+    }
+
+    #[test]
+    fn suffix_lands_on_the_last_prose_line_not_the_closing_directive() {
+        let body = "= Quay\n\nThe quay held forty ships.  \n\n#image(\"figs/map.png\")\n";
+        let out = attach_after_last_prose(body, "¹");
+        assert_eq!(out, "= Quay\n\nThe quay held forty ships.¹  \n\n#image(\"figs/map.png\")\n");
+        // Heading only: append.
+        assert_eq!(attach_after_last_prose("= Quay\n", "¹"), "= Quay¹\n");
+        assert_eq!(attach_after_last_prose("", "¹"), "¹\n");
+    }
+
+    #[test]
+    fn superscripts_and_first_sentence() {
+        assert_eq!(superscript(1), "¹");
+        assert_eq!(superscript(12), "¹²");
+        assert_eq!(first_sentence("= Title\n\nThe harbour froze. It stayed shut.\n"), "The harbour froze.");
+        assert_eq!(first_sentence("Twelve hundred souls in 1847! Then less."), "Twelve hundred souls in 1847!");
+        assert_eq!(first_sentence("// note\nNo terminator here"), "No terminator here");
+    }
+
+    #[test]
+    fn footnotes_endnotes_and_keys_attach_as_promised() {
+        let body = "= Ledger\n\nIn 1847 the harbour held forty ships.\n";
+        let notes = vec![note("@harbor1847", Some("harbor1847")), note("The ice broke in March. — manual entry", None)];
+        let mut en = Endnotes::default();
+        let fnote = annotate_typst(body, &notes, CitationMode::Footnotes, "Arrival", &mut en);
+        assert_eq!(
+            fnote,
+            "= Ledger\n\nIn 1847 the harbour held forty ships.#footnote[@harbor1847]#footnote[The ice broke in March. — manual entry]\n"
+        );
+        assert!(en.is_empty());
+        let end = annotate_typst(body, &notes, CitationMode::Endnotes, "Arrival", &mut en);
+        assert_eq!(end, "= Ledger\n\nIn 1847 the harbour held forty ships.¹,²\n");
+        // A second paragraph in another chapter restarts the numbering.
+        let _ = annotate_typst(body, &notes[..1], CitationMode::Endnotes, "Thaw", &mut en);
+        let typ = en.render_typst("Notes");
+        assert_eq!(typ, "= Notes\n\n== Arrival\n\n1. @harbor1847\n2. The ice broke in March. — manual entry\n\n== Thaw\n\n1. @harbor1847\n\n");
+        let keys = annotate_typst(body, &notes, CitationMode::Keys, "Arrival", &mut Endnotes::default());
+        assert_eq!(keys, "= Ledger\n\nIn 1847 the harbour held forty ships. @harbor1847\n");
+        // A key the author already typed is not repeated; no notes → untouched.
+        let typed = "Ships, says @harbor1847, filled the quay.\n";
+        assert_eq!(annotate_typst(typed, &notes, CitationMode::Keys, "", &mut Endnotes::default()), typed);
+        assert_eq!(annotate_typst(body, &[], CitationMode::Footnotes, "", &mut Endnotes::default()), body);
+        assert_eq!(annotate_typst(body, &notes, CitationMode::Off, "", &mut Endnotes::default()), body);
+    }
+
+    #[test]
+    fn three_notes_three_footnotes() {
+        let notes = vec![note("a", None), note("b", None), note("c", None)];
+        let out = annotate_typst("One line.\n", &notes, CitationMode::Footnotes, "", &mut Endnotes::default());
+        assert_eq!(out.matches("#footnote[").count(), 3);
+        assert!(out.starts_with("One line.#footnote[a]"));
+    }
+
+    #[test]
+    fn note_text_escapes_brackets_and_hashes() {
+        assert_eq!(escape_note("see [p. 4] #5"), "see \\[p. 4\\] \\#5");
+        assert_eq!(notes_heading("ru"), "Примечания");
+        assert_eq!(notes_heading("en"), "Notes");
+    }
+
+    /// End to end on a temp project: two facts (one with a Sources entry via
+    /// its provenance DOI), one cited paragraph, one plain. `off` is byte-equal
+    /// to the un-cited assembly; each mode attaches what it promises; strict
+    /// drops the sourceless fact and marks the stale link.
+    #[test]
+    fn plan_over_a_cited_project_in_every_mode() {
+        use crate::config::Config;
+        use crate::store::{InsertPosition, SYSTEM_TAG_SOURCES};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.images.preview_enabled = false;
+        cfg.sync_interval_seconds = 0;
+        let layout = ProjectLayout::new(tmp.path());
+        layout.create_layout().unwrap();
+        cfg.save(&layout.config_path()).unwrap();
+        let store = Store::open(layout.clone(), &cfg).unwrap();
+        let mk = |kind: NodeKind, title: &str, parent: Option<&Node>| -> Node {
+            let h = Hierarchy::load(&store).unwrap();
+            store.create_node(&cfg, &h, kind, title, parent, None, InsertPosition::End).unwrap()
+        };
+        let book = mk(NodeKind::Book, "Harbor Lights", None);
+        let arrival = mk(NodeKind::Chapter, "Arrival", Some(&book));
+        let para = |title: &str, parent: &Node, body: &str| -> Node {
+            let h = Hierarchy::load(&store).unwrap();
+            let n = store
+                .create_paragraph_with_body(&cfg, &h, title, Some(parent), InsertPosition::End, body.as_bytes(), None)
+                .unwrap();
+            if let Some(rel) = &n.file {
+                std::fs::write(tmp.path().join(rel), body).unwrap();
+            }
+            n
+        };
+        let ledger_body = "= Ledger\n\nIn 1847 the harbour held forty ships.\n\n#image(\"figs/map.png\")\n";
+        let ledger = para("Ledger", &arrival, ledger_body);
+        let _plain = para("Lantern", &arrival, "= Lantern\n\nThe lantern burned all night.\n");
+
+        // Facts: one keyed through its provenance DOI, one manual.
+        let mut h = Hierarchy::load(&store).unwrap();
+        let facts_book = ms::facts_book(&h).expect("Facts book");
+        let chapter = ms::ensure_facts_target(&store, &cfg, &mut h, "facts/harbor").unwrap();
+        let h = Hierarchy::load(&store).unwrap();
+        let keyed = crate::research::insert::insert_paragraph(
+            &store, &cfg, &h, facts_book, Some(chapter), "Forty ships",
+            "Forty ships wintered in the harbour in 1847. The count is the harbour-master's.",
+        ).unwrap();
+        let h = Hierarchy::load(&store).unwrap();
+        let manual = crate::research::insert::insert_paragraph(
+            &store, &cfg, &h, facts_book, Some(chapter), "Harbour freeze",
+            "The harbour froze for six weeks [that winter].",
+        ).unwrap();
+        let prov = serde_json::json!({ "facts": { keyed.to_string(): {
+            "origin": "openalex", "detail": "doi:10.1000/harbor", "query": "", "thread": "", "created_at": "2026-12-19T00:00:00Z" } } });
+        std::fs::create_dir_all(tmp.path().join(".inkhaven")).unwrap();
+        std::fs::write(tmp.path().join(".inkhaven/fact-sources.json"), prov.to_string()).unwrap();
+        // The Sources entry the DOI resolves to.
+        let h = Hierarchy::load(&store).unwrap();
+        let sources = h.iter().find(|n| n.kind == NodeKind::Book && n.system_tag.as_deref() == Some(SYSTEM_TAG_SOURCES)).cloned().expect("Sources book");
+        let entry = "= harbor1847\n\n{\n  key: harbor1847\n  type: book\n  title: The Harbour Ledger\n  author: Mara Quill\n  year: 1848\n  doi: 10.1000/harbor\n}\n";
+        para("harbor1847", &sources, entry);
+
+        let h = Hierarchy::load(&store).unwrap();
+        let fp = ms::fingerprint_body(ledger_body);
+        ms::cite(&store, ledger.id, keyed, fp, ms::VIA_CLI).unwrap();
+        ms::cite(&store, ledger.id, manual, fp, ms::VIA_CLI).unwrap();
+
+        let assemble = |plan: &CitationPlan| {
+            super::super::assemble_typst_source_cited(&layout, &h, Some(book.id), None, None, &[], plan).unwrap()
+        };
+        let baseline = super::super::assemble_typst_source(&layout, &h, Some(book.id)).unwrap();
+        let off = CitationPlan::build(&store, &layout, &h, &cfg, CitationMode::Off, false).unwrap();
+        assert_eq!(assemble(&off), baseline, "off must be byte-identical");
+        assert_eq!(off.note_count(), 0);
+
+        let foot = CitationPlan::build(&store, &layout, &h, &cfg, CitationMode::Footnotes, false).unwrap();
+        assert_eq!((foot.paragraphs(), foot.note_count(), foot.dropped), (1, 2, 0));
+        assert_eq!(foot.keys().into_iter().collect::<Vec<_>>(), vec!["harbor1847".to_string()]);
+        let text = assemble(&foot);
+        // Notes are ordered by fact path: facts/harbor/forty-ships, then harbour-freeze.
+        let want_line = "In 1847 the harbour held forty ships.#footnote[@harbor1847]#footnote[The harbour froze for six weeks \\[that winter\\]. — manual (typed in the Facts book)]";
+        assert!(text.contains(want_line), "footnotes:\n{text}");
+        assert!(text.contains("\n\n#image(\"figs/map.png\")"), "the directive keeps its own line");
+        assert!(text.contains("The lantern burned all night.\n"), "plain paragraph untouched");
+        assert!(!text.contains("= Notes"));
+
+        let end = CitationPlan::build(&store, &layout, &h, &cfg, CitationMode::Endnotes, false).unwrap();
+        let text = assemble(&end);
+        assert!(text.contains("held forty ships.¹,²\n"), "endnotes markers:\n{text}");
+        assert!(text.ends_with("= Notes\n\n== Arrival\n\n1. @harbor1847\n2. The harbour froze for six weeks \\[that winter\\]. — manual (typed in the Facts book)\n\n"), "notes section:\n{text}");
+
+        let keys = CitationPlan::build(&store, &layout, &h, &cfg, CitationMode::Keys, false).unwrap();
+        assert_eq!((keys.note_count(), keys.dropped), (1, 1));
+        let text = assemble(&keys);
+        assert!(text.contains("held forty ships. @harbor1847\n"), "keys:\n{text}");
+        assert!(!text.contains("#footnote["));
+
+        // Strict: the manual fact is dropped; a stale link is marked.
+        let stale = ms::mark_stale(&store, &h, ledger.id, fp.wrapping_add(1)).unwrap();
+        assert_eq!(stale.len(), 2);
+        let strict = CitationPlan::build(&store, &layout, &h, &cfg, CitationMode::Footnotes, true).unwrap();
+        assert_eq!((strict.note_count(), strict.dropped), (1, 1));
+        let text = assemble(&strict);
+        assert!(text.contains("#footnote[(stale) @harbor1847]"), "strict:\n{text}");
+        assert!(!text.contains("manual (typed"));
+        assert!(strict.summary().contains("1 link(s) without a Sources entry left out (strict)"), "{}", strict.summary());
+        // Not strict: the stale link exports silently.
+        let lax = CitationPlan::build(&store, &layout, &h, &cfg, CitationMode::Footnotes, false).unwrap();
+        assert!(!assemble(&lax).contains("(stale)"));
+    }
+
+    #[test]
+    fn unnamed_single_section_has_no_subheading() {
+        let mut en = Endnotes::default();
+        en.push("", "only");
+        assert_eq!(en.render_typst("Notes"), "= Notes\n\n1. only\n\n");
+    }
+}

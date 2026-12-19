@@ -414,6 +414,18 @@ pub enum Command {
         /// `tex` format (composes with `--blind`).
         #[arg(long)]
         bundle: Option<PathBuf>,
+        /// 3.24 — attach the facts each paragraph cites (Ctrl+V @ → Facts, or
+        /// `research --cite`): `footnotes` (one `#footnote[…]` per fact — native
+        /// footnotes in PDF / Markdown / TeX), `endnotes` (superscript markers
+        /// and a trailing Notes section per chapter; the HTML site always uses
+        /// this shape), `keys` (only the Sources `@key` after the last
+        /// sentence), `off`. Overrides `export.citations` in inkhaven.hjson.
+        #[arg(long, value_name = "off|footnotes|endnotes|keys")]
+        citations: Option<String>,
+        /// 3.24 — with citations on: leave out facts that have no Sources entry
+        /// and mark a link whose paragraph changed after citing `(stale)`.
+        #[arg(long)]
+        strict_citations: bool,
     },
 
     /// INDEX-1 — generate a back-of-book index (terms → the chapters they appear in)
@@ -7124,6 +7136,8 @@ impl Cli {
                 eject_templates,
                 blind,
                 bundle,
+                citations,
+                strict_citations,
             } => {
                 // TDOC-3 — parse `--profile dim=value` pairs.
                 let profile_pairs: Vec<(String, String)> = profiles
@@ -7142,6 +7156,8 @@ impl Cli {
                     eject_templates.as_deref(),
                     blind,
                     bundle.as_deref(),
+                    citations.as_deref(),
+                    strict_citations,
                 )
                 .map_err(Into::into)
             }

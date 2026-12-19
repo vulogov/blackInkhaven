@@ -27,6 +27,7 @@
 //! the user triggered it.
 
 pub mod bundle;
+pub mod citations;
 pub mod docx;
 pub mod html;
 pub mod markdown;
@@ -52,6 +53,10 @@ use crate::store::node::{Node, NodeKind};
 /// their headings via the `= Title` template `inkhaven add
 /// paragraph` writes. The user controls document structure by
 /// ordering paragraphs.
+///
+/// 3.24 — the TUI paths moved to [`assemble_typst_source_cited`] so
+/// `export.citations` applies there; this stays as the plain entry point.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn assemble_typst_source(
     layout: &ProjectLayout,
     hierarchy: &Hierarchy,
@@ -99,9 +104,28 @@ pub fn assemble_typst_source_profiled(
     tag_filter: Option<&str>,
     profiles: &[(String, String)],
 ) -> Result<String> {
+    assemble_typst_source_cited(layout, hierarchy, root_id, status_floor_idx, tag_filter, profiles, &citations::CitationPlan::off())
+}
+
+/// 3.24 RESRCH-ANSWER-B — [`assemble_typst_source_profiled`] plus the cited
+/// facts: each emitted paragraph gets its [`citations::CitationPlan`] notes
+/// attached (footnotes, endnote markers or bare `@key`s), and in `endnotes`
+/// mode a trailing `= Notes` section numbered per chapter closes the source.
+/// `CitationPlan::off()` reproduces the un-cited output byte for byte.
+#[allow(clippy::too_many_arguments)]
+pub fn assemble_typst_source_cited(
+    layout: &ProjectLayout,
+    hierarchy: &Hierarchy,
+    root_id: Option<uuid::Uuid>,
+    status_floor_idx: Option<usize>,
+    tag_filter: Option<&str>,
+    profiles: &[(String, String)],
+    citations: &citations::CitationPlan,
+) -> Result<String> {
     // TDOC-3 variables — loaded once; applied to every emitted body. The same
     // config drives STRUCT-1 jinja rendering below.
     let cfg = crate::config::Config::load_layered(&layout.config_path()).unwrap_or_default();
+    let mut endnotes = citations::Endnotes::default();
     let variables = &cfg.docs.variables;
     // 3.22 — `jinja` paragraphs render as the assembler renders them instead
     // of shipping their template source.
@@ -193,6 +217,14 @@ pub fn assemble_typst_source_profiled(
                 body = body.replace(&format!("{{{{{k}}}}}"), v);
             }
         }
+        // ANSWER-B — the paragraph's cited facts ride along.
+        if citations.is_on() {
+            let notes = citations.notes_for(node.id);
+            if !notes.is_empty() {
+                let chapter = citations::chapter_title_of(hierarchy, node);
+                body = citations::annotate_typst(&body, notes, citations.mode, &chapter, &mut endnotes);
+            }
+        }
         if !out.is_empty() && !out.ends_with("\n\n") {
             if out.ends_with('\n') {
                 out.push('\n');
@@ -204,6 +236,12 @@ pub fn assemble_typst_source_profiled(
         if !body.ends_with('\n') {
             out.push('\n');
         }
+    }
+    if citations.mode == citations::CitationMode::Endnotes && !endnotes.is_empty() {
+        if !out.ends_with("\n\n") {
+            out.push('\n');
+        }
+        out.push_str(&endnotes.render_typst(&citations.notes_heading));
     }
     Ok(out)
 }
