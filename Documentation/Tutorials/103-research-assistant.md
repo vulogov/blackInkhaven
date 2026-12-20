@@ -430,6 +430,35 @@ exits — 0 when the paper was read *or* has no open-access copy (the JSON's `op
 say which), non-zero on an error. A `--snowball` report marks each work that has an open-access copy
 (*· open access*), so you can pick what to read whole.
 
+### From paper to facts — `/claims` (3.25)
+
+**`/claims [paper] [--section S] [--max N] [--dry-run]`** reads a paper you have already brought in with
+`/fulltext` or `/import zotero` and proposes its **checkable claims** as facts. Name the paper by its
+source name (any unique part of it, e.g. `/claims attention`) or by its DOI or arXiv id. On its own,
+`/claims` takes the paper the last answer was grounded on, or else the last `/fulltext`.
+
+- **One provider call per section.** Sub-sections are read together with their section (`3`, `3.1` and
+  `3.2` are one call), and a long section is read in parts. The plan is printed first: the sections,
+  their pages and the number of calls. `--max` caps the calls (default 8), and `--section 3.2` or
+  `--section Methods` reads just one section. `--dry-run` prints the plan and stops.
+- **Each claim carries its page.** The model is shown the page markers and must give a page for each
+  claim; a page that lies outside the section falls back to the section's pages. Claims are written in
+  the project language, as standalone sentences.
+- **They land as untrusted facts.** Each claim goes into the Facts book under a chapter named for the
+  paper, recording the paper (`doi:…`), the page, the section and `thread: claims` — so the export cites
+  `@key[p. 4]`. **`/review`** steps through them alongside the agentic facts: keep, delete or mark
+  undisputed.
+- **Nothing is added twice.** A claim the Facts book already holds is skipped and counted, so a re-run
+  of the same paper only adds what is new. "Already holds" means the `/fact` near-duplicate score **and
+  the same figures**: *28.4 BLEU on English–German* and *41.8 BLEU on English–French* read alike to the
+  embedding but are two facts. The model may word a claim differently on a re-run, so a reworded claim
+  can come in again — `/review` is where you catch it.
+- **The session budget stops the run**, as for `/upgrade all`; a provider failure stops it too, and the
+  report lists what was read.
+
+Headless: **`inkhaven research --claims <paper> [--section S] [--max N] [--dry-run] [--json]`** — exits 2
+when a provider failure stopped the run.
+
 ### Your own library — `/import zotero` (3.25)
 
 **`/import zotero [path]`** reads your **Zotero** library directly — no export step. The path is your
