@@ -181,7 +181,7 @@ pub(super) const SPECS: &[CommandSpec] = &[
     CommandSpec { name: "deadsources", summary: "check web/document sources for link rot", usage: "/deadsources" },
     CommandSpec { name: "whatswrong", summary: "explain a flagged fact (AI)", usage: "/whatswrong [facts/path]" },
     CommandSpec { name: "sources", summary: "list each fact's provenance", usage: "/sources" },
-    CommandSpec { name: "import", summary: "ingest a file / folder / .bib / .json", usage: "/import [path]" },
+    CommandSpec { name: "import", summary: "ingest a file / folder / .bib / .json / zotero", usage: "/import [path | zotero [path] [--collection NAME] [--dry-run]]" },
     CommandSpec { name: "forget", summary: "remove an imported source", usage: "/forget <name>" },
     CommandSpec { name: "web", summary: "web search & fetch", usage: "/web [--ingest|--chat] <query>" },
     CommandSpec { name: "wikidata", summary: "structured triples (Q-ID)", usage: "/wikidata <query>" },

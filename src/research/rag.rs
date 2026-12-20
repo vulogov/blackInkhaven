@@ -88,6 +88,8 @@ pub(super) struct SourceHit {
     pub doi: String,
     pub arxiv: String,
     pub openalex: String,
+    /// READ-D — the Zotero item key of a `library` chunk.
+    pub zotero: String,
     pub page_start: Option<u32>,
     pub page_end: Option<u32>,
     pub section: String,
@@ -103,6 +105,7 @@ impl SourceHit {
             doi: s("doi"),
             arxiv: s("arxiv"),
             openalex: s("openalex"),
+            zotero: s("zotero"),
             page_start: n("page_start"),
             page_end: n("page_end"),
             section: s("section"),
@@ -117,6 +120,8 @@ impl SourceHit {
             Some(format!("arxiv:{}", self.arxiv))
         } else if !self.openalex.is_empty() {
             Some(format!("openalex:{}", self.openalex))
+        } else if !self.zotero.is_empty() {
+            Some(format!("zotero:{}", self.zotero))
         } else {
             None
         }
@@ -143,22 +148,26 @@ impl SourceHit {
 }
 
 /// READ-B (decision D3) — when **every** passage behind an answer came from
-/// the full text of one paper, the fact's provenance: `(detail, locus,
-/// section)`. The locus covers the pages of all those passages (`p. 12`,
-/// `pp. 12–13`, `pp. 3–4, 12`), empty when they carry no pages (an HTML
-/// version); the section is set only when all passages share it. `None` for
-/// no passages or mixed sources — the caller keeps `document`.
-pub(super) fn single_paper_locus(hits: &[SourceHit]) -> Option<(String, String, String)> {
+/// the text of one paper, the fact's provenance: `(origin, detail, locus,
+/// section)`. The origin is `fulltext` (fetched open access) or, READ-D,
+/// `library` when every passage came from the author's Zotero copy. The locus
+/// covers the pages of all those passages (`p. 12`, `pp. 12–13`,
+/// `pp. 3–4, 12`), empty when they carry no pages (an HTML version); the
+/// section is set only when all passages share it. `None` for no passages or
+/// mixed sources — the caller keeps `document`.
+pub(super) fn single_paper_locus(hits: &[SourceHit]) -> Option<(&'static str, String, String, String)> {
     let first = hits.first()?;
     let detail = first.paper_detail()?;
-    if !hits.iter().all(|h| h.origin == "fulltext" && h.paper_detail().as_deref() == Some(detail.as_str())) {
+    let paper_text = |h: &SourceHit| matches!(h.origin.as_str(), "fulltext" | "library");
+    if !hits.iter().all(|h| paper_text(h) && h.paper_detail().as_deref() == Some(detail.as_str())) {
         return None;
     }
+    let origin = if hits.iter().all(|h| h.origin == "library") { "library" } else { "fulltext" };
     let spans: Vec<(u32, u32)> =
         hits.iter().filter_map(|h| h.page_start.map(|a| (a, h.page_end.unwrap_or(a)))).collect();
     let locus = super::pages::page_locus(&spans).unwrap_or_default();
     let section = if hits.iter().all(|h| h.section == first.section) { first.section.clone() } else { String::new() };
-    Some((detail, locus, section))
+    Some((origin, detail, locus, section))
 }
 
 /// Pull the top imported-document chunks for `query`, append a cited block to
@@ -275,16 +284,16 @@ mod read_b_tests {
         let hits = [hit("fulltext", "10.1/x", Some((12, 12)), "3.2"), hit("fulltext", "10.1/x", Some((13, 13)), "3.2")];
         assert_eq!(
             single_paper_locus(&hits),
-            Some(("doi:10.1/x".into(), "pp. 12–13".into(), "3.2".into()))
+            Some(("fulltext", "doi:10.1/x".into(), "pp. 12–13".into(), "3.2".into()))
         );
         let one = [hit("fulltext", "10.1/x", Some((5, 5)), "2")];
-        assert_eq!(single_paper_locus(&one).unwrap().1, "p. 5");
+        assert_eq!(single_paper_locus(&one).unwrap().2, "p. 5");
         // Different sections → no section, pages kept.
         let mixed_sec = [hit("fulltext", "10.1/x", Some((5, 5)), "2"), hit("fulltext", "10.1/x", Some((9, 9)), "4")];
-        assert_eq!(single_paper_locus(&mixed_sec), Some(("doi:10.1/x".into(), "pp. 5, 9".into(), String::new())));
+        assert_eq!(single_paper_locus(&mixed_sec), Some(("fulltext", "doi:10.1/x".into(), "pp. 5, 9".into(), String::new())));
         // An HTML version: the paper, no page.
         let html = [hit("fulltext", "10.1/x", None, "")];
-        assert_eq!(single_paper_locus(&html), Some(("doi:10.1/x".into(), String::new(), String::new())));
+        assert_eq!(single_paper_locus(&html), Some(("fulltext", "doi:10.1/x".into(), String::new(), String::new())));
     }
 
     #[test]
@@ -296,6 +305,16 @@ mod read_b_tests {
         let gutenberg = [hit("gutenberg", "", None, "")];
         assert_eq!(single_paper_locus(&gutenberg), None);
         assert_eq!(single_paper_locus(&[]), None);
+    }
+
+    #[test]
+    fn library_copies_record_library_origin() {
+        let lib = |pages| SourceHit { origin: "library".into(), zotero: "BBBB2222".into(), ..hit("library", "", pages, "") };
+        let hits = [lib(Some((3, 3))), lib(Some((4, 4)))];
+        assert_eq!(single_paper_locus(&hits), Some(("library", "zotero:BBBB2222".into(), "pp. 3–4".into(), String::new())));
+        // The same DOI read once open access and once from the library: one paper.
+        let both = [hit("fulltext", "10.1/x", Some((1, 1)), ""), hit("library", "10.1/x", Some((2, 2)), "")];
+        assert_eq!(single_paper_locus(&both).unwrap().0, "fulltext");
     }
 
     #[test]

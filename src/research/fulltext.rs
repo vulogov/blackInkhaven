@@ -534,7 +534,7 @@ pub(crate) fn fulltext_cli(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::research::scholarly::OaLocation;
 
@@ -671,7 +671,7 @@ mod tests {
 
     /// Write a PDF whose pages hold the given lines (Helvetica, one line per
     /// text position), via lopdf.
-    fn write_pdf(path: &std::path::Path, pages: &[&[&str]]) {
+    pub(crate) fn write_pdf(path: &std::path::Path, pages: &[&[&str]]) {
         use lopdf::content::{Content, Operation};
         use lopdf::{Document, Object, Stream, dictionary};
         let mut doc = Document::with_version("1.5");

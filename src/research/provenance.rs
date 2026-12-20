@@ -88,13 +88,14 @@ impl SourceRecord {
             "openalex" | "arxiv" => format!("{} (scholarly)", self.origin),
             "web" if !self.detail.is_empty() => format!("web: {}", self.detail),
             "document" if !self.detail.is_empty() => format!("document: {}", self.detail),
-            "fulltext" => {
+            "fulltext" | "library" => {
+                let label = if self.origin == "library" { "library copy" } else { "full text" };
                 let w = self.where_label();
                 match (self.detail.is_empty(), w.is_empty()) {
-                    (false, false) => format!("full text · {} · {w}", self.detail),
-                    (false, true) => format!("full text · {}", self.detail),
-                    (true, false) => format!("full text · {w}"),
-                    (true, true) => "full text".to_string(),
+                    (false, false) => format!("{label} · {} · {w}", self.detail),
+                    (false, true) => format!("{label} · {}", self.detail),
+                    (true, false) => format!("{label} · {w}"),
+                    (true, true) => label.to_string(),
                 }
             }
             "archive" if !self.detail.is_empty() => format!("archive: {}", self.detail),
@@ -228,6 +229,11 @@ mod tests {
         assert_eq!(
             SourceRecord::new("fulltext", "doi:10.1/x", "", "", "n".into()).summary(),
             "full text · doi:10.1/x"
+        );
+        // READ-D — the author's own copy.
+        assert_eq!(
+            SourceRecord::new("library", "zotero:BBBB2222", "", "", "n".into()).with_locus("p. 3", "").summary(),
+            "library copy · zotero:BBBB2222 · p. 3"
         );
     }
 }

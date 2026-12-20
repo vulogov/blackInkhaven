@@ -2432,6 +2432,12 @@ impl ResearchApp {
     /// embed the chunks into the shared vector store as research sources, so they
     /// ground answers and `/fact` can cite them.
     fn run_import(&mut self, path: &str) {
+        // READ-D — `/import zotero [path] [--collection NAME] [--dry-run]`.
+        let trimmed = path.trim();
+        if trimmed.eq_ignore_ascii_case("zotero") || trimmed.to_ascii_lowercase().starts_with("zotero ") {
+            self.run_import_zotero(trimmed[6..].trim());
+            return;
+        }
         let p = std::path::Path::new(path);
         let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
         if matches!(ext.as_str(), "bib" | "bibtex" | "json") {
@@ -2537,6 +2543,8 @@ impl ResearchApp {
                 thread: self.thread.name.clone(),
                 imported_at: now,
                 chunks: chunks_n,
+                mtime: None,
+                identity: String::new(),
             },
         );
         let _ = imports_store.save(&self.layout);
@@ -3511,6 +3519,25 @@ impl ResearchApp {
 
     /// R3-B — write a SOURCES-1 `BibEntry` into the Sources book under a
     /// "Research" chapter (dedup by cite key). Mirrors the `sources import` path.
+    /// READ-D — read the Zotero library (read-only, immutable) into the Sources
+    /// book and the corpus. Synchronous, as a folder `/import` is: embedding
+    /// goes through the store this screen owns.
+    fn run_import_zotero(&mut self, rest: &str) {
+        let (path, collection, dry_run) = super::zotero::parse_args(rest);
+        let result = super::zotero::resolve_db_path(path.as_deref()).and_then(|db| {
+            super::zotero::import(&self.layout, &self.cfg, &self.store, &db, collection.as_deref(), dry_run)
+        });
+        match result {
+            Ok(rep) => {
+                if !dry_run {
+                    self.reload_hierarchy();
+                }
+                self.status_message = Some(super::zotero::status_line(&rep));
+            }
+            Err(e) => self.status_message = Some(format!("zotero: {e}")),
+        }
+    }
+
     fn add_bibentry(&self, entry: &crate::sources::BibEntry) -> anyhow::Result<bool> {
         add_bibentry(&self.store, &self.cfg, entry)
     }
@@ -3741,6 +3768,8 @@ impl ResearchApp {
                     thread: self.thread.name.clone(),
                     imported_at: now.clone(),
                     chunks: chunks_n,
+                    mtime: None,
+                    identity: String::new(),
                 },
             );
         }
@@ -5499,10 +5528,11 @@ impl ResearchApp {
             ProvMeta { origin: "web".to_string(), query, detail: last.sources.join(", "), ..Default::default() }
         } else if last.sources.is_empty() {
             ProvMeta { origin: "model".to_string(), query, detail: String::new(), ..Default::default() }
-        } else if let Some((detail, locus, section)) = super::rag::single_paper_locus(&last.grounding) {
-            // READ-B (D3) — every passage came from one paper's full text: cite
-            // the paper (so the export resolves its Sources key) and the page.
-            ProvMeta { origin: "fulltext".to_string(), query, detail, locus, section }
+        } else if let Some((origin, detail, locus, section)) = super::rag::single_paper_locus(&last.grounding) {
+            // READ-B (D3) — every passage came from one paper's text (fetched,
+            // or READ-D the author's Zotero copy): cite the paper (so the
+            // export resolves its Sources key) and the page.
+            ProvMeta { origin: origin.to_string(), query, detail, locus, section }
         } else {
             ProvMeta { origin: "document".to_string(), query, detail: last.sources.join(", "), ..Default::default() }
         };
@@ -5859,7 +5889,7 @@ impl ResearchApp {
         // is the gate; otherwise the single-source web check (WC-P3). Both run
         // async (spawn + poll-drain) and require a second confirm on a weak verdict.
         let origin = self.confirmation.as_ref().map(|c| c.prov.origin.clone()).unwrap_or_default();
-        let needs_gate = matches!(origin.as_str(), "model" | "web" | "document" | "fulltext");
+        let needs_gate = matches!(origin.as_str(), "model" | "web" | "document" | "fulltext" | "library");
         let fc_done = self.confirmation.as_ref().is_some_and(|c| c.fc_checked);
         if needs_gate && !fc_done {
             let structured_available = super::wikidata::available(&self.cfg.research.wikidata)
@@ -7359,7 +7389,7 @@ fn embed_source_file(layout: &ProjectLayout, cfg: &Config, store: &Store, p: &st
     let chunks_n = doc_ids.len();
     imports_store.sources.insert(
         name.clone(),
-        imports::ImportedSource { name, path: abs, doc_ids, thread: String::new(), imported_at: now, chunks: chunks_n },
+        imports::ImportedSource { name, path: abs, doc_ids, thread: String::new(), imported_at: now, chunks: chunks_n, mtime: None, identity: String::new() },
     );
     imports_store.save(layout)?;
     Ok(chunks_n)

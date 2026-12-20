@@ -31,6 +31,14 @@ pub(super) struct ImportedSource {
     pub imported_at: String,
     #[serde(default)]
     pub chunks: usize,
+    /// READ-D — the source file's mtime (seconds) when it was read, so a
+    /// re-run of `/import zotero` re-reads only a changed attachment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mtime: Option<i64>,
+    /// READ-D — the provenance identity (`doi:…`, `arxiv:…`, `zotero:…`) the
+    /// chunks were tagged with; a change re-reads the source.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub identity: String,
 }
 
 /// The imported-sources sidecar: source name (slug) → record.
@@ -190,9 +198,22 @@ pub(super) fn ingest_chunks_with(
             thread: spec.thread.to_string(),
             imported_at: spec.imported_at.to_string(),
             chunks: chunks_n,
+            mtime: None,
+            identity: String::new(),
         },
     );
     (chunks_n, imports_store.save(layout))
+}
+
+/// READ-D — record the file mtime and provenance identity a source was read at.
+pub(super) fn set_source_stamp(layout: &ProjectLayout, name: &str, mtime: Option<i64>, identity: &str) -> Result<()> {
+    let mut s = Imports::load(layout);
+    if let Some(rec) = s.sources.get_mut(name) {
+        rec.mtime = mtime;
+        rec.identity = identity.to_string();
+        s.save(layout)?;
+    }
+    Ok(())
 }
 
 /// READ-B — a PDF's text, one string per page, under the same guard as

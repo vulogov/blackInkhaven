@@ -112,9 +112,9 @@ fn provenance_tier_glyph(origin: &str) -> Option<(&'static str, Color)> {
         "computed" | "simulation" => Some(("≡", Color::Green)), // deterministic
         "wikidata" => Some(("◆", Color::Cyan)),                 // structured
         "geonames" => Some(("⊕", Color::Cyan)),                 // structured (places)
-        "openalex" | "arxiv" | "fulltext" => Some(("§", Color::Magenta)), // scholarly
+        "openalex" | "arxiv" | "fulltext" | "library" => Some(("§", Color::Magenta)), // scholarly
         "web" => Some(("◇", Color::Yellow)),                    // web prose
-        "document" | "library" => Some(("▪", Color::Blue)),     // imported
+        "document" => Some(("▪", Color::Blue)),                 // imported
         "promoted" => Some(("↑", Color::Blue)),
         "model" => Some(("·", Color::DarkGray)),                // closed-world
         _ => None,
@@ -386,6 +386,7 @@ fn render_help(frame: &mut Frame, app: &ResearchApp, area: Rect) {
         Line::from("    /geonames <query>    real-world places (GeoNames; gate-skipped)"),
         Line::from("    /openalex /arxiv q   scholarly papers (DOI/ID; /fact auto-cites to Sources)"),
         Line::from("    /fulltext [id|title] read a paper's open-access text (bare: the last paper)"),
+        Line::from("    /import zotero [path]  read your Zotero library: items → Sources, PDFs by page (read-only)"),
         Line::from("    /triangulate [claim] cross-check a claim across the structured sources"),
         Line::from("    /calc <expr>         deterministic calc/units + world.get (→ /fact)"),
         Line::from("    /world [layer]       your World simulation facts (origin=simulation)"),

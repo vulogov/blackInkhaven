@@ -1187,9 +1187,9 @@ pub enum Command {
         "gutenberg", "archive", "wikisource", "bible", "quran", "bookofmormon", "contradict", "converge",
         "socrates", "report", "cite", "uncite", "used", "unsupported", "stale", "questions_from", "event",
         "about", "reindex_mentions", "deadsources", "drift", "anachronism", "check", "upgrade",
-        "fulltext",
+        "fulltext", "zotero",
     ]))]
-    #[command(group = clap::ArgGroup::new("plan_modes").multiple(true).args(["drift", "upgrade"]))]
+    #[command(group = clap::ArgGroup::new("plan_modes").multiple(true).args(["drift", "upgrade", "zotero"]))]
     Research {
         /// Open (or create) a named research thread. Without it: the thread
         /// picker (>1 thread) or the `default` thread (0–1).
@@ -1243,6 +1243,18 @@ pub enum Command {
         /// copy is reported and nothing is fetched. Honours `--json`. Exits.
         #[arg(long, value_name = "DOI|W-ID|ARXIV|TITLE")]
         fulltext: Option<String>,
+        /// 3.25 READ-D — read the Zotero library (`zotero.sqlite`, or its data
+        /// directory; default `~/Zotero/zotero.sqlite`) read-only and immutable:
+        /// items become Sources entries (deduplicated by DOI, then cite key),
+        /// PDF attachments are read from disk by page and section into the
+        /// corpus (`origin: library`). Re-runs re-read only changed PDFs;
+        /// nothing is written to Zotero. Honours `--collection`, `--dry-run`,
+        /// `--json`. Exits.
+        #[arg(long, value_name = "PATH", num_args = 0..=1, default_missing_value = "")]
+        zotero: Option<String>,
+        /// With `--zotero`: import only this collection (and its sub-collections).
+        #[arg(long, value_name = "NAME", requires = "zotero")]
+        collection: Option<String>,
         /// R2-F — with `--batch`, insert facts that clear `--confidence`
         /// (otherwise the report lists candidates only).
         #[arg(long)]
@@ -1333,7 +1345,7 @@ pub enum Command {
         /// link the judge finds still supported.
         #[arg(long, requires = "drift")]
         auto_clear: bool,
-        /// With `--drift` / `--upgrade`: print the plan (what would be judged
+        /// With `--drift` / `--upgrade` / `--zotero`: print the plan (what would be judged
         /// and how many provider calls), make no call, change nothing.
         #[arg(long, requires = "plan_modes")]
         dry_run: bool,
@@ -7511,6 +7523,8 @@ impl Cli {
                 agentic,
                 snowball,
                 fulltext,
+                zotero,
+                collection,
                 auto_confirm,
                 confidence,
                 bibliography,
@@ -7566,6 +7580,8 @@ impl Cli {
                     agentic,
                     snowball,
                     fulltext,
+                    zotero,
+                    collection,
                     auto_confirm,
                     confidence,
                     bibliography,
@@ -8035,6 +8051,11 @@ mod research_mode_tests {
         // 3.25 READ-A — `--fulltext` is a mode.
         assert!(Cli::try_parse_from(["inkhaven", "research", "--fulltext", "10.1000/xyz", "--json"]).is_ok());
         assert!(Cli::try_parse_from(["inkhaven", "research", "--fulltext", "1706.03762", "--snowball", "x"]).is_err());
+        // 3.25 READ-D — `--zotero [path]` is a mode; `--collection` needs it.
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--zotero"]).is_ok());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--zotero", "~/Zotero", "--collection", "Thesis", "--dry-run"]).is_ok());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--collection", "Thesis"]).is_err());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--zotero", "--fulltext", "x"]).is_err());
     }
 }
 

@@ -1,0 +1,1046 @@
+//! 3.25 READ-D — the Zotero library, read directly.
+//!
+//! `/import zotero [path]` and `inkhaven research --zotero [path]` open the
+//! author's `zotero.sqlite` **read-only and immutable**
+//! (`file:…?mode=ro&immutable=1`), so a running Zotero's lock is no obstacle
+//! and nothing is ever written back. Regular items become Sources entries
+//! (deduplicated by DOI, then by cite key, against the whole Sources book);
+//! their PDF attachments are read from disk through READ-B's page-aware
+//! chunker and embedded as research sources with `origin: library`, so a fact
+//! drawn from one of them records the paper and the page.
+//!
+//! One-way and idempotent: a re-run adds what is new and re-reads an
+//! attachment only when its file's mtime changed.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+use anyhow::{Context, Result, anyhow};
+use rusqlite::{Connection, OpenFlags};
+use serde_json::json;
+
+use crate::config::Config;
+use crate::project::ProjectLayout;
+use crate::sources::BibEntry;
+use crate::store::Store;
+
+use super::imports;
+
+/// Item types that are not bibliographic records.
+const SKIP_TYPES: &[&str] = &["attachment", "note", "annotation"];
+
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).filter(|p| !p.as_os_str().is_empty())
+}
+
+/// `~/Zotero/zotero.sqlite`, Zotero's default data directory.
+pub(super) fn default_db_path() -> Option<PathBuf> {
+    home_dir().map(|h| h.join("Zotero").join("zotero.sqlite"))
+}
+
+/// Resolve the `[path]` argument: a `zotero.sqlite` file, or the data
+/// directory holding one; empty → the default.
+pub(super) fn resolve_db_path(arg: Option<&str>) -> Result<PathBuf> {
+    let p = match arg.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => PathBuf::from(shellexpand_home(s)),
+        None => default_db_path().ok_or_else(|| anyhow!("no home directory; pass the zotero.sqlite path"))?,
+    };
+    let p = if p.is_dir() { p.join("zotero.sqlite") } else { p };
+    if !p.is_file() {
+        anyhow::bail!("Zotero database not found: {}", p.display());
+    }
+    Ok(p)
+}
+
+fn shellexpand_home(s: &str) -> String {
+    match (s.strip_prefix("~/"), home_dir()) {
+        (Some(rest), Some(h)) => h.join(rest).to_string_lossy().into_owned(),
+        _ => s.to_string(),
+    }
+}
+
+/// Open `zotero.sqlite` read-only and immutable (no lock taken, no journal
+/// read, nothing written).
+pub(super) fn open_readonly(path: &Path) -> Result<Connection> {
+    let abs = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut enc = String::new();
+    for c in abs.to_string_lossy().chars() {
+        match c {
+            '%' => enc.push_str("%25"),
+            '?' => enc.push_str("%3F"),
+            '#' => enc.push_str("%23"),
+            c => enc.push(c),
+        }
+    }
+    let uri = format!("file:{enc}?mode=ro&immutable=1");
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    Connection::open_with_flags(&uri, flags).with_context(|| format!("open {} read-only", path.display()))
+}
+
+/// One PDF attachment of an item.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Attachment {
+    pub key: String,
+    /// The raw `itemAttachments.path` (`storage:x.pdf`, an absolute path, …).
+    pub raw_path: String,
+    /// The file on disk, when the path form is one we can resolve.
+    pub file: Option<PathBuf>,
+}
+
+/// One regular Zotero item.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Item {
+    pub key: String,
+    pub item_type: String,
+    pub fields: BTreeMap<String, String>,
+    /// `(creator type, "Last, First")` in order.
+    pub creators: Vec<(String, String)>,
+    pub attachments: Vec<Attachment>,
+}
+
+fn table_exists(conn: &Connection, name: &str) -> bool {
+    conn.query_row("SELECT 1 FROM sqlite_master WHERE type IN ('table','view') AND name = ?1", [name], |_| Ok(()))
+        .is_ok()
+}
+
+/// Resolve an attachment path. `storage:<file>` lives under
+/// `<data dir>/storage/<attachment key>/`; a linked file is an absolute path.
+/// `attachments:<rel>` is relative to a base directory set in Zotero's
+/// preferences, which the database does not hold — unresolved.
+pub(super) fn resolve_attachment(data_dir: &Path, key: &str, link_mode: i64, raw: &str) -> Option<PathBuf> {
+    if let Some(f) = raw.strip_prefix("storage:") {
+        return (!f.is_empty()).then(|| data_dir.join("storage").join(key).join(f));
+    }
+    if link_mode == 2 && !raw.starts_with("attachments:") {
+        let p = PathBuf::from(raw);
+        return p.is_absolute().then_some(p);
+    }
+    None
+}
+
+/// Read every regular item (optionally scoped to a collection and its
+/// sub-collections, by name, case-insensitive), with fields, creators and PDF
+/// attachments. Trashed items are left out.
+pub(super) fn read_library(conn: &Connection, data_dir: &Path, collection: Option<&str>) -> Result<Vec<Item>> {
+    let fields_table = if table_exists(conn, "fieldsCombined") { "fieldsCombined" } else { "fields" };
+    let trashed: BTreeSet<i64> = if table_exists(conn, "deletedItems") {
+        let mut st = conn.prepare("SELECT itemID FROM deletedItems")?;
+        st.query_map([], |r| r.get(0))?.filter_map(|r| r.ok()).collect()
+    } else {
+        BTreeSet::new()
+    };
+    let scope: Option<BTreeSet<i64>> = match collection.map(str::trim).filter(|s| !s.is_empty()) {
+        None => None,
+        Some(name) => Some(collection_items(conn, name)?),
+    };
+
+    let mut items: Vec<(i64, Item)> = Vec::new();
+    {
+        let mut st = conn.prepare(
+            "SELECT items.itemID, items.key, itemTypes.typeName FROM items \
+             JOIN itemTypes ON itemTypes.itemTypeID = items.itemTypeID ORDER BY items.itemID",
+        )?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?;
+        for row in rows {
+            let (id, key, ty) = row?;
+            if SKIP_TYPES.contains(&ty.as_str()) || trashed.contains(&id) {
+                continue;
+            }
+            if scope.as_ref().is_some_and(|s| !s.contains(&id)) {
+                continue;
+            }
+            items.push((id, Item { key, item_type: ty, ..Default::default() }));
+        }
+    }
+    let index: HashMap<i64, usize> = items.iter().enumerate().map(|(i, (id, _))| (*id, i)).collect();
+
+    let sql = format!(
+        "SELECT itemData.itemID, f.fieldName, v.value FROM itemData \
+         JOIN {fields_table} f ON f.fieldID = itemData.fieldID \
+         JOIN itemDataValues v ON v.valueID = itemData.valueID"
+    );
+    let mut st = conn.prepare(&sql)?;
+    for row in st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, value_text(r, 2)?)))? {
+        let (id, name, value) = row?;
+        if let Some(&i) = index.get(&id) {
+            items[i].1.fields.insert(name, value);
+        }
+    }
+
+    let has_types = table_exists(conn, "creatorTypes");
+    let sql = if has_types {
+        "SELECT ic.itemID, c.firstName, c.lastName, c.fieldMode, ct.creatorType FROM itemCreators ic \
+         JOIN creators c ON c.creatorID = ic.creatorID \
+         LEFT JOIN creatorTypes ct ON ct.creatorTypeID = ic.creatorTypeID ORDER BY ic.itemID, ic.orderIndex"
+    } else {
+        "SELECT ic.itemID, c.firstName, c.lastName, c.fieldMode, NULL FROM itemCreators ic \
+         JOIN creators c ON c.creatorID = ic.creatorID ORDER BY ic.itemID, ic.orderIndex"
+    };
+    let mut st = conn.prepare(sql)?;
+    let rows = st.query_map([], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+            r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+            r.get::<_, Option<i64>>(3)?.unwrap_or(0),
+            r.get::<_, Option<String>>(4)?.unwrap_or_else(|| "author".into()),
+        ))
+    })?;
+    for row in rows {
+        let (id, first, last, mode, ty) = row?;
+        let Some(&i) = index.get(&id) else { continue };
+        let (first, last) = (first.trim(), last.trim());
+        let name = if mode == 1 || first.is_empty() { last.to_string() } else { format!("{last}, {first}") };
+        if !name.is_empty() {
+            items[i].1.creators.push((ty, name));
+        }
+    }
+
+    let mut st = conn.prepare(
+        "SELECT ia.parentItemID, i.itemID, i.key, ia.linkMode, ia.contentType, ia.path FROM itemAttachments ia \
+         JOIN items i ON i.itemID = ia.itemID WHERE ia.parentItemID IS NOT NULL ORDER BY ia.parentItemID, i.itemID",
+    )?;
+    let rows = st.query_map([], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, Option<i64>>(3)?.unwrap_or(0),
+            r.get::<_, Option<String>>(4)?.unwrap_or_default(),
+            r.get::<_, Option<String>>(5)?.unwrap_or_default(),
+        ))
+    })?;
+    for row in rows {
+        let (parent, aid, key, mode, ctype, raw) = row?;
+        let Some(&i) = index.get(&parent) else { continue };
+        if trashed.contains(&aid) || mode == 3 {
+            continue; // trashed, or a linked URL (no file)
+        }
+        let is_pdf = ctype.eq_ignore_ascii_case("application/pdf") || raw.to_ascii_lowercase().ends_with(".pdf");
+        if !is_pdf {
+            continue;
+        }
+        let file = resolve_attachment(data_dir, &key, mode, &raw);
+        items[i].1.attachments.push(Attachment { key, raw_path: raw, file });
+    }
+    Ok(items.into_iter().map(|(_, it)| it).collect())
+}
+
+/// `itemDataValues.value` is untyped: text, or a number for a few fields.
+fn value_text(r: &rusqlite::Row<'_>, i: usize) -> rusqlite::Result<String> {
+    use rusqlite::types::ValueRef;
+    Ok(match r.get_ref(i)? {
+        ValueRef::Text(t) => String::from_utf8_lossy(t).into_owned(),
+        ValueRef::Integer(n) => n.to_string(),
+        ValueRef::Real(f) => f.to_string(),
+        _ => String::new(),
+    })
+}
+
+/// The item ids in the named collection(s) and every sub-collection.
+fn collection_items(conn: &Connection, name: &str) -> Result<BTreeSet<i64>> {
+    let mut st = conn.prepare("SELECT collectionID, collectionName, parentCollectionID FROM collections")?;
+    let all: Vec<(i64, String, Option<i64>)> = st
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .filter_map(|r| r.ok())
+        .collect();
+    let mut wanted: BTreeSet<i64> =
+        all.iter().filter(|(_, n, _)| n.trim().eq_ignore_ascii_case(name)).map(|(id, _, _)| *id).collect();
+    if wanted.is_empty() {
+        anyhow::bail!("no Zotero collection named `{name}`");
+    }
+    loop {
+        let before = wanted.len();
+        for (id, _, parent) in &all {
+            if parent.is_some_and(|p| wanted.contains(&p)) {
+                wanted.insert(*id);
+            }
+        }
+        if wanted.len() == before {
+            break;
+        }
+    }
+    let mut out = BTreeSet::new();
+    let mut st = conn.prepare("SELECT collectionID, itemID FROM collectionItems")?;
+    for row in st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))? {
+        let (c, i) = row?;
+        if wanted.contains(&c) {
+            out.insert(i);
+        }
+    }
+    Ok(out)
+}
+
+static YEAR: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"\b(\d{4})\b").unwrap());
+
+impl Item {
+    fn field(&self, name: &str) -> Option<String> {
+        self.fields.get(name).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    }
+
+    pub(super) fn title(&self) -> String {
+        self.field("title").unwrap_or_default()
+    }
+
+    /// The DOI, bare (a `https://doi.org/` or `doi:` prefix removed).
+    pub(super) fn doi(&self) -> Option<String> {
+        let d = self.field("DOI")?;
+        let d = d.trim_start_matches("https://doi.org/").trim_start_matches("http://dx.doi.org/");
+        let d = d.strip_prefix("doi:").unwrap_or(d).trim();
+        (!d.is_empty()).then(|| d.to_string())
+    }
+
+    pub(super) fn year(&self) -> String {
+        self.field("date").and_then(|d| YEAR.captures(&d).map(|c| c[1].to_string())).unwrap_or_default()
+    }
+
+    /// An explicit cite key: Zotero 7's `citationKey` field, else a
+    /// `Citation Key: …` line in Extra (Better BibTeX's convention).
+    pub(super) fn explicit_key(&self) -> Option<String> {
+        if let Some(k) = self.field("citationKey") {
+            return Some(k);
+        }
+        self.field("extra")?.lines().find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            (k.trim().eq_ignore_ascii_case("citation key") && !v.trim().is_empty()).then(|| v.trim().to_string())
+        })
+    }
+
+    /// `surname` + `year`, lowercase alphanumerics (as `Paper::cite_key`).
+    fn generated_key(&self) -> String {
+        let surname = self
+            .creators
+            .iter()
+            .find(|(t, _)| t == "author")
+            .or_else(|| self.creators.first())
+            .map(|(_, n)| n.split(',').next().unwrap_or("").to_string())
+            .unwrap_or_default();
+        let base: String = format!("{surname}{}", self.year())
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect::<String>()
+            .to_lowercase();
+        if base.is_empty() { format!("zotero-{}", self.key.to_lowercase()) } else { base }
+    }
+
+    /// The provenance detail a fact from this item records: `doi:…`, else
+    /// `zotero:<item key>` (matched through the entry's `note`).
+    pub(super) fn detail(&self) -> String {
+        match self.doi() {
+            Some(d) => format!("doi:{d}"),
+            None => format!("zotero:{}", self.key),
+        }
+    }
+
+    /// The Sources entry, under `key`.
+    pub(super) fn to_bibentry(&self, key: &str) -> BibEntry {
+        let names = |want: &str| {
+            self.creators.iter().filter(|(t, _)| t == want).map(|(_, n)| n.clone()).collect::<Vec<_>>().join(" and ")
+        };
+        let mut author = names("author");
+        if author.is_empty() {
+            // Editors-only books, or a library without creatorTypes.
+            author = self.creators.iter().filter(|(t, _)| t != "editor").map(|(_, n)| n.clone()).collect::<Vec<_>>().join(" and ");
+        }
+        let entry_type = match self.item_type.as_str() {
+            "journalArticle" | "magazineArticle" | "newspaperArticle" | "preprint" => "article",
+            "book" => "book",
+            "bookSection" => "incollection",
+            "conferencePaper" => "inproceedings",
+            "thesis" => "phdthesis",
+            "report" => "techreport",
+            "webpage" | "blogPost" => "online",
+            _ => "misc",
+        };
+        let booktitle = self.field("bookTitle").or_else(|| self.field("proceedingsTitle"));
+        let journal = match entry_type {
+            "incollection" | "inproceedings" => None,
+            _ => self.field("publicationTitle"),
+        };
+        let editor = names("editor");
+        BibEntry {
+            key: key.to_string(),
+            entry_type: entry_type.to_string(),
+            author,
+            title: self.title(),
+            year: self.year(),
+            journal,
+            volume: self.field("volume"),
+            number: self.field("issue"),
+            pages: self.field("pages"),
+            publisher: self.field("publisher"),
+            booktitle,
+            editor: (!editor.is_empty()).then_some(editor),
+            edition: self.field("edition"),
+            url: self.field("url"),
+            doi: self.doi(),
+            isbn: self.field("ISBN"),
+            note: Some(format!("zotero {}", self.key)),
+            abstract_: self.field("abstractNote").map(|a| a.chars().take(2000).collect()),
+            ..Default::default()
+        }
+    }
+}
+
+/// What the Sources book already holds: DOI → key, key → title, and key →
+/// the entry's `(doi, note)` (what `source_matchers` resolves a detail by).
+#[derive(Debug, Default)]
+pub(super) struct SourcesIndex {
+    by_doi: HashMap<String, String>,
+    by_key: HashMap<String, String>,
+    ids: HashMap<String, (Option<String>, Option<String>)>,
+}
+
+impl SourcesIndex {
+    pub(super) fn load(store: &Store) -> SourcesIndex {
+        use crate::store::NodeKind;
+        let mut ix = SourcesIndex::default();
+        let Ok(h) = crate::store::hierarchy::Hierarchy::load(store) else { return ix };
+        let Some(book) = h
+            .iter()
+            .find(|n| n.kind == NodeKind::Book && n.system_tag.as_deref() == Some(crate::store::SYSTEM_TAG_SOURCES))
+        else {
+            return ix;
+        };
+        for id in h.collect_subtree(book.id) {
+            if h.get(id).is_none_or(|n| n.kind != NodeKind::Paragraph) {
+                continue;
+            }
+            let Ok(Some(bytes)) = store.get_content(id) else { continue };
+            let text = String::from_utf8_lossy(&bytes);
+            let body = if text.trim_start().starts_with("= ") { text.splitn(2, '\n').nth(1).unwrap_or("") } else { &text };
+            if let Some(e) = BibEntry::from_hjson(body).filter(|e| e.is_valid()) {
+                ix.insert(&e);
+            }
+        }
+        ix
+    }
+
+    fn insert(&mut self, e: &BibEntry) {
+        if let Some(d) = e.doi.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+            self.by_doi.insert(d.to_lowercase(), e.key.clone());
+        }
+        self.by_key.insert(e.key.trim().to_lowercase(), e.title.trim().to_lowercase());
+        let clean = |v: &Option<String>| v.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        self.ids.insert(e.key.trim().to_lowercase(), (clean(&e.doi), clean(&e.note)));
+    }
+}
+
+/// The provenance detail an item's library chunks record, chosen so that
+/// `manuscript::source_key_for_detail` finds the Sources entry the item
+/// landed on: the item's own DOI; else, for an item merged into an existing
+/// entry by cite key, that entry's DOI or its `arxiv` / `openalex` note
+/// (`arxiv 1706.03762` → `arxiv:1706.03762`); else `zotero:<item key>`,
+/// which the new entry's `note` carries.
+pub(super) fn detail_for(item: &Item, placement: &Placement, ix: &SourcesIndex) -> String {
+    if item.doi().is_some() {
+        return item.detail();
+    }
+    if let Placement::DuplicateKey(k) = placement {
+        if let Some((doi, note)) = ix.ids.get(&k.to_lowercase()) {
+            if let Some(d) = doi {
+                return format!("doi:{d}");
+            }
+            if let Some((src, id)) = note.as_deref().and_then(|n| n.split_once(' ')) {
+                if matches!(src, "arxiv" | "openalex") && !id.trim().is_empty() {
+                    return format!("{src}:{}", id.trim());
+                }
+            }
+        }
+    }
+    item.detail()
+}
+
+/// The chunk-metadata identity fields for a detail (what `rag::SourceHit`
+/// reads back into the same detail).
+fn identity_meta(detail: &str, item: &Item) -> serde_json::Value {
+    let (src, id) = detail.split_once(':').unwrap_or(("zotero", &item.key));
+    let mut m = json!({ "doi": "", "arxiv": "", "openalex": "", "zotero": item.key });
+    match src {
+        "doi" | "arxiv" | "openalex" => m[src] = json!(id),
+        _ => {}
+    }
+    m
+}
+
+/// How one item lands in the Sources book.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Placement {
+    /// A new entry under this key.
+    New(String),
+    /// Already there by DOI, under this key.
+    DuplicateDoi(String),
+    /// Already there by cite key.
+    DuplicateKey(String),
+}
+
+impl Placement {
+    pub(super) fn key(&self) -> &str {
+        match self {
+            Placement::New(k) | Placement::DuplicateDoi(k) | Placement::DuplicateKey(k) => k,
+        }
+    }
+}
+
+/// Dedup by DOI, then by cite key. An explicit key (citationKey / Extra)
+/// already present is the same work; a generated `surname+year` key already
+/// present is the same work only when the title matches too — otherwise the
+/// key takes a suffix (`smith2020b`). Placements are added to `ix`, so items
+/// within one import deduplicate against each other.
+pub(super) fn place(item: &Item, ix: &mut SourcesIndex) -> Placement {
+    if let Some(d) = item.doi() {
+        if let Some(k) = ix.by_doi.get(&d.to_lowercase()) {
+            return Placement::DuplicateDoi(k.clone());
+        }
+    }
+    let title_lc = item.title().to_lowercase();
+    let key = match item.explicit_key() {
+        Some(k) if ix.by_key.contains_key(&k.to_lowercase()) => return Placement::DuplicateKey(k),
+        Some(k) => k,
+        None => {
+            let base = item.generated_key();
+            let mut key = base.clone();
+            let mut suffix = b'b';
+            loop {
+                match ix.by_key.get(&key.to_lowercase()) {
+                    None => break,
+                    Some(t) if *t == title_lc => return Placement::DuplicateKey(key),
+                    Some(_) if suffix <= b'z' => {
+                        key = format!("{base}{}", suffix as char);
+                        suffix += 1;
+                    }
+                    Some(_) => break,
+                }
+            }
+            key
+        }
+    };
+    ix.insert(&item.to_bibentry(&key));
+    Placement::New(key)
+}
+
+/// The research-source name of an item's `n`-th PDF (1-based). Keyed on the
+/// Zotero item key, which never changes, so a DOI added in Zotero later
+/// re-tags the same source instead of leaving the old chunks behind.
+pub(super) fn source_name(item: &Item, n: usize) -> String {
+    let t = item.title();
+    let title: String = t.chars().take(80).collect();
+    let title = if t.chars().count() > 80 { format!("{}…", title.trim_end()) } else { title };
+    let title = if title.trim().is_empty() { "Untitled".to_string() } else { title.trim().to_string() };
+    let base = format!("{title} (zotero:{})", item.key);
+    if n > 1 { format!("{base} #{n}") } else { base }
+}
+
+/// What a run did (or, with `--dry-run`, would do).
+#[derive(Debug, Default)]
+pub(super) struct Report {
+    pub db: String,
+    pub collection: Option<String>,
+    pub dry_run: bool,
+    pub items: usize,
+    pub added: Vec<String>,
+    pub duplicate_doi: usize,
+    pub duplicate_key: usize,
+    /// Attachments read and embedded (or, dry run, that would be).
+    pub read: Vec<String>,
+    pub unchanged: usize,
+    /// `(source name, why)` — not on disk, or a path form Zotero alone resolves.
+    pub missing: Vec<(String, String)>,
+    pub failed: Vec<(String, String)>,
+    pub chunks: usize,
+    pub items_without_pdf: usize,
+}
+
+fn mtime_secs(p: &Path) -> Option<i64> {
+    let m = std::fs::metadata(p).ok()?.modified().ok()?;
+    m.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs() as i64)
+}
+
+/// Run the import: read the library, place every item in the Sources book and
+/// read every new or changed PDF. `dry_run` reads Zotero and the project and
+/// writes nothing.
+pub(super) fn import(
+    layout: &ProjectLayout,
+    cfg: &Config,
+    store: &Store,
+    db: &Path,
+    collection: Option<&str>,
+    dry_run: bool,
+) -> Result<Report> {
+    let conn = open_readonly(db)?;
+    let data_dir = db.parent().unwrap_or(Path::new("."));
+    let items = read_library(&conn, data_dir, collection)?;
+    drop(conn);
+    let mut ix = SourcesIndex::load(store);
+    let mut rep = Report {
+        db: db.display().to_string(),
+        collection: collection.map(str::to_string),
+        dry_run,
+        items: items.len(),
+        ..Default::default()
+    };
+    let sidecar = imports::Imports::load(layout);
+    let max = cfg.research.import_chunk_chars.max(200);
+    for item in &items {
+        let placement = place(item, &mut ix);
+        let detail = detail_for(item, &placement, &ix);
+        match placement {
+            Placement::New(key) => {
+                if !dry_run {
+                    super::app::add_bibentry(store, cfg, &item.to_bibentry(&key))?;
+                }
+                rep.added.push(key);
+            }
+            Placement::DuplicateDoi(_) => rep.duplicate_doi += 1,
+            Placement::DuplicateKey(_) => rep.duplicate_key += 1,
+        }
+        if item.attachments.is_empty() {
+            rep.items_without_pdf += 1;
+        }
+        for (n, att) in item.attachments.iter().enumerate() {
+            let name = source_name(item, n + 1);
+            let Some(file) = att.file.as_ref() else {
+                rep.missing.push((name, format!("path `{}` is resolved by Zotero only", att.raw_path)));
+                continue;
+            };
+            if !file.is_file() {
+                rep.missing.push((name, format!("not on disk: {}", file.display())));
+                continue;
+            }
+            let mtime = mtime_secs(file);
+            let path_str = file.to_string_lossy().into_owned();
+            if let Some(prev) = sidecar.sources.get(&name) {
+                if prev.path == path_str
+                    && prev.mtime.is_some()
+                    && prev.mtime == mtime
+                    && prev.identity == detail
+                    && !prev.doc_ids.is_empty()
+                {
+                    rep.unchanged += 1;
+                    continue;
+                }
+            }
+            if dry_run {
+                rep.read.push(name);
+                continue;
+            }
+            match ingest_attachment(layout, store, item, att, file, &name, &detail, max) {
+                Ok(n) => {
+                    imports::set_source_stamp(layout, &name, mtime, &detail)?;
+                    rep.chunks += n;
+                    rep.read.push(name);
+                }
+                Err(e) => rep.failed.push((name, e.to_string())),
+            }
+        }
+    }
+    Ok(rep)
+}
+
+/// Read one PDF by page and section and embed it (`origin: library`).
+fn ingest_attachment(
+    layout: &ProjectLayout,
+    store: &Store,
+    item: &Item,
+    att: &Attachment,
+    file: &Path,
+    name: &str,
+    detail: &str,
+    max: usize,
+) -> Result<usize> {
+    let pages = imports::read_pdf_pages(file)?;
+    let (pcs, _dropped) = super::pages::chunk_pages(&pages, max);
+    if pcs.is_empty() {
+        anyhow::bail!("no text extracted (a scanned PDF needs OCR first)");
+    }
+    let chunks: Vec<(String, serde_json::Value)> = pcs
+        .into_iter()
+        .map(|c| {
+            let meta = json!({ "page_start": c.page_start, "page_end": c.page_end, "section": c.section });
+            (c.text, meta)
+        })
+        .collect();
+    let now = chrono::Utc::now().to_rfc3339();
+    let path = file.to_string_lossy().into_owned();
+    let mut extra = identity_meta(detail, item);
+    for (k, v) in [("origin", json!("library")), ("title", json!(item.title())), ("attachment", json!(att.key)),
+        ("format", json!("pdf")), ("file", json!(path))]
+    {
+        extra[k] = v;
+    }
+    let (n, saved) = imports::ingest_chunks_with(
+        layout,
+        store,
+        &imports::IngestSpec { name, source: &path, thread: "", imported_at: &now },
+        extra,
+        &chunks,
+    );
+    saved?;
+    if n == 0 {
+        anyhow::bail!("no chunk could be embedded");
+    }
+    Ok(n)
+}
+
+/// The human report.
+pub(super) fn render(r: &Report) -> String {
+    let mut out = format!(
+        "Zotero{} — {}{}\n",
+        if r.dry_run { " (dry run, nothing written)" } else { "" },
+        r.db,
+        r.collection.as_deref().map(|c| format!(" · collection `{c}`")).unwrap_or_default()
+    );
+    let verb = if r.dry_run { "would add" } else { "added" };
+    out.push_str(&format!(
+        "  {} item(s): {verb} {} to Sources, {} already there by DOI, {} by cite key\n",
+        r.items,
+        r.added.len(),
+        r.duplicate_doi,
+        r.duplicate_key
+    ));
+    let verb = if r.dry_run { "would read" } else { "read" };
+    out.push_str(&format!(
+        "  PDFs: {verb} {}{}, {} unchanged, {} missing, {} failed; {} item(s) without a PDF\n",
+        r.read.len(),
+        if r.dry_run { String::new() } else { format!(" ({} chunks)", r.chunks) },
+        r.unchanged,
+        r.missing.len(),
+        r.failed.len(),
+        r.items_without_pdf
+    ));
+    for (n, why) in &r.missing {
+        out.push_str(&format!("  missing  {n} — {why}\n"));
+    }
+    for (n, why) in &r.failed {
+        out.push_str(&format!("  failed   {n} — {why}\n"));
+    }
+    out.trim_end().to_string()
+}
+
+/// One status line for the TUI.
+pub(super) fn status_line(r: &Report) -> String {
+    let mut s = format!(
+        "{}Zotero: {} item(s), +{} source(s), {} PDF(s) {}",
+        if r.dry_run { "dry run · " } else { "✓ " },
+        r.items,
+        r.added.len(),
+        r.read.len(),
+        if r.dry_run { "to read" } else { "read" }
+    );
+    if r.unchanged > 0 {
+        s.push_str(&format!(", {} unchanged", r.unchanged));
+    }
+    if !r.missing.is_empty() {
+        s.push_str(&format!(", {} missing", r.missing.len()));
+    }
+    if !r.failed.is_empty() {
+        s.push_str(&format!(", {} failed ({})", r.failed.len(), r.failed[0].1));
+    }
+    s
+}
+
+pub(super) fn json_report(r: &Report) -> serde_json::Value {
+    let pairs = |v: &[(String, String)]| v.iter().map(|(n, w)| json!({ "name": n, "reason": w })).collect::<Vec<_>>();
+    json!({
+        "db": r.db, "collection": r.collection, "dry_run": r.dry_run, "items": r.items,
+        "added": r.added, "duplicate_doi": r.duplicate_doi, "duplicate_key": r.duplicate_key,
+        "read": r.read, "unchanged": r.unchanged, "missing": pairs(&r.missing), "failed": pairs(&r.failed),
+        "chunks": r.chunks, "items_without_pdf": r.items_without_pdf,
+    })
+}
+
+/// Parse `/import zotero` arguments: `[path] [--collection NAME] [--dry-run]`.
+/// A collection name runs to the next ` --` flag, so it may hold spaces.
+pub(super) fn parse_args(rest: &str) -> (Option<String>, Option<String>, bool) {
+    let mut path: Vec<&str> = Vec::new();
+    let mut coll: Vec<&str> = Vec::new();
+    let (mut dry, mut in_coll) = (false, false);
+    for tok in rest.split_whitespace() {
+        match tok {
+            "--dry-run" => {
+                dry = true;
+                in_coll = false;
+            }
+            "--collection" => in_coll = true,
+            t if in_coll => coll.push(t),
+            t => path.push(t),
+        }
+    }
+    let join = |v: Vec<&str>| (!v.is_empty()).then(|| v.join(" "));
+    (join(path), join(coll), dry)
+}
+
+/// `inkhaven research --zotero [path] [--collection NAME] [--dry-run] [--json]`.
+pub(crate) fn zotero_cli(
+    layout: &ProjectLayout,
+    cfg: &Config,
+    store: &Store,
+    path: &str,
+    collection: Option<&str>,
+    dry_run: bool,
+    as_json: bool,
+) -> Result<()> {
+    let db = resolve_db_path(Some(path))?;
+    let rep = import(layout, cfg, store, &db, collection, dry_run)?;
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&json_report(&rep))?);
+    } else {
+        println!("{}", render(&rep));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A minimal `zotero.sqlite` with Zotero's real table and column names.
+    pub(crate) fn fixture(dir: &Path) -> PathBuf {
+        let db = dir.join("zotero.sqlite");
+        let c = Connection::open(&db).unwrap();
+        c.execute_batch(
+            r#"
+            CREATE TABLE itemTypes (itemTypeID INTEGER PRIMARY KEY, typeName TEXT);
+            CREATE TABLE items (itemID INTEGER PRIMARY KEY, itemTypeID INT, key TEXT, libraryID INT DEFAULT 1);
+            CREATE TABLE fields (fieldID INTEGER PRIMARY KEY, fieldName TEXT);
+            CREATE TABLE itemDataValues (valueID INTEGER PRIMARY KEY, value);
+            CREATE TABLE itemData (itemID INT, fieldID INT, valueID INT);
+            CREATE TABLE creators (creatorID INTEGER PRIMARY KEY, firstName TEXT, lastName TEXT, fieldMode INT);
+            CREATE TABLE creatorTypes (creatorTypeID INTEGER PRIMARY KEY, creatorType TEXT);
+            CREATE TABLE itemCreators (itemID INT, creatorID INT, creatorTypeID INT, orderIndex INT);
+            CREATE TABLE itemAttachments (itemID INTEGER PRIMARY KEY, parentItemID INT, linkMode INT, contentType TEXT, path TEXT);
+            CREATE TABLE collections (collectionID INTEGER PRIMARY KEY, collectionName TEXT, parentCollectionID INT, key TEXT);
+            CREATE TABLE collectionItems (collectionID INT, itemID INT, orderIndex INT);
+            CREATE TABLE deletedItems (itemID INTEGER PRIMARY KEY);
+            INSERT INTO itemTypes VALUES (1,'journalArticle'),(2,'book'),(3,'attachment'),(4,'note');
+            INSERT INTO fields VALUES (1,'title'),(2,'date'),(3,'DOI'),(4,'publicationTitle'),(5,'extra'),(6,'volume');
+            INSERT INTO creatorTypes VALUES (1,'author'),(2,'editor');
+            -- 1: an article with a DOI and a stored PDF
+            INSERT INTO items VALUES (1,1,'AAAA1111',1),(2,3,'PDF00001',1);
+            INSERT INTO itemDataValues VALUES (1,'Roman Harbours'),(2,'2012-00-00 2012'),(3,'10.1000/Harbor'),(4,'Journal of Ports'),(5,7);
+            INSERT INTO itemData VALUES (1,1,1),(1,2,2),(1,3,3),(1,4,4),(1,6,5);
+            INSERT INTO creators VALUES (1,'Ada','Smith',0),(2,'','Roman Society',1);
+            INSERT INTO itemCreators VALUES (1,1,1,0);
+            INSERT INTO itemAttachments VALUES (2,1,0,'application/pdf','storage:harbours.pdf');
+            -- 3: a book with no DOI, a Better BibTeX key, and a missing linked PDF
+            INSERT INTO items VALUES (3,2,'BBBB2222',1),(4,3,'PDF00002',1);
+            INSERT INTO itemDataValues VALUES (6,'Aqueducts of the Empire'),(7,'March 1999'),(8,'Citation Key: hodge1999');
+            INSERT INTO itemData VALUES (3,1,6),(3,2,7),(3,5,8);
+            INSERT INTO itemCreators VALUES (3,2,1,0);
+            INSERT INTO itemAttachments VALUES (4,3,2,'application/pdf','/nonexistent/aqueducts.pdf');
+            -- 5: a note and 6: a trashed article — both skipped
+            INSERT INTO items VALUES (5,4,'NOTE0001',1),(6,1,'CCCC3333',1);
+            INSERT INTO itemDataValues VALUES (9,'Trashed');
+            INSERT INTO itemData VALUES (6,1,9);
+            INSERT INTO deletedItems VALUES (6);
+            -- collections: Thesis > Chapter 2 holds item 3
+            INSERT INTO collections VALUES (1,'Thesis',NULL,'COL1'),(2,'Chapter 2',1,'COL2');
+            INSERT INTO collectionItems VALUES (2,3,0);
+            "#,
+        )
+        .unwrap();
+        db
+    }
+
+    #[test]
+    fn reads_items_fields_creators_and_attachments_read_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = fixture(tmp.path());
+        let conn = open_readonly(&db).unwrap();
+        // Immutable and read-only: a write is refused.
+        assert!(conn.execute("DELETE FROM items", []).is_err());
+        let items = read_library(&conn, tmp.path(), None).unwrap();
+        assert_eq!(items.iter().map(|i| i.key.as_str()).collect::<Vec<_>>(), vec!["AAAA1111", "BBBB2222"]);
+        let a = &items[0];
+        assert_eq!(a.title(), "Roman Harbours");
+        assert_eq!(a.year(), "2012");
+        assert_eq!(a.doi().as_deref(), Some("10.1000/Harbor"));
+        assert_eq!(a.fields.get("volume").map(String::as_str), Some("7"), "numeric values read as text");
+        assert_eq!(a.creators, vec![("author".to_string(), "Smith, Ada".to_string())]);
+        assert_eq!(a.attachments[0].file, Some(tmp.path().join("storage/PDF00001/harbours.pdf")));
+        let b = &items[1];
+        assert_eq!(b.explicit_key().as_deref(), Some("hodge1999"));
+        assert_eq!(b.year(), "1999");
+        assert_eq!(b.creators[0].1, "Roman Society", "single-field creator");
+        assert_eq!(b.detail(), "zotero:BBBB2222");
+        assert_eq!(a.detail(), "doi:10.1000/Harbor");
+    }
+
+    #[test]
+    fn collection_scope_includes_subcollections() {
+        let tmp = tempfile::tempdir().unwrap();
+        let conn = open_readonly(&fixture(tmp.path())).unwrap();
+        let items = read_library(&conn, tmp.path(), Some("thesis")).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].key, "BBBB2222");
+        assert!(read_library(&conn, tmp.path(), Some("Nope")).is_err());
+    }
+
+    #[test]
+    fn bibentry_mapping() {
+        let tmp = tempfile::tempdir().unwrap();
+        let conn = open_readonly(&fixture(tmp.path())).unwrap();
+        let items = read_library(&conn, tmp.path(), None).unwrap();
+        let e = items[0].to_bibentry("smith2012");
+        assert_eq!(e.entry_type, "article");
+        assert_eq!(e.author, "Smith, Ada");
+        assert_eq!(e.journal.as_deref(), Some("Journal of Ports"));
+        assert_eq!(e.note.as_deref(), Some("zotero AAAA1111"));
+        assert!(e.is_valid());
+        let b = items[1].to_bibentry("hodge1999");
+        assert_eq!(b.entry_type, "book");
+        // The note is what `source_matchers("zotero:BBBB2222")` looks up.
+        assert_eq!(
+            crate::research::manuscript::source_matchers(&items[1].detail()),
+            Some((None, Some(b.note.clone().unwrap().to_lowercase())))
+        );
+    }
+
+    #[test]
+    fn dedup_by_doi_then_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let conn = open_readonly(&fixture(tmp.path())).unwrap();
+        let items = read_library(&conn, tmp.path(), None).unwrap();
+        let mut ix = SourcesIndex::default();
+        ix.insert(&BibEntry {
+            key: "vaswani-like".into(),
+            title: "Other".into(),
+            author: "X".into(),
+            year: "2000".into(),
+            doi: Some("10.1000/harbor".into()),
+            ..Default::default()
+        });
+        assert_eq!(place(&items[0], &mut ix), Placement::DuplicateDoi("vaswani-like".into()), "DOI case-insensitive");
+        assert_eq!(place(&items[1], &mut ix), Placement::New("hodge1999".into()));
+        assert_eq!(place(&items[1], &mut ix), Placement::DuplicateKey("hodge1999".into()), "within one run");
+        // A generated key colliding with a different work takes a suffix.
+        let mut other = items[0].clone();
+        other.fields.remove("DOI");
+        let mut ix = SourcesIndex::default();
+        ix.insert(&BibEntry { key: "smith2012".into(), title: "Different".into(), ..Default::default() });
+        assert_eq!(place(&other, &mut ix), Placement::New("smith2012b".into()));
+        let mut ix = SourcesIndex::default();
+        ix.insert(&BibEntry { key: "smith2012".into(), title: "Roman Harbours".into(), ..Default::default() });
+        assert_eq!(place(&other, &mut ix), Placement::DuplicateKey("smith2012".into()));
+    }
+
+    /// An item without a DOI merged into an existing entry by cite key takes
+    /// that entry's identity, so the export resolves the existing key.
+    #[test]
+    fn merged_items_take_the_existing_entry_identity() {
+        let it = Item {
+            key: "ATTN0001".into(),
+            fields: [("title".to_string(), "Attention".to_string()), ("date".to_string(), "2017".to_string())].into(),
+            creators: vec![("author".into(), "Vaswani, Ashish".into())],
+            ..Default::default()
+        };
+        let mut ix = SourcesIndex::default();
+        ix.insert(&BibEntry { key: "vaswani2017".into(), title: "Attention".into(), note: Some("arxiv 1706.03762v7".into()), ..Default::default() });
+        let p = place(&it, &mut ix);
+        assert_eq!(p, Placement::DuplicateKey("vaswani2017".into()));
+        let d = detail_for(&it, &p, &ix);
+        assert_eq!(d, "arxiv:1706.03762v7");
+        assert_eq!(identity_meta(&d, &it)["arxiv"], "1706.03762v7");
+        // An existing entry with a DOI lends the DOI.
+        let mut ix = SourcesIndex::default();
+        ix.insert(&BibEntry { key: "vaswani2017".into(), title: "Attention".into(), doi: Some("10.1/a".into()), ..Default::default() });
+        let p = place(&it, &mut ix);
+        assert_eq!(detail_for(&it, &p, &ix), "doi:10.1/a");
+        // A new entry keeps `zotero:<key>`.
+        let mut ix = SourcesIndex::default();
+        let p = place(&it, &mut ix);
+        assert_eq!(detail_for(&it, &p, &ix), "zotero:ATTN0001");
+        assert_eq!(identity_meta("zotero:ATTN0001", &it)["zotero"], "ATTN0001");
+    }
+
+    #[test]
+    fn attachment_paths() {
+        let d = Path::new("/data");
+        assert_eq!(resolve_attachment(d, "K", 0, "storage:a.pdf"), Some(PathBuf::from("/data/storage/K/a.pdf")));
+        assert_eq!(resolve_attachment(d, "K", 2, "/abs/b.pdf"), Some(PathBuf::from("/abs/b.pdf")));
+        assert_eq!(resolve_attachment(d, "K", 2, "attachments:rel/b.pdf"), None);
+        assert_eq!(resolve_attachment(d, "K", 2, "relative.pdf"), None);
+    }
+
+    #[test]
+    fn args_parse() {
+        assert_eq!(parse_args(""), (None, None, false));
+        assert_eq!(parse_args("~/Zotero --dry-run"), (Some("~/Zotero".into()), None, true));
+        assert_eq!(
+            parse_args("--collection Chapter 2 --dry-run"),
+            (None, Some("Chapter 2".into()), true)
+        );
+    }
+
+    #[test]
+    fn source_names_number_extra_pdfs() {
+        let it = Item { key: "K1".into(), fields: [("title".to_string(), "T".to_string())].into(), ..Default::default() };
+        assert_eq!(source_name(&it, 1), "T (zotero:K1)");
+        assert_eq!(source_name(&it, 2), "T (zotero:K1) #2");
+    }
+
+    /// End to end over a real project store: `--dry-run` writes nothing; a run
+    /// adds the entries, reads the stored PDF by page (`origin: library`) and
+    /// reports the missing linked one without failing; a re-run changes
+    /// nothing; a touched PDF is read again.
+    #[test]
+    fn import_is_dry_runnable_idempotent_and_refreshes_by_mtime() {
+        let tmp = tempfile::tempdir().unwrap();
+        let zdir = tmp.path().join("Zotero");
+        std::fs::create_dir_all(zdir.join("storage/PDF00001")).unwrap();
+        let db = fixture(&zdir);
+        let pdf = zdir.join("storage/PDF00001/harbours.pdf");
+        crate::research::fulltext::tests::write_pdf(&pdf, &[
+            &["1 Introduction", "The harbour froze in 1847 for six weeks."],
+            &["2 Results", "Forty ships wintered in the harbour."],
+        ]);
+        let mut cfg = Config::default();
+        cfg.images.preview_enabled = false;
+        cfg.sync_interval_seconds = 0;
+        let layout = ProjectLayout::new(tmp.path().join("proj"));
+        layout.create_layout().unwrap();
+        cfg.save(&layout.config_path()).unwrap();
+        let store = Store::open(layout.clone(), &cfg).unwrap();
+        let library_chunks = |store: &Store| {
+            store.raw().list_metadata().unwrap().into_iter().filter(|(_, m)| m["origin"] == "library").collect::<Vec<_>>()
+        };
+
+        let dry = import(&layout, &cfg, &store, &db, None, true).unwrap();
+        assert_eq!((dry.items, dry.added.len(), dry.read.len(), dry.missing.len()), (2, 2, 1, 1), "{dry:?}");
+        assert!(SourcesIndex::load(&store).by_doi.is_empty(), "dry run adds no entry");
+        assert!(imports::Imports::load(&layout).sources.is_empty(), "dry run embeds nothing");
+        assert!(library_chunks(&store).is_empty());
+
+        let run = import(&layout, &cfg, &store, &db, None, false).unwrap();
+        assert_eq!(run.added, vec!["smith2012".to_string(), "hodge1999".to_string()]);
+        assert_eq!(run.read, vec!["Roman Harbours (zotero:AAAA1111)".to_string()]);
+        assert!(run.missing[0].1.contains("not on disk"), "{run:?}");
+        assert!(run.failed.is_empty(), "{run:?}");
+        let ix = SourcesIndex::load(&store);
+        assert_eq!(ix.by_doi.get("10.1000/harbor").map(String::as_str), Some("smith2012"));
+        let chunks = library_chunks(&store);
+        assert!(!chunks.is_empty());
+        let froze = chunks
+            .iter()
+            .find(|(id, _)| String::from_utf8_lossy(&store.raw().get_content(*id).unwrap().unwrap()).contains("froze"))
+            .expect("intro chunk");
+        assert_eq!(froze.1["zotero"], "AAAA1111");
+        assert_eq!(froze.1["doi"], "10.1000/Harbor");
+        assert_eq!(froze.1["page_start"].as_u64(), Some(1));
+        let before = imports::Imports::load(&layout).sources["Roman Harbours (zotero:AAAA1111)"].clone();
+        assert!(before.mtime.is_some());
+        assert_eq!(before.identity, "doi:10.1000/Harbor");
+
+        let again = import(&layout, &cfg, &store, &db, None, false).unwrap();
+        assert_eq!((again.added.len(), again.duplicate_doi, again.duplicate_key), (0, 1, 1), "{again:?}");
+        assert_eq!((again.read.len(), again.unchanged), (0, 1));
+        assert_eq!(imports::Imports::load(&layout).sources[&before.name].doc_ids, before.doc_ids);
+
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+        std::fs::File::options().write(true).open(&pdf).unwrap().set_modified(later).unwrap();
+        let touched = import(&layout, &cfg, &store, &db, None, false).unwrap();
+        assert_eq!((touched.read.len(), touched.unchanged), (1, 0));
+        assert_eq!(library_chunks(&store).len(), chunks.len(), "old chunks replaced, not added");
+    }
+}

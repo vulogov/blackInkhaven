@@ -51,6 +51,7 @@ pub(crate) mod graph_link;
 mod batch;
 mod snowball;
 pub(crate) mod fulltext;
+pub(crate) mod zotero;
 mod pages;
 mod geonames;
 mod gutenberg;
@@ -168,6 +169,10 @@ pub(crate) struct ResearchInvocation {
     /// 3.25 READ-A — `--fulltext <doi|W-id|arXiv|title>`: fetch and ingest a
     /// paper's open-access text.
     pub fulltext: Option<String>,
+    /// 3.25 READ-D — `--zotero [path]` (+ `--collection`, `--dry-run`,
+    /// `--json`): read the Zotero library read-only into Sources and the corpus.
+    pub zotero: Option<String>,
+    pub collection: Option<String>,
     /// R2-F — `--auto-confirm`: insert facts clearing the confidence threshold.
     pub auto_confirm: bool,
     /// R2-F — `--confidence <0..1>`: the auto-insert threshold (default 0.7).
@@ -263,6 +268,10 @@ pub(crate) fn run(project: &Path, inv: ResearchInvocation) -> Result<()> {
     if let Some(target) = inv.fulltext.as_deref() {
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
         return fulltext::fulltext_cli(&layout, &cfg, &store, target, inv.json);
+    }
+    if let Some(path) = inv.zotero.as_deref() {
+        let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
+        return zotero::zotero_cli(&layout, &cfg, &store, path, inv.collection.as_deref(), inv.dry_run, inv.json);
     }
     if let Some(query) = inv.gutenberg.as_deref() {
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
