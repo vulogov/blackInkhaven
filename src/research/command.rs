@@ -123,6 +123,9 @@ pub(super) enum Command {
     OpenAlex(String),
     /// `/arxiv <query>` — fetch the top arXiv paper (R3-B).
     Arxiv(String),
+    /// 3.25 READ-A — `/fulltext [doi | W-id | arXiv id | title]`: fetch a
+    /// paper's open-access text and ingest it. Bare → the last paper shown.
+    FullText(String),
     /// `/triangulate [claim]` — cross-check a claim across the structured sources
     /// (Wikidata + OpenAlex + arXiv) and report agreement (R3-E). Bare → the last
     /// response.
@@ -196,6 +199,7 @@ pub(super) const SPECS: &[CommandSpec] = &[
     CommandSpec { name: "report", summary: "the persisted, topic-clustered SCHOLAR report", usage: "/report" },
     CommandSpec { name: "openalex", summary: "scholarly paper (DOI)", usage: "/openalex <query>" },
     CommandSpec { name: "arxiv", summary: "arXiv preprint", usage: "/arxiv <query>" },
+    CommandSpec { name: "fulltext", summary: "read a paper's open-access text into the corpus", usage: "/fulltext [doi|W-id|arXiv id|title]" },
     CommandSpec { name: "triangulate", summary: "cross-check a claim across sources", usage: "/triangulate [claim]" },
     CommandSpec { name: "calc", summary: "deterministic calc / units / world.get", usage: "/calc <expr>" },
     CommandSpec { name: "world", summary: "your World simulation facts", usage: "/world [layer]" },
@@ -390,6 +394,7 @@ pub(super) fn parse(input: &str) -> Option<Command> {
         "report" => Command::Report,
         "openalex" => Command::OpenAlex(rest.to_string()),
         "arxiv" => Command::Arxiv(rest.to_string()),
+        "fulltext" => Command::FullText(rest.to_string()),
         "triangulate" | "tri" => Command::Triangulate(rest.to_string()),
         "whatswrong" => Command::WhatsWrong(if rest.is_empty() { None } else { Some(rest.to_string()) }),
         "promote" => {
@@ -548,6 +553,8 @@ mod tests {
         assert_eq!(parse("/ws война и мир").unwrap(), Command::Wikisource("война и мир".into()));
         assert_eq!(parse("/openalex aqueduct").unwrap(), Command::OpenAlex("aqueduct".into()));
         assert_eq!(parse("/arxiv attention").unwrap(), Command::Arxiv("attention".into()));
+        assert_eq!(parse("/fulltext 10.1/x").unwrap(), Command::FullText("10.1/x".into()));
+        assert_eq!(parse("/fulltext").unwrap(), Command::FullText(String::new()));
         assert_eq!(parse("/triangulate the sky is blue").unwrap(), Command::Triangulate("the sky is blue".into()));
         assert_eq!(parse("/tri x").unwrap(), Command::Triangulate("x".into()));
         assert_eq!(parse("/whatswrong").unwrap(), Command::WhatsWrong(None));

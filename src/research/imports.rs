@@ -85,6 +85,9 @@ pub(super) fn source_name(path: &Path) -> String {
     if s.is_empty() { "source".to_string() } else { s }
 }
 
+/// The largest PDF `read_source` accepts (and the READ-A download cap).
+pub(super) const MAX_PDF_BYTES: u64 = 100 * 1024 * 1024; // 100 MiB
+
 /// Read a source file to plain text, dispatching on extension. Markdown / text
 /// are read directly (no crate); PDF goes through `pdf-extract`.
 pub(super) fn read_source(path: &Path) -> Result<String> {
@@ -96,7 +99,6 @@ pub(super) fn read_source(path: &Path) -> Result<String> {
         "pdf" => {
             // Reject an oversized file up front — a crafted PDF can also drive
             // `pdf-extract` into a huge allocation / unbounded loop.
-            const MAX_PDF_BYTES: u64 = 100 * 1024 * 1024; // 100 MiB
             if let Ok(meta) = std::fs::metadata(path) {
                 if meta.len() > MAX_PDF_BYTES {
                     return Err(anyhow!(
@@ -143,6 +145,70 @@ pub(super) fn read_source(path: &Path) -> Result<String> {
         }
         other => Err(anyhow!("unsupported source format: .{other} (md / txt / pdf)")),
     }
+}
+
+/// READ-A — where one ingest lands: the sidecar name, the source URL / path,
+/// the owning thread (empty = thread-global) and the import timestamp.
+pub(super) struct IngestSpec<'a> {
+    pub name: &'a str,
+    pub source: &'a str,
+    pub thread: &'a str,
+    pub imported_at: &'a str,
+}
+
+/// READ-A — the one embed path every remote adapter shares (Gutenberg, Internet
+/// Archive, Wikisource, scripture, full text): embed each chunk as a
+/// `research_source` document with the base metadata plus `extra` (an object —
+/// `origin`, `title`, …), then record the source in the sidecar, removing the
+/// chunks an earlier ingest under the same name left behind.
+///
+/// A failed chunk is skipped and the successes are still recorded (BUG-6), so a
+/// mid-loop failure never orphans vectors. Returns the embedded chunk count and
+/// the sidecar save result separately: the TUI reports the count either way,
+/// the CLI fails on an unsaved sidecar.
+pub(super) fn ingest_chunks(
+    layout: &ProjectLayout,
+    store: &crate::store::Store,
+    spec: &IngestSpec<'_>,
+    extra: serde_json::Value,
+    chunks: &[String],
+) -> (usize, Result<()>) {
+    let mut doc_ids = Vec::new();
+    for (i, chunk) in chunks.iter().enumerate() {
+        let mut meta = serde_json::json!({
+            "kind": SOURCE_KIND, "source": spec.source, "name": spec.name,
+            "thread": spec.thread, "chunk": i, "imported_at": spec.imported_at,
+        });
+        if let (Some(m), Some(x)) = (meta.as_object_mut(), extra.as_object()) {
+            for (k, v) in x {
+                m.insert(k.clone(), v.clone());
+            }
+        }
+        if let Ok(id) = store.raw().add_document(meta, chunk.as_bytes()) {
+            doc_ids.push(id.to_string());
+        }
+    }
+    let mut imports_store = Imports::load(layout);
+    if let Some(old) = imports_store.sources.get(spec.name) {
+        for id in &old.doc_ids {
+            if let Ok(u) = uuid::Uuid::parse_str(id) {
+                let _ = store.raw().delete_document(u);
+            }
+        }
+    }
+    let chunks_n = doc_ids.len();
+    imports_store.sources.insert(
+        spec.name.to_string(),
+        ImportedSource {
+            name: spec.name.to_string(),
+            path: spec.source.to_string(),
+            doc_ids,
+            thread: spec.thread.to_string(),
+            imported_at: spec.imported_at.to_string(),
+            chunks: chunks_n,
+        },
+    );
+    (chunks_n, imports_store.save(layout))
 }
 
 /// Greedily pack blank-line-separated paragraphs into chunks of at most

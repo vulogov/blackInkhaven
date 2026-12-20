@@ -50,6 +50,7 @@ mod agentic;
 pub(crate) mod graph_link;
 mod batch;
 mod snowball;
+pub(crate) mod fulltext;
 mod geonames;
 mod gutenberg;
 mod archive;
@@ -163,6 +164,9 @@ pub(crate) struct ResearchInvocation {
     /// (backward references + forward citers) on OpenAlex and report the
     /// neighborhood.
     pub snowball: Option<String>,
+    /// 3.25 READ-A — `--fulltext <doi|W-id|arXiv|title>`: fetch and ingest a
+    /// paper's open-access text.
+    pub fulltext: Option<String>,
     /// R2-F — `--auto-confirm`: insert facts clearing the confidence threshold.
     pub auto_confirm: bool,
     /// R2-F — `--confidence <0..1>`: the auto-insert threshold (default 0.7).
@@ -254,6 +258,10 @@ pub(crate) fn run(project: &Path, inv: ResearchInvocation) -> Result<()> {
     if let Some(folder) = inv.sync.as_deref() {
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
         return sync_cli(&layout, &cfg, &store, folder);
+    }
+    if let Some(target) = inv.fulltext.as_deref() {
+        let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
+        return fulltext::fulltext_cli(&layout, &cfg, &store, target, inv.json);
     }
     if let Some(query) = inv.gutenberg.as_deref() {
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;

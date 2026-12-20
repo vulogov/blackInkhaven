@@ -1187,6 +1187,7 @@ pub enum Command {
         "gutenberg", "archive", "wikisource", "bible", "quran", "bookofmormon", "contradict", "converge",
         "socrates", "report", "cite", "uncite", "used", "unsupported", "stale", "questions_from", "event",
         "about", "reindex_mentions", "deadsources", "drift", "anachronism", "check", "upgrade",
+        "fulltext",
     ]))]
     #[command(group = clap::ArgGroup::new("plan_modes").multiple(true).args(["drift", "upgrade"]))]
     Research {
@@ -1236,6 +1237,12 @@ pub enum Command {
         /// or topic. Writes to `--output` (default stdout).
         #[arg(long, value_name = "SEED")]
         snowball: Option<String>,
+        /// 3.25 READ-A — fetch the open-access full text of a paper (a DOI, an
+        /// OpenAlex W-id, an arXiv id, or a title), ingest it as a research
+        /// source and add it to the Sources book. A work with no open-access
+        /// copy is reported and nothing is fetched. Honours `--json`. Exits.
+        #[arg(long, value_name = "DOI|W-ID|ARXIV|TITLE")]
+        fulltext: Option<String>,
         /// R2-F — with `--batch`, insert facts that clear `--confidence`
         /// (otherwise the report lists candidates only).
         #[arg(long)]
@@ -1304,7 +1311,8 @@ pub enum Command {
         /// `all`, a book, or a `book/chapter` path. Deterministic. Exits.
         #[arg(long, value_name = "BOOK|CHAPTER|all")]
         unsupported: Option<String>,
-        /// Machine-readable output for `--used` / `--unsupported`.
+        /// Machine-readable output for `--used` / `--unsupported` (and the
+        /// other modes that say they honour it).
         #[arg(long)]
         json: bool,
         /// 3.23 RESRCH-LOOP — the `/stale` report from the shell: `model` / `web`
@@ -7502,6 +7510,7 @@ impl Cli {
                 batch,
                 agentic,
                 snowball,
+                fulltext,
                 auto_confirm,
                 confidence,
                 bibliography,
@@ -7556,6 +7565,7 @@ impl Cli {
                     batch,
                     agentic,
                     snowball,
+                    fulltext,
                     auto_confirm,
                     confidence,
                     bibliography,
@@ -8022,6 +8032,9 @@ mod research_mode_tests {
         assert!(Cli::try_parse_from(["inkhaven", "research", "--max", "5"]).is_err());
         assert!(Cli::try_parse_from(["inkhaven", "research", "--dry-run"]).is_err());
         assert!(Cli::try_parse_from(["inkhaven", "research", "--check", "--dry-run"]).is_err());
+        // 3.25 READ-A — `--fulltext` is a mode.
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--fulltext", "10.1000/xyz", "--json"]).is_ok());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--fulltext", "1706.03762", "--snowball", "x"]).is_err());
     }
 }
 

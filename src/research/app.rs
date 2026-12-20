@@ -198,6 +198,12 @@ pub(super) struct ScriptureState {
     query: String,
 }
 
+/// 3.25 READ-A — an in-flight `/fulltext` fetch (resolve → download → extract).
+pub(super) struct FulltextState {
+    rx: mpsc::UnboundedReceiver<std::result::Result<super::fulltext::Acquired, String>>,
+    target: String,
+}
+
 /// R3-B — an in-flight `/openalex` or `/arxiv` fetch.
 pub(super) struct ScholarlyState {
     rx: mpsc::UnboundedReceiver<std::result::Result<super::scholarly::Paper, String>>,
@@ -541,6 +547,7 @@ pub(crate) struct ResearchApp {
     wikisource_state: Option<WikisourceState>,
     scripture_state: Option<ScriptureState>,
     scholarly_state: Option<ScholarlyState>,
+    fulltext_state: Option<FulltextState>,
     triangulate: Option<TriangulateState>,
     tri_gate: Option<TriGate>,
     upgrade: Option<UpgradeState>,
@@ -706,6 +713,7 @@ impl ResearchApp {
             wikisource_state: None,
             scripture_state: None,
             scholarly_state: None,
+            fulltext_state: None,
             triangulate: None,
             tri_gate: None,
             upgrade: None,
@@ -760,6 +768,7 @@ impl ResearchApp {
             || self.scripture_state.is_some()
             || self.deadlinks_state.is_some()
             || self.scholarly_state.is_some()
+            || self.fulltext_state.is_some()
             || self.triangulate.is_some()
             || self.tri_gate.is_some()
             || self.upgrade.is_some()
@@ -827,6 +836,7 @@ impl ResearchApp {
         self.poll_wikisource();
         self.poll_scripture();
         self.poll_scholarly();
+        self.poll_fulltext();
         self.poll_triangulate();
         self.poll_tri_gate();
         self.poll_upgrade();
@@ -1299,6 +1309,7 @@ impl ResearchApp {
                 self.start_scripture(super::scripture::Work::BookOfMormon, query)
             }
             Command::OpenAlex(query) => self.start_scholarly("openalex", query),
+            Command::FullText(target) => self.start_fulltext(target),
             Command::Arxiv(query) => self.start_scholarly("arxiv", query),
             Command::Triangulate(claim) => self.start_triangulate(claim),
             Command::WhatsWrong(path) => self.run_whatswrong(path.as_deref()),
@@ -2831,38 +2842,13 @@ impl ResearchApp {
         };
         let source_url = format!("https://www.gutenberg.org/ebooks/{}", book.id);
         let chunks = imports::chunk_text(text, chunk_chars);
-        let mut doc_ids = Vec::new();
-        for (i, chunk) in chunks.iter().enumerate() {
-            let meta = serde_json::json!({
-                "kind": imports::SOURCE_KIND, "source": source_url, "name": name,
-                "thread": self.thread.name, "chunk": i, "imported_at": now,
-                "origin": "gutenberg", "title": book.title,
-            });
-            if let Ok(id) = self.store.raw().add_document(meta, chunk.as_bytes()) {
-                doc_ids.push(id.to_string());
-            }
-        }
-        let mut imports_store = imports::Imports::load(&self.layout);
-        if let Some(old) = imports_store.sources.get(&name) {
-            for id in &old.doc_ids {
-                if let Ok(u) = uuid::Uuid::parse_str(id) {
-                    let _ = self.store.raw().delete_document(u);
-                }
-            }
-        }
-        let chunks_n = doc_ids.len();
-        imports_store.sources.insert(
-            name.clone(),
-            imports::ImportedSource {
-                name: name.clone(),
-                path: source_url.clone(),
-                doc_ids,
-                thread: self.thread.name.clone(),
-                imported_at: now,
-                chunks: chunks_n,
-            },
+        let (chunks_n, _saved) = imports::ingest_chunks(
+            &self.layout,
+            &self.store,
+            &imports::IngestSpec { name: &name, source: &source_url, thread: &self.thread.name, imported_at: &now },
+            serde_json::json!({ "origin": "gutenberg", "title": book.title }),
+            &chunks,
         );
-        let _ = imports_store.save(&self.layout);
 
         // PG-P3 — auto-cite the book as a SOURCES-1 BibEntry (feeds /bibliography).
         let mut cite_note = String::new();
@@ -2969,38 +2955,13 @@ impl ResearchApp {
         let name = format!("{} (IA:{})", item.title, item.identifier);
         let source_url = format!("https://archive.org/details/{}", item.identifier);
         let chunks = imports::chunk_text(text, chunk_chars);
-        let mut doc_ids = Vec::new();
-        for (i, chunk) in chunks.iter().enumerate() {
-            let meta = serde_json::json!({
-                "kind": imports::SOURCE_KIND, "source": source_url, "name": name,
-                "thread": self.thread.name, "chunk": i, "imported_at": now,
-                "origin": "archive", "title": item.title,
-            });
-            if let Ok(id) = self.store.raw().add_document(meta, chunk.as_bytes()) {
-                doc_ids.push(id.to_string());
-            }
-        }
-        let mut imports_store = imports::Imports::load(&self.layout);
-        if let Some(old) = imports_store.sources.get(&name) {
-            for id in &old.doc_ids {
-                if let Ok(u) = uuid::Uuid::parse_str(id) {
-                    let _ = self.store.raw().delete_document(u);
-                }
-            }
-        }
-        let chunks_n = doc_ids.len();
-        imports_store.sources.insert(
-            name.clone(),
-            imports::ImportedSource {
-                name: name.clone(),
-                path: source_url.clone(),
-                doc_ids,
-                thread: self.thread.name.clone(),
-                imported_at: now,
-                chunks: chunks_n,
-            },
+        let (chunks_n, _saved) = imports::ingest_chunks(
+            &self.layout,
+            &self.store,
+            &imports::IngestSpec { name: &name, source: &source_url, thread: &self.thread.name, imported_at: &now },
+            serde_json::json!({ "origin": "archive", "title": item.title }),
+            &chunks,
         );
-        let _ = imports_store.save(&self.layout);
 
         // Auto-cite the text as a SOURCES-1 BibEntry (feeds /bibliography).
         let mut cite_note = String::new();
@@ -3107,38 +3068,13 @@ impl ResearchApp {
         let name = format!("{} (WS:{})", page.title, page.lang);
         let source_url = page.url();
         let chunks = imports::chunk_text(text, chunk_chars);
-        let mut doc_ids = Vec::new();
-        for (i, chunk) in chunks.iter().enumerate() {
-            let meta = serde_json::json!({
-                "kind": imports::SOURCE_KIND, "source": source_url, "name": name,
-                "thread": self.thread.name, "chunk": i, "imported_at": now,
-                "origin": "wikisource", "title": page.title,
-            });
-            if let Ok(id) = self.store.raw().add_document(meta, chunk.as_bytes()) {
-                doc_ids.push(id.to_string());
-            }
-        }
-        let mut imports_store = imports::Imports::load(&self.layout);
-        if let Some(old) = imports_store.sources.get(&name) {
-            for id in &old.doc_ids {
-                if let Ok(u) = uuid::Uuid::parse_str(id) {
-                    let _ = self.store.raw().delete_document(u);
-                }
-            }
-        }
-        let chunks_n = doc_ids.len();
-        imports_store.sources.insert(
-            name.clone(),
-            imports::ImportedSource {
-                name: name.clone(),
-                path: source_url.clone(),
-                doc_ids,
-                thread: self.thread.name.clone(),
-                imported_at: now,
-                chunks: chunks_n,
-            },
+        let (chunks_n, _saved) = imports::ingest_chunks(
+            &self.layout,
+            &self.store,
+            &imports::IngestSpec { name: &name, source: &source_url, thread: &self.thread.name, imported_at: &now },
+            serde_json::json!({ "origin": "wikisource", "title": page.title }),
+            &chunks,
         );
-        let _ = imports_store.save(&self.layout);
 
         let mut cite_note = String::new();
         if self.cfg.research.wikisource.auto_cite {
@@ -3242,39 +3178,13 @@ impl ResearchApp {
         let name = passage.source_name();
         let source_url = passage.source_url.clone();
         let chunks = imports::chunk_text(&body, chunk_chars);
-        let mut doc_ids = Vec::new();
-        for (i, chunk) in chunks.iter().enumerate() {
-            let meta = serde_json::json!({
-                "kind": imports::SOURCE_KIND, "source": source_url, "name": name,
-                "thread": self.thread.name, "chunk": i, "imported_at": now,
-                "origin": "scripture", "work": passage.work.id(),
-                "translation": passage.translation, "reference": passage.reference,
-            });
-            if let Ok(id) = self.store.raw().add_document(meta, chunk.as_bytes()) {
-                doc_ids.push(id.to_string());
-            }
-        }
-        let mut imports_store = imports::Imports::load(&self.layout);
-        if let Some(old) = imports_store.sources.get(&name) {
-            for id in &old.doc_ids {
-                if let Ok(u) = uuid::Uuid::parse_str(id) {
-                    let _ = self.store.raw().delete_document(u);
-                }
-            }
-        }
-        let chunks_n = doc_ids.len();
-        imports_store.sources.insert(
-            name.clone(),
-            imports::ImportedSource {
-                name: name.clone(),
-                path: source_url.clone(),
-                doc_ids,
-                thread: self.thread.name.clone(),
-                imported_at: now,
-                chunks: chunks_n,
-            },
+        let (chunks_n, _saved) = imports::ingest_chunks(
+            &self.layout,
+            &self.store,
+            &imports::IngestSpec { name: &name, source: &source_url, thread: &self.thread.name, imported_at: &now },
+            serde_json::json!({ "origin": "scripture", "work": passage.work.id(), "translation": passage.translation, "reference": passage.reference }),
+            &chunks,
         );
-        let _ = imports_store.save(&self.layout);
 
         // Auto-cite under the work's stable key so loci group in the Index Locorum.
         let mut cite_note = String::new();
@@ -3515,6 +3425,83 @@ impl ResearchApp {
                     Some(format!("{ident} — /fact to record (auto-cites to Sources)"));
             }
             Err(e) => self.status_message = Some(format!("scholarly: {e}")),
+        }
+    }
+
+    /// 3.25 READ-A — `/fulltext [target]`: fetch a paper's open-access copy and
+    /// ingest it. Bare → the last paper an `/openalex` / `/arxiv` turn showed.
+    fn start_fulltext(&mut self, target: String) {
+        if self.fulltext_state.is_some() {
+            self.status_message = Some("a full-text fetch is already running".to_string());
+            return;
+        }
+        if !super::scholarly::available(&self.cfg.research.scholarly) {
+            self.status_message = Some("scholarly sources disabled (research.scholarly.enabled)".to_string());
+            return;
+        }
+        let mut target = target.trim().to_string();
+        if target.is_empty() {
+            // The paper's own id, so the bare form never re-searches by title.
+            if let Some(p) = self.chat_history.iter().rev().find_map(|t| t.paper.as_ref()) {
+                target = if p.source == "arxiv" { format!("arxiv:{}", p.id) } else { p.id.clone() };
+            }
+        }
+        if target.is_empty() {
+            self.status_message =
+                Some("usage: /fulltext <doi | W-id | arXiv id | title>  (bare: the last /openalex or /arxiv paper)".to_string());
+            return;
+        }
+        let (cfg, root, t) = (self.cfg.research.scholarly.clone(), self.layout.root.clone(), target.clone());
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let _ = tx.send(super::fulltext::acquire(cfg, root, t).await);
+        });
+        self.fulltext_state = Some(FulltextState { rx, target });
+        self.status_message = Some("Looking for an open-access copy…".to_string());
+    }
+
+    /// Drain the in-flight `/fulltext`; ingest the text, or report a closed work.
+    fn poll_fulltext(&mut self) {
+        use super::fulltext::{self, Acquired};
+        let Some(st) = self.fulltext_state.as_mut() else { return };
+        let result = match st.rx.try_recv() {
+            Ok(r) => r,
+            Err(mpsc::error::TryRecvError::Empty) => return,
+            Err(mpsc::error::TryRecvError::Disconnected) => {
+                self.fulltext_state = None;
+                self.status_message = Some("fulltext: request cancelled".to_string());
+                return;
+            }
+        };
+        let FulltextState { target, .. } = self.fulltext_state.take().unwrap();
+        let prompt = format!("/fulltext {target}");
+        match result {
+            Err(e) => self.status_message = Some(format!("fulltext: {e}")),
+            Ok(Acquired::Closed(p)) => {
+                let mut turn = ChatTurn::with_response(prompt, fulltext::render_closed(&p));
+                turn.sources = vec![format!("{} {}", p.source, p.cite_detail())];
+                self.status_message = Some(format!("{} — no open-access copy; nothing fetched", p.cite_detail()));
+                turn.paper = Some(p);
+                self.chat_history.push(turn);
+                self.chat_scroll = 0;
+            }
+            Ok(Acquired::Read(f)) => {
+                match fulltext::ingest(&self.layout, &self.cfg, &self.store, &self.thread.name, &f) {
+                    Ok(ing) => {
+                        if ing.cite_new {
+                            self.reload_hierarchy();
+                        }
+                        let mut turn = ChatTurn::with_response(prompt, fulltext::render_read(&f, &ing));
+                        turn.sources = vec![format!("{} {}", f.paper.source, f.paper.cite_detail())];
+                        turn.paper = Some(f.paper.clone());
+                        self.chat_history.push(turn);
+                        self.chat_scroll = 0;
+                        self.status_message =
+                            Some(format!("✓ full text: {} chunk(s) from `{}`", ing.chunks, f.paper.title));
+                    }
+                    Err(e) => self.status_message = Some(format!("fulltext: {e}")),
+                }
+            }
         }
     }
 
@@ -7422,31 +7409,14 @@ pub(crate) fn gutenberg_cli(layout: &ProjectLayout, cfg: &Config, store: &Store,
     };
     let source_url = format!("https://www.gutenberg.org/ebooks/{}", book.id);
     let now = chrono::Utc::now().to_rfc3339();
-    let mut doc_ids = Vec::new();
-    for (i, chunk) in chunks.iter().enumerate() {
-        let meta = serde_json::json!({
-            "kind": imports::SOURCE_KIND, "source": source_url, "name": name,
-            "thread": "", "chunk": i, "imported_at": now, "origin": "gutenberg", "title": book.title,
-        });
-        // BUG-6 — record successes, save the sidecar regardless (no orphans).
-        if let Ok(id) = store.raw().add_document(meta, chunk.as_bytes()) {
-            doc_ids.push(id.to_string());
-        }
-    }
-    let mut imports_store = imports::Imports::load(layout);
-    if let Some(old) = imports_store.sources.get(&name) {
-        for id in &old.doc_ids {
-            if let Ok(u) = uuid::Uuid::parse_str(id) {
-                let _ = store.raw().delete_document(u);
-            }
-        }
-    }
-    let chunks_n = doc_ids.len();
-    imports_store.sources.insert(
-        name.clone(),
-        imports::ImportedSource { name: name.clone(), path: source_url.clone(), doc_ids, thread: String::new(), imported_at: now, chunks: chunks_n },
+    let (chunks_n, saved) = imports::ingest_chunks(
+        layout,
+        store,
+        &imports::IngestSpec { name: &name, source: &source_url, thread: "", imported_at: &now },
+        serde_json::json!({ "origin": "gutenberg", "title": book.title }),
+        &chunks,
     );
-    imports_store.save(layout)?;
+    saved?;
     let mut cite = String::new();
     if cfg.research.gutenberg.auto_cite {
         let entry = book.to_bibentry();
@@ -7493,30 +7463,14 @@ pub(crate) fn archive_cli(layout: &ProjectLayout, cfg: &Config, store: &Store, q
     let name = format!("{} (IA:{})", item.title, item.identifier);
     let source_url = format!("https://archive.org/details/{}", item.identifier);
     let now = chrono::Utc::now().to_rfc3339();
-    let mut doc_ids = Vec::new();
-    for (i, chunk) in chunks.iter().enumerate() {
-        let meta = serde_json::json!({
-            "kind": imports::SOURCE_KIND, "source": source_url, "name": name,
-            "thread": "", "chunk": i, "imported_at": now, "origin": "archive", "title": item.title,
-        });
-        if let Ok(id) = store.raw().add_document(meta, chunk.as_bytes()) {
-            doc_ids.push(id.to_string());
-        }
-    }
-    let mut imports_store = imports::Imports::load(layout);
-    if let Some(old) = imports_store.sources.get(&name) {
-        for id in &old.doc_ids {
-            if let Ok(u) = uuid::Uuid::parse_str(id) {
-                let _ = store.raw().delete_document(u);
-            }
-        }
-    }
-    let chunks_n = doc_ids.len();
-    imports_store.sources.insert(
-        name.clone(),
-        imports::ImportedSource { name: name.clone(), path: source_url.clone(), doc_ids, thread: String::new(), imported_at: now, chunks: chunks_n },
+    let (chunks_n, saved) = imports::ingest_chunks(
+        layout,
+        store,
+        &imports::IngestSpec { name: &name, source: &source_url, thread: "", imported_at: &now },
+        serde_json::json!({ "origin": "archive", "title": item.title }),
+        &chunks,
     );
-    imports_store.save(layout)?;
+    saved?;
     let mut cite = String::new();
     if cfg.research.archive.auto_cite {
         let entry = item.to_bibentry();
@@ -7562,30 +7516,14 @@ pub(crate) fn wikisource_cli(layout: &ProjectLayout, cfg: &Config, store: &Store
     let name = format!("{} (WS:{})", page.title, page.lang);
     let source_url = page.url();
     let now = chrono::Utc::now().to_rfc3339();
-    let mut doc_ids = Vec::new();
-    for (i, chunk) in chunks.iter().enumerate() {
-        let meta = serde_json::json!({
-            "kind": imports::SOURCE_KIND, "source": source_url, "name": name,
-            "thread": "", "chunk": i, "imported_at": now, "origin": "wikisource", "title": page.title,
-        });
-        if let Ok(id) = store.raw().add_document(meta, chunk.as_bytes()) {
-            doc_ids.push(id.to_string());
-        }
-    }
-    let mut imports_store = imports::Imports::load(layout);
-    if let Some(old) = imports_store.sources.get(&name) {
-        for id in &old.doc_ids {
-            if let Ok(u) = uuid::Uuid::parse_str(id) {
-                let _ = store.raw().delete_document(u);
-            }
-        }
-    }
-    let chunks_n = doc_ids.len();
-    imports_store.sources.insert(
-        name.clone(),
-        imports::ImportedSource { name: name.clone(), path: source_url.clone(), doc_ids, thread: String::new(), imported_at: now, chunks: chunks_n },
+    let (chunks_n, saved) = imports::ingest_chunks(
+        layout,
+        store,
+        &imports::IngestSpec { name: &name, source: &source_url, thread: "", imported_at: &now },
+        serde_json::json!({ "origin": "wikisource", "title": page.title }),
+        &chunks,
     );
-    imports_store.save(layout)?;
+    saved?;
     let mut cite = String::new();
     if cfg.research.wikisource.auto_cite {
         let entry = page.to_bibentry();
@@ -7641,31 +7579,14 @@ pub(crate) fn scripture_cli(
     let name = passage.source_name();
     let source_url = passage.source_url.clone();
     let now = chrono::Utc::now().to_rfc3339();
-    let mut doc_ids = Vec::new();
-    for (i, chunk) in chunks.iter().enumerate() {
-        let meta = serde_json::json!({
-            "kind": imports::SOURCE_KIND, "source": source_url, "name": name,
-            "thread": "", "chunk": i, "imported_at": now, "origin": "scripture",
-            "work": passage.work.id(), "translation": passage.translation, "reference": passage.reference,
-        });
-        if let Ok(id) = store.raw().add_document(meta, chunk.as_bytes()) {
-            doc_ids.push(id.to_string());
-        }
-    }
-    let mut imports_store = imports::Imports::load(layout);
-    if let Some(old) = imports_store.sources.get(&name) {
-        for id in &old.doc_ids {
-            if let Ok(u) = uuid::Uuid::parse_str(id) {
-                let _ = store.raw().delete_document(u);
-            }
-        }
-    }
-    let chunks_n = doc_ids.len();
-    imports_store.sources.insert(
-        name.clone(),
-        imports::ImportedSource { name: name.clone(), path: source_url.clone(), doc_ids, thread: String::new(), imported_at: now, chunks: chunks_n },
+    let (chunks_n, saved) = imports::ingest_chunks(
+        layout,
+        store,
+        &imports::IngestSpec { name: &name, source: &source_url, thread: "", imported_at: &now },
+        serde_json::json!({ "origin": "scripture", "work": passage.work.id(), "translation": passage.translation, "reference": passage.reference }),
+        &chunks,
     );
-    imports_store.save(layout)?;
+    saved?;
     let mut cite = String::new();
     if cfg.research.scripture.auto_cite {
         let entry = passage.to_bibentry();

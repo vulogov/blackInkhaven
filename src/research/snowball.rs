@@ -102,7 +102,9 @@ fn render(seed: &Paper, backward: &[Paper], forward: &[Paper]) -> String {
             format!(" — {a}")
         };
         let yr = if p.year.is_empty() { String::new() } else { format!(", {}", p.year) };
-        format!("- {}{who}{yr}  `openalex:{}`\n", p.title, p.id)
+        // READ-A — mark a work with an open-access copy; `--fulltext <id>` reads it.
+        let oa = if super::fulltext::oa_copy(p).is_some() { "  · open access" } else { "" };
+        format!("- {}{who}{yr}  `openalex:{}`{oa}\n", p.title, p.id)
     };
 
     let mut s = String::from("# Snowball — citation neighborhood\n\n");
@@ -128,7 +130,9 @@ fn render(seed: &Paper, backward: &[Paper], forward: &[Paper]) -> String {
         s.push('\n');
     }
 
-    s.push_str("_Bring any of these into your Sources with `/openalex <title or DOI>` in the research TUI._\n");
+    s.push_str("_Bring any of these into your Sources with `/openalex <title or DOI>` in the research TUI. \
+                A work marked *open access* can be read whole: `/fulltext <W-id>` there, or \
+                `inkhaven research --fulltext <W-id>`._\n");
     s
 }
 
@@ -190,6 +194,7 @@ mod tests {
             abstract_: String::new(),
             url: String::new(),
             referenced_works: Vec::new(),
+            oa: None,
         }
     }
 
@@ -214,5 +219,22 @@ mod tests {
             from_citer.src,
             EndpointRef::Extern(ExternRef::Work { registry: Registry::Arxiv, id: "2401.1".into() })
         );
+    }
+
+    /// READ-A — a row with an open-access copy is marked and the footer names
+    /// `--fulltext`.
+    #[test]
+    fn render_marks_open_access_rows() {
+        let seed = paper("openalex", "W0", "Seed");
+        let mut open = paper("openalex", "W1", "Open");
+        open.oa = Some(crate::research::scholarly::OaLocation {
+            pdf_url: "https://r.org/a.pdf".into(),
+            ..Default::default()
+        });
+        let closed = paper("openalex", "W2", "Closed");
+        let r = render(&seed, &[open], &[closed]);
+        assert!(r.contains("- Open  `openalex:W1`  · open access"), "{r}");
+        assert!(r.contains("- Closed  `openalex:W2`\n"), "{r}");
+        assert!(r.contains("--fulltext <W-id>"));
     }
 }

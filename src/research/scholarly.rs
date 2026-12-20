@@ -27,6 +27,23 @@ pub(super) struct Paper {
     /// references). Empty for arXiv (its API doesn't expose them) and for list
     /// results we don't request them on.
     pub referenced_works: Vec<String>,
+    /// READ-A — where a legal open-access copy lives (OpenAlex
+    /// `open_access` + `best_oa_location`). `None` for arXiv results (the PDF
+    /// URL follows from the id) and for records OpenAlex marks closed.
+    pub oa: Option<OaLocation>,
+}
+
+/// READ-A — OpenAlex's open-access location for a work.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(super) struct OaLocation {
+    /// A direct PDF link, when OpenAlex knows one.
+    pub pdf_url: String,
+    /// The OA landing page (an HTML version when there is no PDF).
+    pub landing_page_url: String,
+    /// e.g. `cc-by`, empty when unknown.
+    pub license: String,
+    /// `publishedVersion` | `acceptedVersion` | `submittedVersion`, or empty.
+    pub version: String,
 }
 
 impl Paper {
@@ -40,7 +57,7 @@ impl Paper {
     }
 
     /// A cite key: first author's surname + year (slug), else provider+id.
-    fn cite_key(&self) -> String {
+    pub(super) fn cite_key(&self) -> String {
         let surname = self
             .authors
             .first()
@@ -196,7 +213,58 @@ fn parse_work(w: &Json) -> Option<Paper> {
                 .collect()
         })
         .unwrap_or_default();
-    Some(Paper { source: "openalex", id, doi, title, authors, year, abstract_, url, referenced_works })
+    let oa = parse_oa(w);
+    Some(Paper { source: "openalex", id, doi, title, authors, year, abstract_, url, referenced_works, oa })
+}
+
+/// READ-A — the work's open-access location: `best_oa_location` first, then
+/// `open_access.oa_url` (OpenAlex's single best OA link). `None` unless the
+/// work is open access and some URL names a copy.
+fn parse_oa(w: &Json) -> Option<OaLocation> {
+    let s = |v: Option<&Json>| v.and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+    let is_oa = w.get("open_access").and_then(|o| o.get("is_oa")).and_then(|b| b.as_bool());
+    let best = w.get("best_oa_location").filter(|v| !v.is_null());
+    let mut loc = OaLocation::default();
+    if let Some(b) = best {
+        loc.pdf_url = s(b.get("pdf_url"));
+        loc.landing_page_url = s(b.get("landing_page_url"));
+        loc.license = s(b.get("license"));
+        loc.version = s(b.get("version"));
+    }
+    if loc.pdf_url.is_empty() && loc.landing_page_url.is_empty() {
+        // `oa_url` is the PDF when one exists, else the landing page; without
+        // `best_oa_location` we cannot tell which, so treat it as a landing page
+        // and let the download's magic check decide.
+        loc.landing_page_url = s(w.get("open_access").and_then(|o| o.get("oa_url")));
+    }
+    let named = !loc.pdf_url.is_empty() || !loc.landing_page_url.is_empty();
+    // A record that says `is_oa: false` is closed whatever URL it carries; one
+    // with no `open_access` block is judged by its best location alone.
+    (named && is_oa != Some(false)).then_some(loc)
+}
+
+/// READ-A — resolve one work by DOI (`filter=doi:`). Owned args (`'static`).
+pub(super) async fn work_by_doi(cfg: ScholarlyConfig, doi: String) -> Result<Paper> {
+    let mut q: Vec<(&str, String)> =
+        vec![("filter", format!("doi:{}", doi.trim())), ("per_page", "1".to_string())];
+    if !cfg.mailto.trim().is_empty() {
+        q.push(("mailto", cfg.mailto.trim().to_string()));
+    }
+    fetch_openalex_list(&q).await?.into_iter().next().ok_or_else(|| anyhow!("no OpenAlex work with DOI {doi}"))
+}
+
+/// READ-A — resolve one arXiv paper by its id (`id_list=`), not a search.
+pub(super) async fn arxiv_by_id(id: String) -> Result<Paper> {
+    let resp = client()?
+        .get("https://export.arxiv.org/api/query")
+        .query(&[("id_list", id.clone()), ("max_results", "1".to_string())])
+        .send()
+        .await
+        .map_err(|e| anyhow!("arxiv request: {e}"))?;
+    let xml = crate::research::web::read_body_truncated(resp, 16 * 1024 * 1024)
+        .await
+        .map_err(|e| anyhow!("arxiv decode: {e}"))?;
+    parse_arxiv_atom(&xml).ok_or_else(|| anyhow!("no arXiv paper with id {id}"))
 }
 
 /// Rebuild an abstract from OpenAlex's `{word: [positions]}` inverted index.
@@ -268,7 +336,7 @@ fn parse_arxiv_atom(xml: &str) -> Option<Paper> {
     if title.is_empty() {
         return None;
     }
-    Some(Paper { source: "arxiv", id, doi, title, authors, year, abstract_, url: id_url, referenced_works: Vec::new() })
+    Some(Paper { source: "arxiv", id, doi, title, authors, year, abstract_, url: id_url, referenced_works: Vec::new(), oa: None })
 }
 
 /// Whether an Atom `<entry>` body is arXiv's error placeholder
@@ -412,10 +480,47 @@ mod tests {
         let p = Paper {
             source: "arxiv", id: "1.2".into(), doi: String::new(), title: "T".into(),
             authors: vec!["A B".into()], year: "2020".into(), abstract_: "x".into(),
-            url: "http://a".into(), referenced_works: Vec::new(),
+            url: "http://a".into(), referenced_works: Vec::new(), oa: None,
         };
         let r = render(&p);
         assert!(r.contains("arxiv:1.2"));
         assert!(r.contains("Source: arxiv"));
+    }
+
+    /// READ-A — `parse_work` reads the open-access location.
+    #[test]
+    fn openalex_open_access_location() {
+        let base = serde_json::json!({
+            "id":"https://openalex.org/W9","doi":"https://doi.org/10.1/oa",
+            "display_name":"Open Paper","publication_year":2020,
+        });
+        // No OA data → None.
+        assert_eq!(parse_work(&base).unwrap().oa, None);
+        // best_oa_location with a PDF.
+        let mut w = base.clone();
+        w["open_access"] = serde_json::json!({"is_oa": true, "oa_url": "https://r.org/p.pdf"});
+        w["best_oa_location"] = serde_json::json!({
+            "pdf_url": "https://r.org/p.pdf", "landing_page_url": "https://r.org/p",
+            "license": "cc-by", "version": "acceptedVersion"
+        });
+        let oa = parse_work(&w).unwrap().oa.unwrap();
+        assert_eq!(oa.pdf_url, "https://r.org/p.pdf");
+        assert_eq!(oa.landing_page_url, "https://r.org/p");
+        assert_eq!((oa.license.as_str(), oa.version.as_str()), ("cc-by", "acceptedVersion"));
+        // best_oa_location null, oa_url only → a landing page to try.
+        let mut w2 = base.clone();
+        w2["open_access"] = serde_json::json!({"is_oa": true, "oa_url": "https://r.org/landing"});
+        w2["best_oa_location"] = serde_json::Value::Null;
+        let oa2 = parse_work(&w2).unwrap().oa.unwrap();
+        assert_eq!((oa2.pdf_url.as_str(), oa2.landing_page_url.as_str()), ("", "https://r.org/landing"));
+        // A record that says closed is closed, whatever URL it carries.
+        let mut w3 = w.clone();
+        w3["open_access"]["is_oa"] = serde_json::json!(false);
+        assert_eq!(parse_work(&w3).unwrap().oa, None);
+        // Null fields inside the location are tolerated.
+        let mut w4 = base;
+        w4["best_oa_location"] = serde_json::json!({"pdf_url": null, "landing_page_url": "https://r.org/x", "license": null, "version": null});
+        let oa4 = parse_work(&w4).unwrap().oa.unwrap();
+        assert_eq!((oa4.pdf_url.as_str(), oa4.license.as_str()), ("", ""));
     }
 }
