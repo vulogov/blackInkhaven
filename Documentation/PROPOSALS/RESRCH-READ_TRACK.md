@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | **Proposed 2026-12-19 for 3.25.0** · phases READ-A … READ-F · decisions D1–D5 **confirmed 2026-12-19** (all as proposed) |
+| **Status** | **Proposed 2026-12-19 for 3.25.0** · phases READ-A … READ-F (**READ-A built 2026-12-19**, `ddd9778b`) · decisions D1–D5 **confirmed 2026-12-19** (all as proposed) |
 | **Builds on** | RESRCH-2 (R2-B document import: read → chunk → embed as `research_source`, `.inkhaven/research-sources.json`), RESRCH-3 (R3-B `/openalex` / `/arxiv`, R3-D BibTeX / CSL-JSON import), RESRCH-6 so far (snowball, `--agentic`, the `/review` queue), RESRCH-LOOP (paragraph → fact `Cites`), RESRCH-ANSWER (endnotes on export, the fact card, `/anachronism`), LOCI (`@key[locus]`), SOURCES-1 (`BibEntry`, the Sources book) |
 | **Theme** | The corpus knows *of* papers — a title, an abstract, a DOI, a citation neighbourhood — but it never reads one. A fact taken from a paper cites the paper, never the page; the abstract is all the judge ever sees; the author's own library of PDFs stays outside unless exported by hand. RESRCH-READ closes the acquisition frontier RESRCH-LOOP and RESRCH-ANSWER kept reserved: fetch the **open-access full text** of a paper by its identifier, chunk it by **page and section**, let a fact **remember the page** it came from so the export cites `@key[p. 12]`, read a paper into **candidate facts** for review, bring the **Zotero library** in directly with its attachments, and finish the two pieces 3.24 left for later (the `--deep` anachronism pass and the namesake filter). |
 | **New runtime crates** | **none** — `reqwest`, `pdf-extract` 0.12, `lopdf` 0.42 and `rusqlite` 0.44 (bundled) are already in the tree · network only in READ-A / READ-F (OpenAlex, arXiv, the open-access host the record names, all through `netguard`) and READ-E (Wikidata) · LLM only in READ-C and READ-E `--deep`, both with a plan, `--dry-run` and the cost gate |
@@ -48,6 +48,16 @@
 ## Phases
 
 ### READ-A — `/fulltext`: fetch the open-access text of a paper
+> **Built 2026-12-19** (`ddd9778b`). `src/research/fulltext.rs` (`parse_target`, `oa_copy`, `acquire`,
+> `ingest`, `fulltext_cli`); `Paper.oa` / `OaLocation` from `best_oa_location` (`open_access.oa_url`
+> as the fallback landing page; `is_oa: false` wins); `scholarly::{work_by_doi, arxiv_by_id}`; the
+> shared `imports::ingest_chunks` now carries Gutenberg, Internet Archive, Wikisource, scripture (TUI +
+> CLI) and full text. Deviations: the cache file is named by the **identifier slug**
+> (`doi-10-….pdf`), not the cite key (two papers can share `smith2020`); an HTML version is cached as
+> its extracted `.txt`; an arXiv DOI (`10.48550/arXiv.*`) falls back to the arXiv PDF; the `/openalex`
+> "selected row" is the bare form (`/fulltext` reads the last paper shown); a `--snowball` row is marked
+> *open access* with a `--fulltext <W-id>` hint (snowball has no TUI rows). `/web --ingest` and
+> `/import` keep their own loops (per-batch name dedup, no origin) — unchanged.
 - `/fulltext <doi | openalex W-id | arXiv id | title>` and `inkhaven research --fulltext <…>
   [--json]`. Resolve the work on OpenAlex (`filter=doi:` for a DOI, `openalex_id:` for a W-id, the
   existing search otherwise); extend `parse_work` with `open_access{is_oa, oa_url}` and

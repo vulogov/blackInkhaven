@@ -377,6 +377,41 @@ the trust ladder. Both are **keyless**:
 (deduped by cite key). The metadata is authoritative, so the fact-check gate is skipped; you still review
 the extracted claim in the confirmation overlay as always. Disable with `research.scholarly.auto_cite`.
 
+### Reading the paper — `/fulltext` (3.25)
+
+`/openalex` and `/arxiv` bring a paper's *metadata* — the abstract is all the corpus sees. **`/fulltext`**
+reads the paper itself, when a legal open-access copy exists:
+
+```
+/fulltext 10.1371/journal.pone.0000000      a DOI (also doi:… or https://doi.org/…)
+/fulltext W2741809807                       an OpenAlex work id
+/fulltext 1706.03762                        an arXiv id (also arxiv:… or the abs/pdf URL)
+/fulltext attention is all you need         a title — OpenAlex's top match
+/fulltext                                   bare: the last /openalex or /arxiv paper shown
+```
+
+- **Open access only.** The copy is arXiv's PDF, OpenAlex's `best_oa_location` PDF, or — when the only
+  open version is a web page — that page read as text (sections, no page numbers). A work with **no**
+  open-access copy is reported with its landing page and **nothing is fetched**: there is no proxy, no
+  paywall workaround, and no setting to add one. If you hold a copy, `/import` the file.
+- **Fetched safely.** Every request and redirect (at most 5) must reach a public address; a download
+  larger than the import cap (100 MiB) is refused, and a "PDF" that is really a publisher's HTML page is
+  rejected by its missing `%PDF` header.
+- **Cached.** The file lands in `.inkhaven/fulltext/` under the paper's identifier
+  (`doi-10-1371-….pdf`, `arxiv-1706-03762.pdf`); a re-run reads the cache instead of downloading again.
+  Delete the file to fetch it fresh.
+- **Ingested like `/import`.** The text is chunked and embedded as a research source named
+  *Title (doi:…)*, `origin: fulltext`, carrying the DOI / OpenAlex id / arXiv id, licence and version.
+  A re-run replaces the earlier chunks of the same paper. Questions are then grounded on the paper's
+  passages and cited `[source: Title (doi:…)]`.
+- **Auto-cited.** With `research.scholarly.auto_cite` (on by default) the paper is added to the Sources
+  book's Research chapter (deduped by cite key), so `/bibliography` and the export see it.
+
+Headless: **`inkhaven research --fulltext <doi | W-id | arXiv id | title> [--json]`** does the same and
+exits — 0 when the paper was read *or* has no open-access copy (the JSON's `open_access` / `fetched`
+say which), non-zero on an error. A `--snowball` report marks each work that has an open-access copy
+(*· open access*), so you can pick what to read whole.
+
 ## 6.9. Triangulation — `/triangulate` (1.5.5)
 
 Once you have **several independent sources**, a claim can be checked against *all* of them — a far
