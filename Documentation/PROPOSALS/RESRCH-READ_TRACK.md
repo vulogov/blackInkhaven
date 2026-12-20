@@ -1,0 +1,183 @@
+# RESRCH-READ — The Corpus Reads the Paper (3.25.0 track proposal)
+
+| | |
+|---|---|
+| **Status** | **Proposed 2026-12-19 for 3.25.0** · phases READ-A … READ-F · decisions D1–D5 **open** |
+| **Builds on** | RESRCH-2 (R2-B document import: read → chunk → embed as `research_source`, `.inkhaven/research-sources.json`), RESRCH-3 (R3-B `/openalex` / `/arxiv`, R3-D BibTeX / CSL-JSON import), RESRCH-6 so far (snowball, `--agentic`, the `/review` queue), RESRCH-LOOP (paragraph → fact `Cites`), RESRCH-ANSWER (endnotes on export, the fact card, `/anachronism`), LOCI (`@key[locus]`), SOURCES-1 (`BibEntry`, the Sources book) |
+| **Theme** | The corpus knows *of* papers — a title, an abstract, a DOI, a citation neighbourhood — but it never reads one. A fact taken from a paper cites the paper, never the page; the abstract is all the judge ever sees; the author's own library of PDFs stays outside unless exported by hand. RESRCH-READ closes the acquisition frontier RESRCH-LOOP and RESRCH-ANSWER kept reserved: fetch the **open-access full text** of a paper by its identifier, chunk it by **page and section**, let a fact **remember the page** it came from so the export cites `@key[p. 12]`, read a paper into **candidate facts** for review, bring the **Zotero library** in directly with its attachments, and finish the two pieces 3.24 left for later (the `--deep` anachronism pass and the namesake filter). |
+| **New runtime crates** | **none** — `reqwest`, `pdf-extract` 0.12, `lopdf` 0.42 and `rusqlite` 0.44 (bundled) are already in the tree · network only in READ-A / READ-F (OpenAlex, arXiv, the open-access host the record names, all through `netguard`) and READ-E (Wikidata) · LLM only in READ-C and READ-E `--deep`, both with a plan, `--dry-run` and the cost gate |
+
+## Grounding (verified against 3.25.0-dev at `78a57918`)
+
+- **The scholarly adapter stops at the abstract.** `research::scholarly::{openalex, cited_by,
+  works_by_ids, arxiv}` return `Paper{source, id, doi, title, authors, year, abstract_, url,
+  referenced_works}`; `parse_work` reads `display_name`, `authorships`, `abstract_inverted_index`,
+  `primary_location.landing_page_url` and `referenced_works` — it never reads the record's
+  `open_access` or `best_oa_location`, which is where OpenAlex names a legal PDF. arXiv has a stable
+  PDF URL per id. `Paper::cite_detail` is already `doi:<doi>` (else `<source>:<id>`), and
+  `Paper::to_bibentry` builds the Sources entry (`research.scholarly.auto_cite`).
+- **Document import exists and is guarded.** `imports::read_source` reads md / txt / pdf; the PDF
+  path caps the file at 100 MiB and runs `pdf_extract::extract_text` on a worker thread with a 30 s
+  deadline under `catch_unwind`. `imports::chunk_text(text, research.import_chunk_chars)` packs
+  paragraphs. Chunks are embedded with `store.raw().add_document(meta, bytes)` and metadata
+  `{kind: research_source, source, name, thread, chunk, imported_at, origin, title}`; the sidecar
+  `Imports{sources: name → ImportedSource{path, doc_ids, chunks, …}}` lets a re-import replace the old
+  chunks. Gutenberg / Internet Archive / Wikisource / scripture all ingest through this same
+  pattern (`App::ingest_gutenberg` is the template) and auto-cite with `add_bibentry`.
+- **Fetching from the web is already safe.** `netguard::check_public_url` refuses loopback,
+  private, link-local and `.local` / `.internal` names (and names that resolve to them);
+  `netguard::redirect_policy(n)` re-checks every hop; `web::read_body_truncated` caps a body by
+  bytes. `/deadsources` reports a `document` fact whose file is gone.
+- **A grounded fact loses its paper.** `App::start_extraction` records a fact grounded on imported
+  sources as `origin: document`, `detail: <source names>` — which `manuscript::source_matchers`
+  cannot map to a Sources entry (it reads `doi:` and `<source>:<id>` only). So a fact read out of a
+  paper's text exports as *sentence — provenance*, never as `@key`, and nothing records a page.
+- **The locus syntax exists.** LOCI (`sources::mod.rs`) parses `@key[locus]` and lints a locus
+  against its source's scheme (`Ctrl+V c`); the export path (`extract_cite_keys`) and pandoc
+  citations already carry the supplement.
+- **The review queue exists.** `/review` (R6-P5) steps through facts whose provenance `thread` is
+  `agentic` and that lack `fact:reviewed` — keep / delete / mark undisputed.
+- **Zotero is deferred by design.** RESRCH-3 R3-D shipped BibTeX / CSL-JSON import; "PDF-attachment
+  embedding + direct `zotero.sqlite` read deferred". `rusqlite` with `bundled` is a dependency
+  already (the inner-socrates database).
+- **3.24 left two anachronism pieces for later.** Decision D5 kept the noun pass deterministic and
+  named an LLM `--deep` pass "a later release"; the stability pass recorded K1 (an entity whose label
+  equals a glossary or place term can still be a namesake) with "a `P31`-class filter is a later
+  refinement". K2 (HTML shows `[@key]`) and K3 (endnote sections keyed by chapter title) are open.
+
+## Phases
+
+### READ-A — `/fulltext`: fetch the open-access text of a paper
+- `/fulltext <doi | openalex W-id | arXiv id | title>` and `inkhaven research --fulltext <…>
+  [--json]`. Resolve the work on OpenAlex (`filter=doi:` for a DOI, `openalex_id:` for a W-id, the
+  existing search otherwise); extend `parse_work` with `open_access{is_oa, oa_url}` and
+  `best_oa_location{pdf_url, landing_page_url, license, version}` (new optional `Paper` fields). An
+  arXiv id goes straight to `https://arxiv.org/pdf/<id>`.
+- Download through `netguard` (every hop public, at most 5 redirects), a byte cap equal to the import
+  cap, and a `%PDF` magic check; cache the file under `.inkhaven/fulltext/<cite-key>.pdf` so a re-run
+  and `/deadsources` have it. Extract with the existing guarded `imports::read_source`.
+- Ingest through the shared `research_source` path (factor the Gutenberg body into one
+  `ingest_text(name, url, origin, extra_meta, text)` used by all five adapters): metadata gains
+  `origin: fulltext`, `doi`, `openalex`, `license`, `version`. Auto-cite the paper with
+  `Paper::to_bibentry` when `research.scholarly.auto_cite`.
+- **Only open access** (D1): a work with no OA location is reported with its landing page and
+  nothing is fetched. No proxy, no shadow library, no paywall workaround — not configurable.
+- `/fulltext` on the selected row of an `/openalex` reply and on a `--snowball` report row.
+- Tests: `parse_work` over a fixture record with and without `best_oa_location`; the magic check;
+  the cap; a non-public `pdf_url` refused; ingest replaces earlier chunks of the same paper.
+
+### READ-B — The fact remembers the page
+- **Page- and section-aware chunks.** Read page boundaries with `lopdf` (page iteration over the
+  cached file — already a dependency) or from form feeds in the extracted text, whichever the build
+  verifies on the probe corpus; detect section headings (numbered `1.`, `2.3`, `Introduction`,
+  `Methods`, `References` …) and drop the reference list from the chunks (it is noise to the judge
+  and the retriever). Chunk metadata gains `page_start`, `page_end`, `section`.
+- **The locus reaches the fact.** When the answer a `/fact` is extracted from was grounded on
+  full-text chunks of **one** paper (D3), the provenance becomes `origin: fulltext`,
+  `detail: doi:<doi>` (so `source_key_for_detail` resolves it) and a new optional
+  `SourceRecord.locus: "p. 12"` / `"pp. 12–13"` / `"§ 3.2"` (serde default — no shape break).
+- **The locus reaches the reader.** ANSWER-B's tiers gain the locus: `@key[p. 12]` in footnotes,
+  endnotes and `keys` mode; the fact card shows *p. 12 · § 3.2*; the RAG passage header becomes
+  `[source: name · p. 12]` so the model can say where.
+- Tests: chunking a two-page fixture PDF keeps page numbers; the reference section is dropped; a
+  single-source extraction records `doi:` + locus; a mixed-source one stays `document`; the export
+  emits `@key[p. 12]`; LOCI lint accepts it.
+
+### READ-C — `/claims`: read a paper into candidate facts
+- `/claims <source> [--section S] [--max N] [--dry-run]` and `--claims`: for an ingested full-text
+  source, one provider call per section (bounded by `--max`, default 8) asks for the paper's
+  checkable claims — each with its page — in the project language.
+- The claims land as facts under `facts/<paper-slug>` with `origin: fulltext`, `detail: doi:…`,
+  the page as `locus`, and provenance `thread: claims`; `/review` takes them (its queue widens from
+  `agentic` to `agentic | claims`) — keep / delete / mark undisputed (D4). Duplicates of an existing
+  fact (`/diff`'s similarity) are skipped and counted.
+- The plan prints first (sections, calls, the cap); `--dry-run` stops there; the session budget
+  stops the TUI run as in `/upgrade all`; the shell exits 2 when a provider failure stopped it.
+- Tests: the section planner over a fixture; the claim parser (claim + page) over stub replies;
+  duplicates skipped; `--dry-run` writes nothing; the review queue lists `claims` facts.
+
+### READ-D — The Zotero library, read directly
+- `/import zotero [path]` and `inkhaven research --zotero [path] [--dry-run]`: open
+  `zotero.sqlite` **read-only and immutable** (`file:…?mode=ro&immutable=1`, so a running Zotero's
+  lock is no obstacle), default path `~/Zotero/zotero.sqlite`.
+- Items become Sources entries (`items` × `itemData` × `fields` → `BibEntry`: type, title,
+  creators, date, DOI, URL, publication), deduplicated by DOI, then by cite key, against the Sources
+  book; collections can scope the import (`--collection <name>`).
+- PDF attachments (`itemAttachments`: `storage:<file>` under `storage/<key>/`, or a linked path)
+  are ingested through READ-A's text path with READ-B's pages, `origin: library`, `detail: doi:…`
+  — the author's own copies, so a paywalled paper the author owns is read from disk, never fetched.
+- One-way and idempotent (D5): a re-run adds what is new and refreshes changed attachments by
+  mtime; nothing is ever written to Zotero.
+- Tests: a fixture `zotero.sqlite` built in the test with the minimal tables (items, itemData,
+  itemDataValues, fields, itemTypes, creators, itemCreators, itemAttachments, collections,
+  collectionItems); dedup by DOI; a missing attachment reported, not fatal; `--dry-run` writes
+  nothing.
+
+### READ-E — `/anachronism --deep` and the namesake filter
+- `--deep` (D5 of 3.24, deferred then): one provider call per chapter asks for the period-sensitive
+  nouns the deterministic pass cannot know (objects, institutions, idioms), cached by the chapter's
+  fingerprint in `.inkhaven/anachronism-deep.json`; the terms then go through the same dating and
+  cache as every other term. Plan first, `--dry-run`, the cost gate.
+- **The namesake filter (K1).** A Wikidata hit for a Glossary or Places term is accepted only when
+  its `P31` (instance of) is not a human (`Q5`), a fictional entity, or a creative work, and — for a
+  Places term — when it is a geographic or administrative entity. `fetch_dates` already batches the
+  claims of every exact hit, so the filter costs no extra request.
+- Tests: the deep-term parser over stub replies; the chapter cache; `P31` filtering over fixture
+  claims (a human and a novel rejected, a town accepted for a place term).
+
+### READ-F — Leftovers the export and the graph still owe
+- **HTML keys (K2).** The HTML site renders `@key` and `@key[locus]` as *Author Year, p. 12* from the
+  Sources book, linked to a generated `bibliography.html` page; unresolved keys stay visible.
+- **Endnotes by chapter id (K3).** Sections key on the chapter's node id and print its title, so two
+  chapters titled *Interlude* keep separate notes.
+- **The snowball reads too.** `--snowball <seed> --fulltext [--max N]` ingests the open-access
+  neighbours (default 5) through READ-A; the report marks which were read.
+- **The gate sees reading.** `research --check` gains a seventh, informational count — facts with a
+  `doi:` source but no page — never a failing threshold by default.
+
+## Dependency and cost posture
+- **No new crates.** Full text is `reqwest` + `netguard` + the existing PDF path; pages are `lopdf`;
+  Zotero is `rusqlite`.
+- **Network** only to OpenAlex, arXiv and the open-access host a record names (every hop through
+  `netguard`), plus Wikidata in READ-E. Keyless; `research.scholarly.mailto`, when the author set
+  it, joins OpenAlex's polite pool as today.
+- **LLM calls** only in READ-C (one per section) and READ-E `--deep` (one per chapter, cached); both
+  print a plan, honour `--dry-run` and the session budget.
+- **On-disk shape:** new `.inkhaven/fulltext/` cache, `.inkhaven/anachronism-deep.json`; optional
+  `Paper` / `SourceRecord` fields (`locus`, OA fields) with serde defaults; chunk metadata gains
+  keys. Nothing existing moves.
+- **Licensing:** full text stays in the project's local store; no export ever carries a paper's
+  text; the OA `license` is recorded on the source and shown by `/sources`.
+
+## Recommended order
+1. **READ-A** — the fetch everything else reads.
+2. **READ-B** — the page; it is what makes the endnotes worth having.
+3. **READ-D** — Zotero brings the author's own PDFs through A + B with no new network.
+4. **READ-C** — claims, once there are pages to cite.
+5. **READ-F** then **READ-E** — the export and anachronism refinements.
+
+## Decisions — to confirm
+- **D1 — which full text is fetched.** Proposed: open access only, from OpenAlex's
+  `best_oa_location` and arXiv; nothing else, not configurable. Alternative: also ask Unpaywall when
+  `research.scholarly.mailto` is set (it requires an email per request), which finds some repository
+  copies OpenAlex lacks.
+- **D2 — an open-access version with no PDF.** Proposed: accept the landing page's HTML through
+  `html_to_text` when `best_oa_location` has no `pdf_url`, marked `version: html`, with no pages
+  (sections only). Alternative: PDF only; report the landing page and stop.
+- **D3 — the locus when an answer drew on several chunks.** Proposed: a locus (page or page range)
+  only when every source chunk behind the answer belongs to one paper; mixed sources keep today's
+  `document` provenance. Alternative: always attach the first chunk's paper and page, and let the
+  confirm overlay show it for correction.
+- **D4 — where `/claims` puts its claims.** Proposed: the Facts book under `facts/<paper-slug>`,
+  untrusted and in the `/review` queue, so nothing is filtered silently. Alternative: the Notes book
+  (speculative), promoted to Facts by hand.
+- **D5 — Zotero scope.** Proposed: read-only, immutable `zotero.sqlite`, items + PDF attachments,
+  one-way and idempotent, collections as an optional scope. Alternative: keep it deferred (the
+  BibTeX / CSL-JSON export path stays the way in) and spend the phase on READ-C instead.
+
+## Relationship to the other research tracks
+RESRCH-LOOP joined the corpus to the prose; RESRCH-ANSWER made the link speak. RESRCH-READ is the
+acquisition frontier both kept reserved, done in the same discipline: nothing is ingested that the
+author did not ask for, every fact still carries its provenance, and what the model proposes waits
+in `/review`. It deepens the sources the earlier tracks cite — a fact now points at a page, not
+just a paper — and it is the last research track the roadmap names.
