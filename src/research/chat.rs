@@ -15,6 +15,9 @@ pub(super) struct ChatTurn {
     /// R2-B — names of imported documents (or, R2-C, web URLs/titles) that
     /// grounded this answer (provenance `document` / `web` on a later `/fact`).
     pub sources: Vec<String>,
+    /// READ-B — the imported chunks behind this answer (pages, paper ids), so
+    /// a `/fact` grounded on one paper records its DOI and page.
+    pub grounding: Vec<super::rag::SourceHit>,
     /// R2-C — true when this answer was grounded on live web results, so a
     /// `/fact` from it is fact-checked before it commits.
     pub web_grounded: bool,
@@ -51,6 +54,7 @@ impl ChatTurn {
             streaming: false,
             cost: 0.0,
             sources: Vec::new(),
+            grounding: Vec::new(),
             web_grounded: false,
             computed: false,
             world_detail: String::new(),
@@ -72,6 +76,7 @@ impl ChatTurn {
             streaming: false,
             cost: 0.0,
             sources: Vec::new(),
+            grounding: Vec::new(),
             web_grounded: false,
             computed: false,
             world_detail: String::new(),

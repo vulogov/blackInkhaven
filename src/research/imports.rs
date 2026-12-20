@@ -109,39 +109,7 @@ pub(super) fn read_source(path: &Path) -> Result<String> {
                     ));
                 }
             }
-            // `pdf-extract` byte-slices and can `panic!`/`unwrap`/index out of
-            // bounds on malformed PDFs (corrupt xref, broken font encodings),
-            // and has no internal time/allocation bound — a pathological file
-            // can hang or OOM, which `catch_unwind` cannot catch (abort / loop).
-            // Run it on a worker thread with a deadline: a panic is isolated (as
-            // the RTF importer does), and a runaway is abandoned so the
-            // single-threaded research TUI stays responsive.
-            const PDF_EXTRACT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-            let owned = path.to_path_buf();
-            let (tx, rx) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let guarded = crate::crash::suppress_panic_report(|| {
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        pdf_extract::extract_text(&owned)
-                    }))
-                });
-                let _ = tx.send(guarded);
-            });
-            match rx.recv_timeout(PDF_EXTRACT_TIMEOUT) {
-                Ok(Ok(Ok(text))) => Ok(text),
-                Ok(Ok(Err(e))) => {
-                    Err(anyhow!("PDF text extraction failed for {}: {e}", path.display()))
-                }
-                Ok(Err(_)) => Err(anyhow!(
-                    "PDF text extraction failed for {} (malformed or unsupported PDF)",
-                    path.display()
-                )),
-                Err(_) => Err(anyhow!(
-                    "PDF text extraction timed out for {} (> {}s — malformed or pathological PDF)",
-                    path.display(),
-                    PDF_EXTRACT_TIMEOUT.as_secs()
-                )),
-            }
+            guarded_pdf(path, |p| pdf_extract::extract_text(p))
         }
         other => Err(anyhow!("unsupported source format: .{other} (md / txt / pdf)")),
     }
@@ -173,15 +141,31 @@ pub(super) fn ingest_chunks(
     extra: serde_json::Value,
     chunks: &[String],
 ) -> (usize, Result<()>) {
+    let with: Vec<(String, serde_json::Value)> =
+        chunks.iter().map(|c| (c.clone(), serde_json::Value::Null)).collect();
+    ingest_chunks_with(layout, store, spec, extra, &with)
+}
+
+/// READ-B — [`ingest_chunks`] with per-chunk metadata (pages, section), merged
+/// over the shared `extra`.
+pub(super) fn ingest_chunks_with(
+    layout: &ProjectLayout,
+    store: &crate::store::Store,
+    spec: &IngestSpec<'_>,
+    extra: serde_json::Value,
+    chunks: &[(String, serde_json::Value)],
+) -> (usize, Result<()>) {
     let mut doc_ids = Vec::new();
-    for (i, chunk) in chunks.iter().enumerate() {
+    for (i, (chunk, own)) in chunks.iter().enumerate() {
         let mut meta = serde_json::json!({
             "kind": SOURCE_KIND, "source": spec.source, "name": spec.name,
             "thread": spec.thread, "chunk": i, "imported_at": spec.imported_at,
         });
-        if let (Some(m), Some(x)) = (meta.as_object_mut(), extra.as_object()) {
-            for (k, v) in x {
-                m.insert(k.clone(), v.clone());
+        if let Some(m) = meta.as_object_mut() {
+            for x in [&extra, own].into_iter().filter_map(|v| v.as_object()) {
+                for (k, v) in x {
+                    m.insert(k.clone(), v.clone());
+                }
             }
         }
         if let Ok(id) = store.raw().add_document(meta, chunk.as_bytes()) {
@@ -209,6 +193,60 @@ pub(super) fn ingest_chunks(
         },
     );
     (chunks_n, imports_store.save(layout))
+}
+
+/// READ-B — a PDF's text, one string per page, under the same guard as
+/// [`read_source`] (size cap, worker thread, deadline, panic isolation).
+pub(super) fn read_pdf_pages(path: &Path) -> Result<Vec<String>> {
+    if let Ok(meta) = std::fs::metadata(path) {
+        if meta.len() > MAX_PDF_BYTES {
+            return Err(anyhow!(
+                "PDF too large to import ({} MiB > {} MiB cap): {}",
+                meta.len() / (1024 * 1024),
+                MAX_PDF_BYTES / (1024 * 1024),
+                path.display()
+            ));
+        }
+    }
+    guarded_pdf(path, |p| pdf_extract::extract_text_by_pages(p))
+}
+
+/// Run a `pdf-extract` call on a worker thread with a deadline.
+///
+/// `pdf-extract` byte-slices and can `panic!`/`unwrap`/index out of bounds on
+/// malformed PDFs (corrupt xref, broken font encodings), and has no internal
+/// time/allocation bound — a pathological file can hang or OOM, which
+/// `catch_unwind` cannot catch (abort / loop). A panic is isolated (as the RTF
+/// importer does), and a runaway is abandoned so the single-threaded research
+/// TUI stays responsive.
+fn guarded_pdf<T, E, F>(path: &Path, extract: F) -> Result<T>
+where
+    T: Send + 'static,
+    E: std::fmt::Display + Send + 'static,
+    F: FnOnce(&Path) -> std::result::Result<T, E> + Send + 'static,
+{
+    const PDF_EXTRACT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+    let owned = path.to_path_buf();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let guarded = crate::crash::suppress_panic_report(|| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| extract(&owned)))
+        });
+        let _ = tx.send(guarded);
+    });
+    match rx.recv_timeout(PDF_EXTRACT_TIMEOUT) {
+        Ok(Ok(Ok(v))) => Ok(v),
+        Ok(Ok(Err(e))) => Err(anyhow!("PDF text extraction failed for {}: {e}", path.display())),
+        Ok(Err(_)) => Err(anyhow!(
+            "PDF text extraction failed for {} (malformed or unsupported PDF)",
+            path.display()
+        )),
+        Err(_) => Err(anyhow!(
+            "PDF text extraction timed out for {} (> {}s — malformed or pathological PDF)",
+            path.display(),
+            PDF_EXTRACT_TIMEOUT.as_secs()
+        )),
+    }
 }
 
 /// Greedily pack blank-line-separated paragraphs into chunks of at most

@@ -112,7 +112,7 @@ fn provenance_tier_glyph(origin: &str) -> Option<(&'static str, Color)> {
         "computed" | "simulation" => Some(("≡", Color::Green)), // deterministic
         "wikidata" => Some(("◆", Color::Cyan)),                 // structured
         "geonames" => Some(("⊕", Color::Cyan)),                 // structured (places)
-        "openalex" | "arxiv" => Some(("§", Color::Magenta)),    // scholarly
+        "openalex" | "arxiv" | "fulltext" => Some(("§", Color::Magenta)), // scholarly
         "web" => Some(("◇", Color::Yellow)),                    // web prose
         "document" | "library" => Some(("▪", Color::Blue)),     // imported
         "promoted" => Some(("↑", Color::Blue)),
@@ -870,7 +870,13 @@ fn render_confirmation(frame: &mut Frame, app: &ResearchApp, area: Rect) {
     // UX-P4 — the exact provenance tier + citation that will be recorded.
     let prov = if c.book == super::extract::TargetBook::Facts && !c.prov.origin.is_empty() {
         let d = if c.prov.detail.is_empty() { String::new() } else { format!(" · {}", c.prov.detail) };
-        format!("   will record: {}{}", c.prov.origin, d)
+        // READ-B — the page and section a one-paper full-text fact will cite.
+        let w = [c.prov.locus.clone(), if c.prov.section.is_empty() { String::new() } else { format!("§ {}", c.prov.section) }]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .map(|s| format!(" · {s}"))
+            .collect::<String>();
+        format!("   will record: {}{}{w}", c.prov.origin, d)
     } else {
         String::new()
     };

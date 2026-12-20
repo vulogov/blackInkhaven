@@ -31,6 +31,13 @@ pub(crate) struct SourceRecord {
     #[serde(default)]
     pub thread: String,
     pub created_at: String,
+    /// READ-B — where in the source: `p. 12` / `pp. 12–13` (a full-text fact
+    /// grounded on one paper). Absent in older sidecars.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub locus: String,
+    /// READ-B — the section of the source (`3.2`, `Methods`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub section: String,
 }
 
 impl SourceRecord {
@@ -41,7 +48,28 @@ impl SourceRecord {
             query: query.to_string(),
             thread: thread.to_string(),
             created_at: now,
+            locus: String::new(),
+            section: String::new(),
         }
+    }
+
+    /// READ-B — set the locus and section (empty strings leave them unset).
+    pub(super) fn with_locus(mut self, locus: &str, section: &str) -> SourceRecord {
+        self.locus = locus.trim().to_string();
+        self.section = section.trim().to_string();
+        self
+    }
+
+    /// READ-B — `p. 12 · § 3.2`, `p. 12`, `§ 3.2`, or empty.
+    pub(crate) fn where_label(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if !self.locus.is_empty() {
+            parts.push(self.locus.clone());
+        }
+        if !self.section.is_empty() {
+            parts.push(format!("§ {}", self.section));
+        }
+        parts.join(" · ")
     }
 
     /// A one-line human summary for the overlay / `/sources` report.
@@ -60,6 +88,15 @@ impl SourceRecord {
             "openalex" | "arxiv" => format!("{} (scholarly)", self.origin),
             "web" if !self.detail.is_empty() => format!("web: {}", self.detail),
             "document" if !self.detail.is_empty() => format!("document: {}", self.detail),
+            "fulltext" => {
+                let w = self.where_label();
+                match (self.detail.is_empty(), w.is_empty()) {
+                    (false, false) => format!("full text · {} · {w}", self.detail),
+                    (false, true) => format!("full text · {}", self.detail),
+                    (true, false) => format!("full text · {w}"),
+                    (true, true) => "full text".to_string(),
+                }
+            }
             "archive" if !self.detail.is_empty() => format!("archive: {}", self.detail),
             "archive" => "archive (Internet Archive)".to_string(),
             "wikisource" if !self.detail.is_empty() => format!("wikisource: {}", self.detail),
@@ -172,5 +209,25 @@ mod tests {
         assert!(p.summary().contains("notes/rome/idea"));
         let d = SourceRecord::new("document", "rome-aqueducts", "", "t", "now".into());
         assert!(d.summary().contains("document: rome-aqueducts"));
+    }
+
+    /// READ-B — locus and section survive a round trip, are absent from older
+    /// sidecars, and show in the summary.
+    #[test]
+    fn fulltext_locus_round_trips_and_summarises() {
+        let r = SourceRecord::new("fulltext", "doi:10.1/x", "q", "t", "now".into()).with_locus("p. 12", "3.2");
+        assert_eq!(r.summary(), "full text · doi:10.1/x · p. 12 · § 3.2");
+        let json = serde_json::to_string(&r).unwrap();
+        let back: SourceRecord = serde_json::from_str(&json).unwrap();
+        assert_eq!((back.locus.as_str(), back.section.as_str()), ("p. 12", "3.2"));
+        // An older record has neither key, and an empty locus is not written.
+        let old: SourceRecord = serde_json::from_str(r#"{"origin":"model","created_at":"x"}"#).unwrap();
+        assert!(old.locus.is_empty() && old.section.is_empty());
+        let plain = SourceRecord::new("model", "", "", "", "now".into());
+        assert!(!serde_json::to_string(&plain).unwrap().contains("locus"));
+        assert_eq!(
+            SourceRecord::new("fulltext", "doi:10.1/x", "", "", "n".into()).summary(),
+            "full text · doi:10.1/x"
+        );
     }
 }

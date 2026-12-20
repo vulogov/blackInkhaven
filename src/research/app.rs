@@ -53,6 +53,10 @@ pub(super) struct ProvMeta {
     pub origin: String, // model | manual | promoted
     pub query: String,  // the source research query (for `model`)
     pub detail: String, // the notes path (for `promoted`)
+    /// READ-B — the page(s) of a one-paper full-text answer (`p. 12`).
+    pub locus: String,
+    /// READ-B — the section those passages share (`3.2`).
+    pub section: String,
 }
 
 /// R-P10/R-P11 — an in-flight extraction stream feeding the confirmation overlay.
@@ -3858,6 +3862,7 @@ impl ResearchApp {
             origin: "promoted".to_string(),
             query: String::new(),
             detail: note_path.clone(),
+            ..Default::default()
         };
         self.start_extraction_from(TargetBook::Facts, text, None, path, "/promote", prov);
     }
@@ -4929,7 +4934,7 @@ impl ResearchApp {
             }
         };
 
-        let (rag, sources) = super::rag::build_context(
+        let (rag, sources, grounding) = super::rag::build_context(
             &self.store,
             &self.cfg,
             &self.hierarchy,
@@ -4952,6 +4957,7 @@ impl ResearchApp {
         turn.streaming = true;
         turn.model = model.to_string();
         turn.sources = sources;
+        turn.grounding = grounding;
         self.chat_history.push(turn);
         let turn_idx = self.chat_history.len() - 1;
         self.chat_scroll = 0;
@@ -5166,7 +5172,7 @@ impl ResearchApp {
 
         // R-P8 / R2-B — assemble RAG context (pins + Facts + imported sources),
         // gated by mode; `sources` names the imported docs that grounded it.
-        let (rag, sources) = super::rag::build_context(
+        let (rag, sources, grounding) = super::rag::build_context(
             &self.store,
             &self.cfg,
             &self.hierarchy,
@@ -5181,6 +5187,7 @@ impl ResearchApp {
         turn.streaming = true;
         turn.model = model.to_string();
         turn.sources = sources;
+        turn.grounding = grounding;
         self.chat_history.push(turn);
         self.streaming_turn = Some(self.chat_history.len() - 1);
 
@@ -5475,25 +5482,29 @@ impl ResearchApp {
         // (R2-B); else `model`, from the originating research query.
         let prov = if last.computed {
             // R4-D — carry the `world:<path>` citation when the calc read World facts.
-            ProvMeta { origin: "computed".to_string(), query, detail: last.world_detail.clone() }
+            ProvMeta { origin: "computed".to_string(), query, detail: last.world_detail.clone(), ..Default::default() }
         } else if last.simulation {
             // R3-C — the project's own deterministic World simulation; gate skipped.
-            ProvMeta { origin: "simulation".to_string(), query, detail: last.sources.join(", ") }
+            ProvMeta { origin: "simulation".to_string(), query, detail: last.sources.join(", "), ..Default::default() }
         } else if let Some(qid) = last.wikidata.clone() {
             // R3-A — structured Wikidata triple, cited by Q-ID; gate skipped.
-            ProvMeta { origin: "wikidata".to_string(), query, detail: qid }
+            ProvMeta { origin: "wikidata".to_string(), query, detail: qid, ..Default::default() }
         } else if let Some(id) = last.geonames.clone() {
             // RESRCH-6-lite — structured GeoNames place, cited by id; gate skipped.
-            ProvMeta { origin: "geonames".to_string(), query, detail: id }
+            ProvMeta { origin: "geonames".to_string(), query, detail: id, ..Default::default() }
         } else if let Some(paper) = &last.paper {
             // R3-B — scholarly paper; gate skipped, auto-cites to Sources on insert.
-            ProvMeta { origin: paper.source.to_string(), query, detail: paper.cite_detail() }
+            ProvMeta { origin: paper.source.to_string(), query, detail: paper.cite_detail(), ..Default::default() }
         } else if last.web_grounded {
-            ProvMeta { origin: "web".to_string(), query, detail: last.sources.join(", ") }
+            ProvMeta { origin: "web".to_string(), query, detail: last.sources.join(", "), ..Default::default() }
         } else if last.sources.is_empty() {
-            ProvMeta { origin: "model".to_string(), query, detail: String::new() }
+            ProvMeta { origin: "model".to_string(), query, detail: String::new(), ..Default::default() }
+        } else if let Some((detail, locus, section)) = super::rag::single_paper_locus(&last.grounding) {
+            // READ-B (D3) — every passage came from one paper's full text: cite
+            // the paper (so the export resolves its Sources key) and the page.
+            ProvMeta { origin: "fulltext".to_string(), query, detail, locus, section }
         } else {
-            ProvMeta { origin: "document".to_string(), query, detail: last.sources.join(", ") }
+            ProvMeta { origin: "document".to_string(), query, detail: last.sources.join(", "), ..Default::default() }
         };
         self.pending_cite = cite;
         self.start_extraction_from(book, research, prompt, path, command_name, prov);
@@ -5848,7 +5859,7 @@ impl ResearchApp {
         // is the gate; otherwise the single-source web check (WC-P3). Both run
         // async (spawn + poll-drain) and require a second confirm on a weak verdict.
         let origin = self.confirmation.as_ref().map(|c| c.prov.origin.clone()).unwrap_or_default();
-        let needs_gate = matches!(origin.as_str(), "model" | "web" | "document");
+        let needs_gate = matches!(origin.as_str(), "model" | "web" | "document" | "fulltext");
         let fc_done = self.confirmation.as_ref().is_some_and(|c| c.fc_checked);
         if needs_gate && !fc_done {
             let structured_available = super::wikidata::available(&self.cfg.research.wikidata)
@@ -5926,7 +5937,8 @@ impl ResearchApp {
                             &c.prov.query,
                             &self.thread.name,
                             now2,
-                        ),
+                        )
+                        .with_locus(&c.prov.locus, &c.prov.section),
                     ) {
                         prov_note = format!("  · provenance not recorded: {e}");
                     }

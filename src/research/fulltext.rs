@@ -196,6 +196,8 @@ pub(super) struct Fetched {
     /// The cached file (absolute).
     pub cache: PathBuf,
     pub text: String,
+    /// READ-B — the PDF's text page by page (empty for an HTML version).
+    pub pages: Vec<String>,
     pub from_cache: bool,
 }
 
@@ -254,15 +256,19 @@ pub(super) async fn acquire(cfg: ScholarlyConfig, root: PathBuf, target: String)
         std::fs::create_dir_all(cache_dir(&root)).map_err(|e| format!("create cache: {e}"))?;
         crate::io_atomic::write(&cache, &bytes).map_err(|e| format!("write {}: {e}", cache.display()))?;
     }
-    let text = match copy.format {
+    let (text, pages) = match copy.format {
         Format::Pdf => {
             let path = cache.clone();
-            tokio::task::spawn_blocking(move || imports::read_source(&path))
+            let pages = tokio::task::spawn_blocking(move || imports::read_pdf_pages(&path))
                 .await
                 .map_err(|e| format!("extract task: {e}"))?
-                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            (pages.join("\n\n"), pages)
         }
-        Format::Html => std::fs::read_to_string(&cache).map_err(|e| format!("read {}: {e}", cache.display()))?,
+        Format::Html => {
+            let t = std::fs::read_to_string(&cache).map_err(|e| format!("read {}: {e}", cache.display()))?;
+            (t, Vec::new())
+        }
     };
     if text.trim().is_empty() {
         return Err(format!(
@@ -271,7 +277,7 @@ pub(super) async fn acquire(cfg: ScholarlyConfig, root: PathBuf, target: String)
             cache.display()
         ));
     }
-    Ok(Acquired::Read(Box::new(Fetched { paper, copy, cache, text, from_cache: cached })))
+    Ok(Acquired::Read(Box::new(Fetched { paper, copy, cache, text, pages, from_cache: cached })))
 }
 
 /// Download `url` through `netguard`, failing (not truncating) past `max`
@@ -318,6 +324,12 @@ pub(super) struct Ingested {
     /// was created now (false = it was already in the Sources book).
     pub cite_key: Option<String>,
     pub cite_new: bool,
+    /// READ-B — the printed page range the chunks cover (PDF only).
+    pub page_range: Option<(u32, u32)>,
+    /// READ-B — how many reference-list lines were left out of the chunks.
+    pub reference_lines_dropped: usize,
+    /// READ-B — distinct section labels seen.
+    pub sections: usize,
 }
 
 /// Embed a fetched paper as a research source (`origin: fulltext`) and, when
@@ -329,7 +341,25 @@ pub(super) fn ingest(
     thread: &str,
     f: &Fetched,
 ) -> Result<Ingested> {
-    let chunks = imports::chunk_text(&f.text, cfg.research.import_chunk_chars.max(200));
+    let max = cfg.research.import_chunk_chars.max(200);
+    // READ-B — a PDF is chunked by page and section (reference list dropped);
+    // an HTML version has no pages and is chunked as plain text.
+    let (chunks, page_range, dropped, sections): (Vec<(String, serde_json::Value)>, _, _, _) = if f.pages.is_empty() {
+        let c = imports::chunk_text(&f.text, max).into_iter().map(|t| (t, serde_json::Value::Null)).collect();
+        (c, None, 0, 0)
+    } else {
+        let (pcs, dropped) = super::pages::chunk_pages(&f.pages, max);
+        let range = pcs.iter().map(|c| c.page_start).min().zip(pcs.iter().map(|c| c.page_end).max());
+        let sections = pcs.iter().map(|c| c.section.as_str()).filter(|s| !s.is_empty()).collect::<std::collections::BTreeSet<_>>().len();
+        let c = pcs
+            .into_iter()
+            .map(|c| {
+                let meta = json!({ "page_start": c.page_start, "page_end": c.page_end, "section": c.section });
+                (c.text, meta)
+            })
+            .collect();
+        (c, range, dropped, sections)
+    };
     if chunks.is_empty() {
         anyhow::bail!("no text extracted from {}", f.copy.url);
     }
@@ -344,7 +374,7 @@ pub(super) fn ingest(
         "license": f.copy.license, "version": f.copy.version,
         "format": f.copy.format.label(), "file": rel,
     });
-    let (n, saved) = imports::ingest_chunks(
+    let (n, saved) = imports::ingest_chunks_with(
         layout,
         store,
         &imports::IngestSpec { name: &name, source: &f.copy.url, thread, imported_at: &now },
@@ -360,7 +390,15 @@ pub(super) fn ingest(
             cite_key = Some(entry.key);
         }
     }
-    Ok(Ingested { name, chunks: n, cite_key, cite_new })
+    Ok(Ingested {
+        name,
+        chunks: n,
+        cite_key,
+        cite_new,
+        page_range,
+        reference_lines_dropped: dropped,
+        sections,
+    })
 }
 
 fn who_year(p: &Paper) -> String {
@@ -406,8 +444,21 @@ pub(super) fn render_read(f: &Fetched, ing: &Ingested) -> String {
         "Ingested as a research source — {} chunk(s), cited `[source: {}]` when retrieved.",
         ing.chunks, ing.name
     ));
-    if f.copy.format == Format::Html {
-        lines.push("An HTML version: sections only, no page numbers.".into());
+    match ing.page_range {
+        Some((a, b)) => {
+            let mut l = format!("Pages {a}–{b}");
+            if ing.sections > 0 {
+                l.push_str(&format!(" · {} section(s)", ing.sections));
+            }
+            if ing.reference_lines_dropped > 0 {
+                l.push_str(&format!(" · reference list left out ({} lines)", ing.reference_lines_dropped));
+            }
+            lines.push(format!("{l} — a /fact grounded on this paper alone records its page."));
+        }
+        None if f.copy.format == Format::Html => {
+            lines.push("An HTML version: no page numbers, so a /fact from it cites the paper without a page.".into())
+        }
+        None => {}
     }
     match (&ing.cite_key, ing.cite_new) {
         (Some(k), true) => lines.push(format!("Cited as `@{k}` (see /bibliography).")),
@@ -433,6 +484,9 @@ pub(super) fn json_report(a: &Acquired, ing: Option<&Ingested>) -> serde_json::V
             "version": f.copy.version, "cache": f.cache.to_string_lossy(), "from_cache": f.from_cache,
             "source_name": ing.map(|i| i.name.clone()), "chunks": ing.map(|i| i.chunks),
             "cite_key": ing.and_then(|i| i.cite_key.clone()), "cite_new": ing.map(|i| i.cite_new),
+            "pages": ing.and_then(|i| i.page_range).map(|(a, b)| json!([a, b])),
+            "sections": ing.map(|i| i.sections),
+            "reference_lines_dropped": ing.map(|i| i.reference_lines_dropped),
         }),
     }
 }
@@ -587,6 +641,7 @@ mod tests {
             copy: OaCopy { url: "https://repo.example.org/a.pdf".into(), format: Format::Pdf, license: "cc-by".into(), version: String::new() },
             cache: cache_dir(&layout.root).join("doi-10-1000-xyz.pdf"),
             text: text.into(),
+            pages: Vec::new(),
             from_cache: false,
         };
         let para = "The aqueduct carried water across the valley on three tiers of arches. ".repeat(2);
@@ -612,5 +667,96 @@ mod tests {
         assert_eq!(ours.len(), 1);
         assert_eq!(ours[0].1["doi"], "10.1000/xyz");
         assert_eq!(ours[0].1["file"], ".inkhaven/fulltext/doi-10-1000-xyz.pdf");
+    }
+
+    /// Write a PDF whose pages hold the given lines (Helvetica, one line per
+    /// text position), via lopdf.
+    fn write_pdf(path: &std::path::Path, pages: &[&[&str]]) {
+        use lopdf::content::{Content, Operation};
+        use lopdf::{Document, Object, Stream, dictionary};
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let font_id = doc.add_object(dictionary! {
+            "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+        });
+        let resources_id = doc.add_object(dictionary! { "Font" => dictionary! { "F1" => font_id } });
+        let mut kids: Vec<Object> = Vec::new();
+        for lines in pages {
+            let mut ops = Vec::new();
+            for (i, line) in lines.iter().enumerate() {
+                ops.push(Operation::new("BT", vec![]));
+                ops.push(Operation::new("Tf", vec!["F1".into(), 11.into()]));
+                ops.push(Operation::new("Td", vec![72.into(), (760 - 28 * i as i64).into()]));
+                ops.push(Operation::new("Tj", vec![Object::string_literal(*line)]));
+                ops.push(Operation::new("ET", vec![]));
+            }
+            let content_id = doc.add_object(Stream::new(dictionary! {}, Content { operations: ops }.encode().unwrap()));
+            let page_id = doc.add_object(dictionary! {
+                "Type" => "Page", "Parent" => pages_id, "Contents" => content_id,
+            });
+            kids.push(page_id.into());
+        }
+        let count = kids.len() as i64;
+        doc.objects.insert(pages_id, Object::Dictionary(dictionary! {
+            "Type" => "Pages", "Kids" => kids, "Count" => count, "Resources" => resources_id,
+            "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+        }));
+        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog_id);
+        doc.save(path).unwrap();
+    }
+
+    /// READ-B — a real two-page PDF: pages are kept, sections found, the
+    /// reference list dropped.
+    #[test]
+    fn a_two_page_pdf_is_chunked_by_page_and_section() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("paper.pdf");
+        write_pdf(&path, &[
+            &["1 Introduction", "The harbour froze in 1847 for six weeks."],
+            &["2 Results", "Forty ships wintered in the harbour.", "References", "Smith A. Harbours. 2001."],
+        ]);
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(is_pdf(&bytes));
+        let pages = imports::read_pdf_pages(&path).unwrap();
+        assert_eq!(pages.len(), 2, "{pages:?}");
+        let (chunks, dropped) = super::super::pages::chunk_pages(&pages, 2000);
+        let froze = chunks.iter().find(|c| c.text.contains("froze")).expect("intro chunk");
+        assert_eq!((froze.page_start, froze.page_end, froze.section.as_str()), (1, 1, "1"), "{chunks:?}");
+        let ships = chunks.iter().find(|c| c.text.contains("Forty ships")).expect("results chunk");
+        assert_eq!((ships.page_start, ships.section.as_str()), (2, "2"), "{chunks:?}");
+        assert!(chunks.iter().all(|c| !c.text.contains("Smith")), "references dropped: {chunks:?}");
+        assert!(dropped >= 1);
+    }
+
+    /// READ-B — ingested chunks carry `page_start` / `page_end` / `section`.
+    #[test]
+    fn ingest_records_pages_and_sections_per_chunk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.images.preview_enabled = false;
+        cfg.sync_interval_seconds = 0;
+        cfg.research.scholarly.auto_cite = false;
+        let layout = ProjectLayout::new(tmp.path());
+        layout.create_layout().unwrap();
+        cfg.save(&layout.config_path()).unwrap();
+        let store = Store::open(layout.clone(), &cfg).unwrap();
+        let f = Fetched {
+            paper: paper("openalex", "W7", "10.1000/pages", None),
+            copy: OaCopy { url: "https://r.org/p.pdf".into(), format: Format::Pdf, license: String::new(), version: String::new() },
+            cache: cache_dir(&layout.root).join("doi-10-1000-pages.pdf"),
+            text: String::new(),
+            pages: vec![
+                "1 Methods\nThe soundings began in May.".into(),
+                "They ended in June.\n\nReferences\nSmith A. 2001.".into(),
+            ],
+            from_cache: false,
+        };
+        let ing = ingest(&layout, &cfg, &store, "", &f).unwrap();
+        assert_eq!((ing.chunks, ing.page_range, ing.sections, ing.reference_lines_dropped), (1, Some((1, 2)), 1, 1));
+        let meta = store.raw().list_metadata().unwrap();
+        let m = &meta.iter().find(|(_, m)| m["origin"] == "fulltext").unwrap().1;
+        assert_eq!((m["page_start"].as_u64(), m["page_end"].as_u64(), m["section"].as_str()), (Some(1), Some(2), Some("1")));
+        assert!(ing.cite_key.is_none(), "auto_cite off");
     }
 }

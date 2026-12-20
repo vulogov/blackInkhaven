@@ -78,6 +78,18 @@ pub struct Note {
     pub text: String,
     pub key: Option<String>,
     pub stale: bool,
+    /// READ-B — where in the source (`p. 12`, `pp. 12–13`, `§ 3.2`), from the
+    /// fact's provenance; rides on the key as `@key[p. 12]`.
+    pub locus: Option<String>,
+}
+
+/// `@key` or `@key[locus]` — Typst's citation supplement, the same form LOCI
+/// reads back with `extract_cite_loci`.
+pub fn cite_with_locus(key: &str, locus: Option<&str>) -> String {
+    match locus.map(str::trim).filter(|l| !l.is_empty()) {
+        Some(l) => format!("@{key}[{}]", escape_note(l)),
+        None => format!("@{key}"),
+    }
 }
 
 /// Every exported paragraph's notes, built once per export.
@@ -186,13 +198,23 @@ impl CitationPlan {
                         .clone()
                 });
                 let stale = c.stale_since.is_some();
+                // READ-B — the page, else the section, of a full-text fact.
+                let locus = rec.and_then(|r| {
+                    if !r.locus.is_empty() {
+                        Some(r.locus.clone())
+                    } else if !r.section.is_empty() {
+                        Some(format!("§ {}", r.section))
+                    } else {
+                        None
+                    }
+                });
                 let text = match (mode, &key) {
                     (CitationMode::Keys, Some(k)) => k.clone(),
                     (CitationMode::Keys, None) => {
                         plan.dropped += 1;
                         continue;
                     }
-                    (_, Some(k)) => format!("@{k}"),
+                    (_, Some(k)) => cite_with_locus(k, locus.as_deref()),
                     (_, None) if strict => {
                         plan.dropped += 1;
                         continue;
@@ -214,7 +236,7 @@ impl CitationPlan {
                 } else {
                     text
                 };
-                entries.push((path, Note { fact: c.fact, text, key, stale }));
+                entries.push((path, Note { fact: c.fact, text, key, stale, locus }));
             }
             if entries.is_empty() {
                 continue;
@@ -348,12 +370,18 @@ pub fn annotate_typst(
         }
         CitationMode::Keys => {
             let present: BTreeSet<String> = crate::sources::extract_cite_keys(body).into_iter().collect();
-            let mut seen = present.clone();
             let mut suffix = String::new();
+            // A key the author already cites is left alone; the same key at
+            // two different pages is cited at both.
+            let mut cited: BTreeSet<(String, Option<String>)> = BTreeSet::new();
             for n in notes {
                 let Some(k) = &n.key else { continue };
-                if seen.insert(k.clone()) {
-                    suffix.push_str(&format!(" @{k}"));
+                if present.contains(k) {
+                    continue;
+                }
+                if cited.insert((k.clone(), n.locus.clone())) {
+                    suffix.push(' ');
+                    suffix.push_str(&cite_with_locus(k, n.locus.as_deref()));
                 }
             }
             if suffix.is_empty() {
@@ -580,7 +608,7 @@ mod tests {
     use super::*;
 
     fn note(text: &str, key: Option<&str>) -> Note {
-        Note { fact: Uuid::new_v4(), text: text.to_string(), key: key.map(String::from), stale: false }
+        Note { fact: Uuid::new_v4(), text: text.to_string(), key: key.map(String::from), stale: false, locus: None }
     }
 
     #[test]
@@ -795,6 +823,43 @@ mod tests {
         // Not strict: the stale link exports silently.
         let lax = CitationPlan::build(&store, &layout, &h, &cfg, CitationMode::Footnotes, false, None).unwrap();
         assert!(!assemble(&lax).contains("(stale)"));
+
+        // READ-B — a full-text fact grounded on one paper carries its page:
+        // `@harbor1847[p. 12]` in every keyed tier, and LOCI reads it back.
+        let prov = serde_json::json!({ "facts": { keyed.to_string(): {
+            "origin": "fulltext", "detail": "doi:10.1000/harbor", "query": "", "thread": "",
+            "created_at": "2026-12-20T00:00:00Z", "locus": "p. 12", "section": "3.2" } } });
+        std::fs::write(tmp.path().join(".inkhaven/fact-sources.json"), prov.to_string()).unwrap();
+        let foot = CitationPlan::build(&store, &layout, &h, &cfg, CitationMode::Footnotes, false, None).unwrap();
+        let text = assemble(&foot);
+        assert!(text.contains("#footnote[@harbor1847[p. 12]]"), "footnote locus:\n{text}");
+        let end = CitationPlan::build(&store, &layout, &h, &cfg, CitationMode::Endnotes, false, None).unwrap();
+        assert!(assemble(&end).contains("1. @harbor1847[p. 12]\n"), "endnote locus");
+        let keys = CitationPlan::build(&store, &layout, &h, &cfg, CitationMode::Keys, false, None).unwrap();
+        let text = assemble(&keys);
+        assert!(text.contains("held forty ships. @harbor1847[p. 12]\n"), "keys locus:\n{text}");
+        let loci = crate::sources::extract_cite_loci(&text);
+        assert!(loci.contains(&("harbor1847".to_string(), Some("p. 12".to_string()))), "{loci:?}");
+        let cites: Vec<crate::index_locorum::LocusCitation> = loci
+            .into_iter()
+            .map(|(key, locus)| crate::index_locorum::LocusCitation { key, locus, chapter: "Arrival".into() })
+            .collect();
+        let idx = crate::index_locorum::build(&cites, &std::collections::HashMap::new(), &std::collections::HashMap::new());
+        assert!(idx[0].loci.iter().all(|r| r.valid), "a page locus is free text under no scheme");
+        // A section-only locus (an HTML version) exports as `§ 3.2`.
+        let prov = serde_json::json!({ "facts": { keyed.to_string(): {
+            "origin": "fulltext", "detail": "doi:10.1000/harbor", "query": "", "thread": "",
+            "created_at": "2026-12-20T00:00:00Z", "section": "3.2" } } });
+        std::fs::write(tmp.path().join(".inkhaven/fact-sources.json"), prov.to_string()).unwrap();
+        let foot = CitationPlan::build(&store, &layout, &h, &cfg, CitationMode::Footnotes, false, None).unwrap();
+        assert!(assemble(&foot).contains("#footnote[@harbor1847[§ 3.2]]"));
+    }
+
+    #[test]
+    fn cite_with_locus_forms() {
+        assert_eq!(cite_with_locus("k", None), "@k");
+        assert_eq!(cite_with_locus("k", Some("  ")), "@k");
+        assert_eq!(cite_with_locus("k", Some("pp. 12–13")), "@k[pp. 12–13]");
     }
 
     #[test]

@@ -51,6 +51,7 @@ pub(crate) mod graph_link;
 mod batch;
 mod snowball;
 pub(crate) mod fulltext;
+mod pages;
 mod geonames;
 mod gutenberg;
 mod archive;
