@@ -407,6 +407,24 @@ reads the paper itself, when a legal open-access copy exists:
 - **Auto-cited.** With `research.scholarly.auto_cite` (on by default) the paper is added to the Sources
   book's Research chapter (deduped by cite key), so `/bibliography` and the export see it.
 
+**The fact remembers the page (3.25).** A PDF is chunked **page by page and by section**: headings such
+as `3.2 Training Data`, `Methods` or `IV. RESULTS` start a new chunk, the **reference list is left out**
+(it only confuses retrieval), and an appendix after it is kept. Pages are the **printed** numbers when the
+PDF carries running page numbers (an article that starts at p. 436 cites p. 437, not p. 2), else the
+PDF's own page order. The passages an answer is grounded on are headed `[source: Title (doi:…) · p. 12 ·
+§ 3.2]`, so the model can say where.
+
+When **every** passage behind an answer came from **one** paper's full text, a `/fact` taken from it
+records `origin: fulltext`, the paper's `doi:` (or `arxiv:`) and the **pages** those passages span —
+`p. 12`, `pp. 12–13`, or `pp. 3–4, 12` — plus their section when they share one. The confirm overlay
+shows it (*will record: fulltext · doi:… · p. 12 · § 3.2*), the fact card reads *full text · doi:… · p. 12
+· § 3.2*, and the export cites **`@key[p. 12]`** in footnotes, endnotes and `keys` mode (a fact with a
+section but no page — an HTML version — cites `@key[§ 3.2]`). An answer grounded on several papers, or on
+a paper plus another import, keeps the old `document` provenance: no page is guessed. Full-text facts go
+through the fact-check gate like other document facts; the gate's verdict no longer hides the DOI from the
+Sources lookup. Papers read with 3.25's first `/fulltext` are re-chunked by page the next time you run
+`/fulltext` on them (from the cache — no download).
+
 Headless: **`inkhaven research --fulltext <doi | W-id | arXiv id | title> [--json]`** does the same and
 exits — 0 when the paper was read *or* has no open-access copy (the JSON's `open_access` / `fetched`
 say which), non-zero on an error. A `--snowball` report marks each work that has an open-access copy

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | **Proposed 2026-12-19 for 3.25.0** · phases READ-A … READ-F (**READ-A built 2026-12-19**, `ddd9778b`) · decisions D1–D5 **confirmed 2026-12-19** (all as proposed) |
+| **Status** | **Proposed 2026-12-19 for 3.25.0** · phases READ-A … READ-F (**READ-A built 2026-12-19**, `ddd9778b`; **READ-B built 2026-12-20**, `1f2f1465`) · decisions D1–D5 **confirmed 2026-12-19** (all as proposed) |
 | **Builds on** | RESRCH-2 (R2-B document import: read → chunk → embed as `research_source`, `.inkhaven/research-sources.json`), RESRCH-3 (R3-B `/openalex` / `/arxiv`, R3-D BibTeX / CSL-JSON import), RESRCH-6 so far (snowball, `--agentic`, the `/review` queue), RESRCH-LOOP (paragraph → fact `Cites`), RESRCH-ANSWER (endnotes on export, the fact card, `/anachronism`), LOCI (`@key[locus]`), SOURCES-1 (`BibEntry`, the Sources book) |
 | **Theme** | The corpus knows *of* papers — a title, an abstract, a DOI, a citation neighbourhood — but it never reads one. A fact taken from a paper cites the paper, never the page; the abstract is all the judge ever sees; the author's own library of PDFs stays outside unless exported by hand. RESRCH-READ closes the acquisition frontier RESRCH-LOOP and RESRCH-ANSWER kept reserved: fetch the **open-access full text** of a paper by its identifier, chunk it by **page and section**, let a fact **remember the page** it came from so the export cites `@key[p. 12]`, read a paper into **candidate facts** for review, bring the **Zotero library** in directly with its attachments, and finish the two pieces 3.24 left for later (the `--deep` anachronism pass and the namesake filter). |
 | **New runtime crates** | **none** — `reqwest`, `pdf-extract` 0.12, `lopdf` 0.42 and `rusqlite` 0.44 (bundled) are already in the tree · network only in READ-A / READ-F (OpenAlex, arXiv, the open-access host the record names, all through `netguard`) and READ-E (Wikidata) · LLM only in READ-C and READ-E `--deep`, both with a plan, `--dry-run` and the cost gate |
@@ -77,6 +77,17 @@
   the cap; a non-public `pdf_url` refused; ingest replaces earlier chunks of the same paper.
 
 ### READ-B — The fact remembers the page
+> **Built 2026-12-20** (`1f2f1465`). `src/research/pages.rs` (`detect_heading`, `printed_page_offset`,
+> `chunk_pages`, `page_locus`); `imports::read_pdf_pages` (`pdf_extract::extract_text_by_pages` under the
+> shared `guarded_pdf`); `imports::ingest_chunks_with` (per-chunk `page_start` / `page_end` / `section`);
+> `rag::SourceHit` + `single_paper_locus` (D3) and the `[source: … · p. N · § S]` header;
+> `ChatTurn.grounding`; `ProvMeta` / `SourceRecord` `locus` + `section` (serde default, skipped when
+> empty); `export::citations::cite_with_locus`. Page boundaries come from `extract_text_by_pages`, not
+> form feeds (pdf-extract emits none). Additions: printed page numbers recovered from running page
+> numbers; a section-only fact cites `@key[§ S]`; `source_matchers` reads the id before the first ` · `
+> so a fact-check verdict appended to a gated fact's detail no longer breaks the Sources lookup
+> (`fulltext` joins the gated origins). The HTML version stays without sections (`html_to_text`
+> collapses lines).
 - **Page- and section-aware chunks.** Read page boundaries with `lopdf` (page iteration over the
   cached file — already a dependency) or from form feeds in the extracted text, whichever the build
   verifies on the probe corpus; detect section headings (numbered `1.`, `2.3`, `Introduction`,
