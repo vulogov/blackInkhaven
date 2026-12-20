@@ -45,6 +45,7 @@ pub fn export_html(
     status_floor: Option<usize>,
     out_dir: &Path,
     templates_override: Option<&Path>,
+    citations: &super::citations::CitationPlan,
 ) -> Result<()> {
     let book = resolve_book(h, root_id)?;
     let hcfg = &cfg.docs.html;
@@ -89,15 +90,18 @@ pub fn export_html(
 
     // Index — book-level front matter.
     let mut index_html = String::new();
+    let mut index_notes = super::citations::Endnotes::default();
     for id in &model.front_matter {
         let Some(node) = h.get(*id) else { continue };
         if !super::profile_matches(&node.tags, profiles) || below_floor(node, status_floor) {
             continue;
         }
         if let Some(body) = read_body(layout, h, cfg, &renderer, node)? {
+            let body = cite_body(citations, node, &body, &mut index_notes);
             index_html.push_str(&render::render_body(&node.tags, &body, variables));
         }
     }
+    index_html.push_str(&notes_section(&index_notes, labels.notes));
     pages.push(Page {
         file: "index.html".into(),
         title: labels.home.into(),
@@ -112,6 +116,7 @@ pub fn export_html(
             markdown_html::slugify(&ch.title),
             markdown_html::escape_html(&ch.title)
         );
+        let mut page_notes = super::citations::Endnotes::default();
         for cnode in &ch.content {
             let Some(n) = h.get(cnode.id) else { continue };
             if !super::profile_matches(&n.tags, profiles) {
@@ -130,12 +135,14 @@ pub fn export_html(
                         continue;
                     }
                     if let Some(body) = read_body(layout, h, cfg, &renderer, n)? {
+                        let body = cite_body(citations, n, &body, &mut page_notes);
                         content.push_str(&render::render_body(&n.tags, &body, variables));
                     }
                 }
                 _ => {}
             }
         }
+        content.push_str(&notes_section(&page_notes, labels.notes));
         pages.push(Page {
             file: ch.file.clone(),
             title: ch.title.clone(),
@@ -270,6 +277,52 @@ fn read_body(
         Err(crate::error::Error::Io(_)) => Ok(None),
         Err(e) => Err(e),
     }
+}
+
+/// 3.24 ANSWER-B — attach a paragraph's cited facts for the site. The site
+/// has no footnote renderer, so `footnotes` and `endnotes` both become a
+/// superscript marker and a numbered notes section at the end of the page;
+/// `keys` puts the bare `@key` into the prose as the other exporters do.
+fn cite_body(
+    plan: &super::citations::CitationPlan,
+    node: &Node,
+    body: &str,
+    page_notes: &mut super::citations::Endnotes,
+) -> String {
+    use super::citations::CitationMode;
+    if !plan.is_on() {
+        return body.to_string();
+    }
+    let notes = plan.notes_for(node.id);
+    if notes.is_empty() {
+        return body.to_string();
+    }
+    let mode = match plan.mode {
+        CitationMode::Footnotes => CitationMode::Endnotes,
+        m => m,
+    };
+    super::citations::annotate_typst(body, notes, mode, "", page_notes)
+}
+
+/// The page's notes as an `<section class="endnotes">` with an ordered list,
+/// or nothing when the page cited nothing. Each note is Typst prose (a `@key`
+/// or a sentence + provenance) rendered through the same chain as the body.
+fn notes_section(notes: &super::citations::Endnotes, heading: &str) -> String {
+    if notes.is_empty() {
+        return String::new();
+    }
+    let mut out = format!(
+        "<section class=\"endnotes\" id=\"notes\">\n<h2>{}</h2>\n<ol>\n",
+        markdown_html::escape_html(heading)
+    );
+    for (_, items) in notes.sections() {
+        for n in items {
+            let html = markdown_html::markdown_to_html(&super::markdown::typst_to_markdown(n));
+            out.push_str(&format!("<li>{}</li>\n", html.trim()));
+        }
+    }
+    out.push_str("</ol>\n</section>\n");
+    out
 }
 
 /// Whether a paragraph sits below the `--status` floor (so the export skips it).

@@ -303,6 +303,14 @@ impl super::App {
                 Style::default().fg(Color::LightMagenta),
             ));
         }
+        // 3.24 RESRCH-ANSWER (ANSWER-A) — citation glyph: `◆` cites a fact,
+        // `◇` carries a checkable claim and cites nothing.
+        if matches!(node.kind, NodeKind::Paragraph) && self.cfg.editor.show_citation_glyphs {
+            if let Some((glyph, style)) = self.citation_glyph(node) {
+                pip_spans.push(Span::raw(" "));
+                pip_spans.push(Span::styled(glyph, style));
+            }
+        }
         if matches!(node.kind, NodeKind::Paragraph) {
             if let Some(target) = node.target_words.filter(|n| *n > 0) {
                 let pct =

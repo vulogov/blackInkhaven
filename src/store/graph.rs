@@ -362,6 +362,26 @@ impl Store {
         Ok(())
     }
 
+    /// 3.24 (`/drift`) — replace the `Judged` stance edges leaving `node` whose
+    /// evidence label is in `labels` (the facts this run judged) with `edges`,
+    /// leaving every other judged edge of the paragraph alone. A re-judged
+    /// link that now agrees therefore clears its earlier `Contradicts`, and a
+    /// repeated run never accumulates duplicates.
+    pub fn replace_judged_edges_for(&self, node: Uuid, labels: &[String], edges: &[Edge]) -> Result<()> {
+        let existing = self.raw().edges_out(node, STANCE_KINDS).map_err(map_edge_err)?;
+        for e in existing {
+            let judged_here = e.origin == EdgeOrigin::Judged
+                && matches!(&e.dst, EndpointRef::Extern(ExternRef::Evidence { label }) if labels.contains(label));
+            if judged_here {
+                self.raw().delete_edge(e.id).map_err(map_edge_err)?;
+            }
+        }
+        if !edges.is_empty() {
+            self.raw().add_edges(edges).map_err(map_edge_err)?;
+        }
+        Ok(())
+    }
+
     /// Promote a `Judged` stance edge to `Promoted` — a user-accepted judgement,
     /// kept across rebuilds. Returns whether an edge changed.
     pub fn promote_edge(&self, id: Uuid) -> Result<bool> {

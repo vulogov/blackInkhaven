@@ -383,6 +383,12 @@ impl Calendar {
     /// (negative for pre-epoch), lower units are 1-based
     /// positive (so "1A.1.1" = year 1, month 1, day 1 from
     /// epoch).
+    /// 3.24 — the year component of a point (the top unit; year 1 is the
+    /// epoch, negative years precede it). What `/anachronism` dates scenes by.
+    pub fn year_of(&self, p: TimelinePoint) -> i64 {
+        self.decompose(p).last().copied().unwrap_or(0)
+    }
+
     fn decompose(&self, p: TimelinePoint) -> Vec<i64> {
         let mut out: Vec<i64> = vec![0; self.cfg.units.len()];
         let total = p.0;
@@ -587,7 +593,10 @@ impl Calendar {
             // How many of this unit make one of the unit above it.
             let per = self.cfg.units[uidx + 1].per_parent as i64;
             // The gregorian preset approximates every month at 30 days;
-            // real dates run to the 31st, which keeps rolling over as before.
+            // real dates run to the 31st. It is accepted and clamped to the
+            // month's last day — rolling it into the next month put a 31
+            // December scene in the next *year*, which `/anachronism` and the
+            // Timeline view both read as a date one year off (3.24 stability).
             let max = if gregorian && uidx == 0 { per.max(31) } else { per };
             if value < 1 || (per > 0 && value > max) {
                 return Err(ParseError {
@@ -595,6 +604,7 @@ impl Calendar {
                     hint: format!("{unit_name} {value} is out of range 1..={max}"),
                 });
             }
+            let value = if gregorian && uidx == 0 && per > 0 { value.min(per) } else { value };
             values.push((uidx, value));
         }
 
@@ -1103,9 +1113,13 @@ mod tests {
         assert!(c.parse("1A.0.1").is_err());
         assert!(c.parse("1A.-3.-7").is_err());
         // The gregorian preset approximates 30-day months but real dates
-        // reach the 31st; that still parses (and rolls over, as before).
+        // reach the 31st; that parses as the month's last day (3.24: it used
+        // to roll into the next month, and 31 December into the next year).
         let g = gregorian();
-        assert_eq!(g.parse("2024.1.31").unwrap().0, g.parse("2024.2.1").unwrap().0);
+        assert_eq!(g.parse("2024.1.31").unwrap().0, g.parse("2024.1.30").unwrap().0);
+        assert_ne!(g.parse("2024.1.31").unwrap().0, g.parse("2024.2.1").unwrap().0);
+        assert_eq!(g.year_of(g.parse("1851.12.31").unwrap().0), 1851);
+        assert_eq!(g.year_of(g.parse("1852.1.1").unwrap().0), 1852);
         assert!(g.parse("2024.13.1").is_err());
         assert!(g.parse("2024.1.32").is_err());
         // Absurd values from a text field neither panic nor overflow.

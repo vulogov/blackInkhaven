@@ -51,8 +51,19 @@ pub(super) enum Command {
     /// `/upgrade [facts/path]` — try to re-ground a `model`-origin fact on a
     /// structured source and raise its provenance tier (R5-E; non-destructive).
     Upgrade(Option<String>),
+    /// `/upgrade all [facts/path] [--max N] [--dry-run]` — the same re-grounding
+    /// over every `model` fact under the target (3.24 RESRCH-ANSWER, ANSWER-E).
+    UpgradeAll { path: Option<String>, max: Option<usize>, dry_run: bool },
+    /// A command whose arguments did not parse: the usage line to show. Never
+    /// falls through to the provider as a question.
+    Usage(String),
     /// `/stale [days]` — list `model`/`web` facts older than N days (R5-F).
     Stale(Option<String>),
+    /// `/drift [book|book/chapter|all]` — re-judge the flagged citations in
+    /// scope with the Confront prompt (3.24 RESRCH-ANSWER, ANSWER-C).
+    Drift(Option<String>),
+    /// 3.24 ANSWER-D — `/anachronism [book|book/chapter|all]`.
+    Anachronism(Option<String>),
     /// `/used [facts/path]` — the manuscript paragraphs that cite a fact
     /// (3.23 RESRCH-LOOP); bare → the selected fact.
     Used(Option<String>),
@@ -155,8 +166,10 @@ pub(super) const SPECS: &[CommandSpec] = &[
     CommandSpec { name: "outline", summary: "a structured, fact-citing outline", usage: "/outline <topic>" },
     CommandSpec { name: "gaps", summary: "open questions the corpus doesn't answer", usage: "/gaps <topic>" },
     CommandSpec { name: "bibliography", summary: "Sources Research chapter → BibTeX", usage: "/bibliography" },
-    CommandSpec { name: "upgrade", summary: "re-ground a model fact on a structured source", usage: "/upgrade [facts/path]" },
+    CommandSpec { name: "upgrade", summary: "re-ground a model fact on a structured source", usage: "/upgrade [facts/path] | all [facts/path] [--max N] [--dry-run]" },
     CommandSpec { name: "stale", summary: "list aging model/web facts", usage: "/stale [days]" },
+    CommandSpec { name: "drift", summary: "re-judge citations whose paragraph changed", usage: "/drift [book|book/chapter|all]" },
+    CommandSpec { name: "anachronism", summary: "terms younger than their Timeline-dated scene", usage: "/anachronism [book|book/chapter|all]" },
     CommandSpec { name: "used", summary: "which paragraphs rest on a fact", usage: "/used [facts/path]" },
     CommandSpec { name: "unsupported", summary: "claims in the manuscript that cite no fact", usage: "/unsupported [book|book/chapter|all]" },
     CommandSpec { name: "questions", summary: "write a --batch questions file from the manuscript", usage: "/questions [book|book/chapter|all]" },
@@ -261,6 +274,43 @@ fn arrow_tail(s: &str) -> Option<String> {
 }
 
 /// Parse `/command …`. Returns `None` for non-command input (no leading `/`).
+const UPGRADE_ALL_USAGE: &str = "usage: /upgrade all [facts/path] [--max N] [--dry-run]";
+
+/// `/upgrade all [facts/path] [--max N] [--dry-run]`: the first word is `all`;
+/// the rest is flags and at most one path. A bad `--max`, an unknown flag or a
+/// second path is a `Usage` command (shown, never sent to the provider).
+fn parse_upgrade_all(rest: &str) -> Command {
+    let usage = || Command::Usage(UPGRADE_ALL_USAGE.to_string());
+    let mut words = rest.split_whitespace();
+    let _all = words.next();
+    let mut path = None;
+    let mut max = None;
+    let mut dry_run = false;
+    while let Some(w) = words.next() {
+        let n = match w {
+            "--dry-run" | "--dry" => {
+                dry_run = true;
+                continue;
+            }
+            "--max" => words.next().and_then(|v| v.parse::<usize>().ok()),
+            _ if w.starts_with("--max=") => w["--max=".len()..].parse::<usize>().ok(),
+            _ if w.starts_with("--") => return usage(),
+            _ => {
+                if path.is_some() {
+                    return usage();
+                }
+                path = Some(w.to_string());
+                continue;
+            }
+        };
+        match n {
+            Some(n) if n > 0 => max = Some(n),
+            _ => return usage(),
+        }
+    }
+    Command::UpgradeAll { path, max, dry_run }
+}
+
 pub(super) fn parse(input: &str) -> Option<Command> {
     let input = input.trim();
     let body = input.strip_prefix('/')?;
@@ -296,8 +346,13 @@ pub(super) fn parse(input: &str) -> Option<Command> {
         "outline" => Command::Outline(rest.to_string()),
         "gaps" => Command::Gaps(rest.to_string()),
         "bibliography" | "bib" => Command::Bibliography,
-        "upgrade" => Command::Upgrade(if rest.is_empty() { None } else { Some(rest.to_string()) }),
+        "upgrade" => match rest.split_whitespace().next() {
+            Some(first) if first.eq_ignore_ascii_case("all") => parse_upgrade_all(rest),
+            _ => Command::Upgrade(if rest.is_empty() { None } else { Some(rest.to_string()) }),
+        },
         "stale" => Command::Stale(if rest.is_empty() { None } else { Some(rest.to_string()) }),
+        "drift" => Command::Drift(if rest.is_empty() { None } else { Some(rest.to_string()) }),
+        "anachronism" | "anachron" => Command::Anachronism(if rest.is_empty() { None } else { Some(rest.to_string()) }),
         "used" => Command::Used(if rest.is_empty() { None } else { Some(rest.to_string()) }),
         "unsupported" => Command::Unsupported(if rest.is_empty() { None } else { Some(rest.to_string()) }),
         "questions" => Command::Questions(if rest.is_empty() { None } else { Some(rest.to_string()) }),
@@ -446,7 +501,23 @@ mod tests {
         assert_eq!(parse("/bibliography").unwrap(), Command::Bibliography);
         assert_eq!(parse("/bib").unwrap(), Command::Bibliography);
         assert_eq!(parse("/upgrade").unwrap(), Command::Upgrade(None));
+        // 3.24 ANSWER-E — `all` switches to the bulk form.
+        assert_eq!(parse("/upgrade all").unwrap(), Command::UpgradeAll { path: None, max: None, dry_run: false });
+        assert_eq!(
+            parse("/upgrade all facts/harbor --max 5 --dry-run").unwrap(),
+            Command::UpgradeAll { path: Some("facts/harbor".into()), max: Some(5), dry_run: true }
+        );
+        assert_eq!(parse("/upgrade ALL --max=3").unwrap(), Command::UpgradeAll { path: None, max: Some(3), dry_run: false });
+        // A malformed bulk form is a usage line, never a question for the provider.
+        for bad in ["/upgrade all --max x", "/upgrade all --max", "/upgrade all --max 0", "/upgrade all --bogus", "/upgrade all a b"] {
+            assert!(matches!(parse(bad).unwrap(), Command::Usage(u) if u.starts_with("usage: /upgrade all")), "{bad}");
+        }
+        assert_eq!(parse("/upgrade facts/harbor/allusion").unwrap(), Command::Upgrade(Some("facts/harbor/allusion".into())));
         assert_eq!(parse("/stale 30").unwrap(), Command::Stale(Some("30".into())));
+        assert_eq!(parse("/drift").unwrap(), Command::Drift(None));
+        assert_eq!(parse("/drift harbor/arrival").unwrap(), Command::Drift(Some("harbor/arrival".into())));
+        assert_eq!(parse("/anachronism").unwrap(), Command::Anachronism(None));
+        assert_eq!(parse("/anachronism harbor").unwrap(), Command::Anachronism(Some("harbor".into())));
         assert_eq!(parse("/sources").unwrap(), Command::Sources);
         assert_eq!(parse("/import /docs/rome.md").unwrap(), Command::Import(Some("/docs/rome.md".into())));
         assert_eq!(parse("/import").unwrap(), Command::Import(None));

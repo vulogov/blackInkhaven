@@ -115,6 +115,11 @@ pub struct Config {
     /// class (article / IEEEtran / elsarticle / two-column).
     #[serde(default)]
     pub tex_export: TexExportConfig,
+    /// 3.24 RESRCH-ANSWER-B — export-wide settings: how cited facts leave the
+    /// project (`export.citations`). Off by default, so no export changes until
+    /// the author asks.
+    #[serde(default)]
+    pub export: ExportConfig,
     /// TYPST-UNIVERSE (1.6.15+) — the `Ctrl+V #` package import picker source.
     #[serde(default)]
     pub typst_universe: TypstUniverseConfig,
@@ -302,6 +307,7 @@ impl Default for Config {
             docs: DocsConfig::default(),
             frontmatter: FrontmatterConfig::default(),
             tex_export: TexExportConfig::default(),
+            export: ExportConfig::default(),
             typst_universe: TypstUniverseConfig::default(),
             myth: MythConfig::default(),
             canon: CanonConfig::default(),
@@ -1839,6 +1845,14 @@ pub struct EditorConfig {
     #[serde(default)]
     pub show_facts_chip: bool,
 
+    /// 3.24 RESRCH-ANSWER (ANSWER-A) — tree-pane citation glyphs on
+    /// manuscript paragraphs: `◆` cites at least one Facts-book fact,
+    /// `◇` carries a checkable claim (a number, a date, a known name
+    /// beside one) and cites nothing. On by default; the `◇` pass reads
+    /// each visible paragraph once and is cached by its modified time.
+    #[serde(default = "default_show_citation_glyphs")]
+    pub show_citation_glyphs: bool,
+
     /// 1.2.18+ R.3 — show a status-bar reading-time
     /// chip for the current book: total audiobook /
     /// read-aloud length + the time remaining from the
@@ -1977,6 +1991,10 @@ fn default_continuation_anchor_count() -> usize {
 
 fn default_footnote_style() -> String {
     "typst".into()
+}
+
+fn default_show_citation_glyphs() -> bool {
+    true
 }
 
 fn default_show_glossary_chip() -> bool {
@@ -3130,6 +3148,7 @@ impl Default for EditorConfig {
             footnote_style: default_footnote_style(),
             show_glossary_chip: default_show_glossary_chip(),
             show_facts_chip: false,
+            show_citation_glyphs: default_show_citation_glyphs(),
             reading_time_chip: false,
             reading_wpm: default_reading_wpm(),
             echo_window: default_echo_window(),
@@ -4183,6 +4202,28 @@ pub struct TexExportConfig {
     pub extra_packages: Vec<String>,
     /// Raw preamble lines inserted verbatim before `\begin{document}`.
     pub preamble: Vec<String>,
+}
+
+/// 3.24 RESRCH-ANSWER-B — `export:` block. Cited facts (RESRCH-LOOP `Cites`
+/// edges) can leave the project with the prose: `citations` picks how, and the
+/// `inkhaven export --citations` flag overrides it per run.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExportConfig {
+    /// `off` (default) | `footnotes` | `endnotes` | `keys`. `footnotes` attaches
+    /// one `#footnote[…]` per cited fact; `endnotes` a superscript marker and a
+    /// trailing Notes section numbered per chapter; `keys` only the Sources
+    /// `@key` after the last sentence.
+    pub citations: String,
+    /// Drop notes whose fact has no Sources entry and mark a link whose
+    /// paragraph changed after citing `(stale)`. `--strict-citations` on the CLI.
+    pub strict_citations: bool,
+}
+
+impl Default for ExportConfig {
+    fn default() -> Self {
+        Self { citations: "off".into(), strict_citations: false }
+    }
 }
 
 /// TYPST-UNIVERSE (1.6.15+) — the `Ctrl+V #` import picker's package source.

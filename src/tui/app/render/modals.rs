@@ -7695,6 +7695,94 @@ impl super::super::App {
         );
     }
 
+    /// 3.24 RESRCH-ANSWER (ANSWER-A) — the fact card. Same panel shape as the
+    /// Bund pane: fact body (rendered markdown) on top, provenance / source /
+    /// link lines below, key hint in the footer.
+    pub(in crate::tui::app) fn draw_fact_card_modal(&mut self, f: &mut ratatui::Frame, area: Rect) {
+        let (entry, index, n, scroll, confirm) = match &self.modal {
+            Modal::FactCard { entries, index, scroll, confirm_uncite, .. } => match entries.get(*index) {
+                Some(e) => (e.clone(), *index, entries.len(), *scroll, *confirm_uncite),
+                None => return,
+            },
+            _ => return,
+        };
+        let width = area.width.saturating_sub(8).max(60);
+        let height = area.height.saturating_sub(4).max(12);
+        let x = area.x + (area.width.saturating_sub(width)) / 2;
+        let y = area.y + (area.height.saturating_sub(height)) / 2;
+        let rect = Rect { x, y, width, height }.intersection(area);
+        f.render_widget(ratatui::widgets::Clear, rect);
+
+        let header = format!(" ◆ Fact {}/{} · {} ", index + 1, n, entry.path);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .title(header)
+            .border_style(Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD))
+            .style(Style::default().bg(self.theme.modal_bg).fg(self.theme.modal_fg));
+        let inner = block.inner(rect);
+        f.render_widget(block, rect);
+
+        let mut lines: Vec<Line<'static>> = self.render_markdown_cached(&entry.body);
+        if lines.is_empty() {
+            lines.push(Line::from(entry.body.clone()));
+        }
+        lines.push(Line::from(""));
+        let dim = Style::default().add_modifier(Modifier::DIM);
+        lines.push(Line::from(vec![
+            Span::styled("provenance  ", dim),
+            Span::raw(entry.provenance.clone()),
+        ]));
+        lines.push(Line::from(vec![
+            Span::styled("source      ", dim),
+            match &entry.source_key {
+                Some(k) => Span::styled(format!("@{k}"), Style::default().fg(Color::Green)),
+                None => Span::styled("none in the Sources book", dim),
+            },
+        ]));
+        lines.push(Line::from(vec![
+            Span::styled("cited via   ", dim),
+            Span::raw(if entry.via.is_empty() { "—".to_string() } else { entry.via.clone() }),
+        ]));
+        match &entry.stale_since {
+            Some(since) => {
+                let day: String = since.chars().take(10).collect();
+                lines.push(Line::from(vec![
+                    Span::styled("stale since ", dim),
+                    Span::styled(
+                        format!("{day} — the paragraph was saved with different text after this fact was cited · r re-cites"),
+                        Style::default().fg(Color::Yellow),
+                    ),
+                ]));
+            }
+            None => lines.push(Line::from(vec![
+                Span::styled("link        ", dim),
+                Span::styled("in step with the paragraph", Style::default().fg(Color::Green)),
+            ])),
+        }
+
+        let body_h = inner.height.saturating_sub(1) as usize;
+        let total = lines.len();
+        let scroll = scroll.min(total.saturating_sub(1));
+        let visible: Vec<Line<'static>> = lines.into_iter().skip(scroll).take(body_h).collect();
+        let body_rect = Rect { x: inner.x, y: inner.y, width: inner.width, height: inner.height.saturating_sub(1) };
+        f.render_widget(Paragraph::new(visible).wrap(Wrap { trim: false }), body_rect);
+
+        let footer_rect = Rect { x: inner.x, y: inner.y + inner.height.saturating_sub(1), width: inner.width, height: 1 };
+        let hint = if confirm {
+            " uncite this fact? press u again · any other key cancels ".to_string()
+        } else {
+            let more = if scroll + body_h < total { " · more below" } else { "" };
+            format!(
+                " Enter jump to fact · r re-cite · u uncite · {}↑↓ scroll · Esc close{more} ",
+                if n > 1 { "n/p next/prev · " } else { "" }
+            )
+        };
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(hint, Style::default().add_modifier(Modifier::DIM)))),
+            footer_rect,
+        );
+    }
+
     pub(in crate::tui::app) fn draw_progress_modal(&mut self, f: &mut ratatui::Frame, area: Rect) {
         let scroll = match &self.modal {
             Modal::Progress { scroll } => *scroll,

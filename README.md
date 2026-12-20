@@ -27,48 +27,46 @@ one HJSON line away.
 
 ![Inkhaven screenshot](screen.png)
 
-## Latest release · 3.23.0 — The Corpus Joins the Prose
+## Latest release · 3.24.0 — The Prose Answers Back
 
-3.23.0 connects the Facts corpus to the manuscript, and closes a full
-performance, correctness and security audit of the tree — every finding
-fixed. One new explicit dependency (`encoding_rs`, already in the tree);
-zip 9, quick-xml 0.42, lopdf 0.42, rusqlite 0.44; minimum Rust 1.89:
+3.24.0 makes the paragraph → fact link speak: read it in the editor, export
+it, keep it true, and let the dated corpus check the prose. No new
+dependency; minimum Rust 1.89:
 
-- **A paragraph cites a fact** — `Ctrl+V @`, Tab, Enter records a
-  paragraph → fact link; `Ctrl+V =` lists the facts behind the open
-  paragraph; `/used` and `/unsupported` read the link from either side
-  (a deterministic claim detector: quantities, dates, project names);
-  a citation goes **stale** when the prose it supports changes, and
-  `/stale` says which paragraphs moved.
-- **The manuscript writes its research agenda** — `/questions` turns a
-  book's claims into a `--batch` file whose answers file beside the chapter
-  they support; `/event` makes a Timeline event out of a dated fact with an
-  evidence edge back to it; `/about <name>` lists everything the corpus
-  knows about a glossary term, character or place.
-- **The project config is a trust boundary** — a project you have not
-  trusted cannot grant itself script trust, widen the sandbox, redirect
-  prompts to its own endpoint, name spawned binaries or point absolute
-  directories; `inkhaven trust --grant` after you have read it. `bund:`
-  snippets, the research sync's out-of-tree folders and the Tavily key
-  (now from `TAVILY_API_KEY`) sit behind the same line; `/web` and
-  `/deadsources` refuse non-public addresses.
-- **The editor keeps what you typed** — a failed save says so and keeps
-  the buffer dirty; nothing closes a dirty buffer without saving it;
-  autosave never overwrites a file changed outside the editor; undo-delete
-  cannot lose the paragraph it restores; comment sidecars follow their
-  paragraph; config writes are atomic; project replace reads and writes the
-  same text; no modal panics on a small terminal.
-- **Faster where it was slow** — a save re-reads one file instead of the
-  project, startup loads the hierarchy once instead of nine times, rendered
-  markdown is cached, the research TUI redraws on demand, health checks run
-  off the runtime. Advisories 66 → 15, the rest transitive. Six new ignored
-  probes and five new research probe sections.
+- **The fact card** — `Ctrl+V =` opens the fact behind the open paragraph
+  as a card: its text, provenance, Sources `@key`, how it was cited and
+  whether the link is still in step with the prose; `Enter` jumps, `r`
+  re-cites, `u u` uncites. The tree marks cited paragraphs `◆` and
+  uncited claims `◇`.
+- **Cited facts leave with the prose** — `inkhaven export pdf --citations
+  footnotes|endnotes|keys` (or `export.citations`, off by default) attaches
+  each cited paragraph's facts as Typst footnotes, a `= Notes` section or
+  bare `@key`s with `sources.bib` written beside the output; Markdown,
+  DOCX, TeX and the HTML site carry them in their own idiom.
+- **A stale citation is judged, not just flagged** — `/drift` hands a
+  changed paragraph and its cited facts to the Confront judge; still
+  supported clears on confirm, contradicts records an edge and an Output
+  row that opens the card, silent proposes the uncite.
+- **The Timeline meets the world** — `/anachronism` dates every scene a
+  Timeline event covers, gathers its nouns (Glossary, places, phrases, a
+  curated technology list, Wikidata inception dates cached 90 days) and
+  reports the terms younger than the scene; `anachronism.hjson` and
+  `#anachronism-ok` suppress.
+- **One health gate** — `inkhaven research --check` counts unsupported
+  paragraphs, stale links, aging facts, dead sources, open contradictions
+  and anachronisms in one headless run with no provider call, and exits 1
+  only past a `--max-*` threshold — made for a pre-push hook.
+- **Every model fact re-grounded** — `/upgrade all` runs the structured
+  corroboration over the Facts book with a table of upgraded / no
+  corroboration / contradicted / skipped, capped by `--max` and the session
+  budget. A stability pass over everything new is in this release too.
 
-Read the full notes: [`Documentation/RELEASE_NOTES/3.23.0.md`](Documentation/RELEASE_NOTES/3.23.0.md).
-Behaviour changes are listed there under *Upgrade notes* (privileged config
-keys ignored until the project is trusted, `research.web.api_key_env`,
-Rust 1.89, visible save failures, replace refusing a stale scan, the
-`/event` date rule, `--agentic` exit status); existing projects open unchanged.
+Read the full notes: [`Documentation/RELEASE_NOTES/3.24.0.md`](Documentation/RELEASE_NOTES/3.24.0.md).
+Behaviour changes are listed there under *Upgrade notes* (`Ctrl+V =` opens
+the card for a single fact, gregorian day 31 as the month's last day, the
+exit codes of the headless research runs, `--dry-run` on both plan modes);
+exports change only when `--citations` is asked for, and existing projects
+open unchanged.
 
 **Stable baseline · 3.0.0.** 3.0.0 remains the stable, maintained edition — the
 intelligence suite that watches, reads, and remembers itself (SEMNET → GRAPHMIND →
@@ -257,7 +255,8 @@ hardened surface. Every release's notes live under
 - `search "phrase"` — semantic search from the shell.
 - `reindex` — re-walk `.typ` files into the database.
 - `export typst` / `export pdf` — produce a single Typst manuscript or a
-  built PDF.
+  built PDF; `--citations footnotes|endnotes|keys` attaches the cited
+  facts (3.24).
 - `import-help --documents-directory <dir>` — populate the Help book from
   a directory of markdown / text / typst files (wipes Help first).
 - `prose profile` / `drift` / `suggest` — deterministic narrative-voice
@@ -269,7 +268,8 @@ hardened surface. Every release's notes live under
 - `research --cite` / `--uncite` / `--used` / `--unsupported` / `--stale` /
   `--questions-from` / `--event` / `--about` / `--deadsources` — the
   research assistant's manuscript loop from the shell (3.23; `--json` on
-  the readers, `--batch` and `--agentic` for headless runs).
+  the readers, `--batch` and `--agentic` for headless runs); `--drift`,
+  `--anachronism`, `--upgrade` and the `--check` health gate (3.24).
 - `canon list` / `read` / `impact` / `why` / `history` / `log` / `graph` /
   `commit` / `ground` / `reground` / `compact` / `harvest` / `accept` / `discard`
   — the Canon Ledger from the shell (read = the ledger checked against the
@@ -288,7 +288,7 @@ hardened surface. Every release's notes live under
 ### Configuration
 A single `inkhaven.hjson` in each project root drives every knob:
 embedding model, LLM providers, autosave cadence, sync interval, hierarchy
-depth, language, snowball stemmers, the full visual theme (per-pane
+depth, language, snowball stemmers, export citations, the full visual theme (per-pane
 backgrounds and foregrounds, all syntax colours, lexicon highlight
 colours), key bindings, and backup policy. Personal overrides live in
 `~/.config/inkhaven/`; a project you have not trusted cannot set the

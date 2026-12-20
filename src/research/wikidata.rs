@@ -59,6 +59,9 @@ pub(super) async fn fetch(cfg: WikidataConfig, query: String, language: String) 
         .json()
         .await
         .map_err(|e| anyhow!("wikidata search decode: {e}"))?;
+    if let Some(e) = api_error(&search) {
+        return Err(anyhow!("wikidata search: {e}"));
+    }
     let qid = search
         .get("search")
         .and_then(|s| s.as_array())
@@ -134,6 +137,166 @@ pub(super) async fn fetch(cfg: WikidataConfig, query: String, language: String) 
         .collect();
 
     Ok(WdEntity { qid, label, description, statements })
+}
+
+/// 3.24 ANSWER-D — when a thing existed, typed. The top search hit is taken
+/// only when its label or alias **equals** the query (case-insensitive): a
+/// fuzzy best match would date the wrong thing. Reads inception (P571),
+/// invention/discovery (P575), earliest written record (P1249), start time
+/// (P580) for the earliest year, dissolved (P576) / end time (P582) for the
+/// end; a decade- or century-precision claim carries its fuzz. `Ok(None)` is a
+/// miss (no entity, or no exact label) — cached like a hit.
+pub(super) async fn fetch_dates(
+    cfg: WikidataConfig,
+    query: String,
+    language: String,
+) -> Result<Option<super::anachronism::Dated>> {
+    let base = cfg.endpoint.trim_end_matches('/').to_string();
+    let api = format!("{base}/w/api.php");
+    let client = reqwest::Client::builder()
+        .user_agent("inkhaven-research/1.0 (https://crates.io/crates/inkhaven)")
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| anyhow!("http client: {e}"))?;
+    let search: Json = client
+        .get(&api)
+        .query(&[
+            ("action", "wbsearchentities"),
+            ("search", query.as_str()),
+            ("language", language.as_str()),
+            ("uselang", language.as_str()),
+            ("type", "item"),
+            ("limit", "5"),
+            ("format", "json"),
+        ])
+        .send()
+        .await
+        .map_err(|e| anyhow!("wikidata search: {e}"))?
+        .json()
+        .await
+        .map_err(|e| anyhow!("wikidata search decode: {e}"))?;
+    if let Some(e) = api_error(&search) {
+        return Err(anyhow!("wikidata search: {e}"));
+    }
+    let hits = exact_search_hits(&search, &query);
+    if hits.is_empty() {
+        return Ok(None);
+    }
+    // One batched claims fetch for every exact-label hit; the first entity
+    // (in search order) that carries a date wins — `Telephone` the song has
+    // none, `telephone` the device has an inception.
+    let ids: Vec<&str> = hits.iter().map(|(q, _)| q.as_str()).collect();
+    let ids = ids.join("|");
+    let entities: Json = client
+        .get(&api)
+        .query(&[
+            ("action", "wbgetentities"),
+            ("ids", ids.as_str()),
+            ("props", "claims"),
+            ("format", "json"),
+        ])
+        .send()
+        .await
+        .map_err(|e| anyhow!("wikidata entity: {e}"))?
+        .json()
+        .await
+        .map_err(|e| anyhow!("wikidata entity decode: {e}"))?;
+    if let Some(e) = api_error(&entities) {
+        return Err(anyhow!("wikidata entity: {e}"));
+    }
+    let mut first: Option<super::anachronism::Dated> = None;
+    for (qid, label) in &hits {
+        let Some(entity) = entities.get("entities").and_then(|e| e.get(qid)) else { continue };
+        let d = dates_from_claims(entity, qid, label);
+        if d.earliest.is_some() || d.dissolved.is_some() {
+            return Ok(Some(d));
+        }
+        if first.is_none() {
+            first = Some(d);
+        }
+    }
+    Ok(first)
+}
+
+/// The MediaWiki API answers HTTP 200 with `{"error": {"code": …, "info": …}}`
+/// when throttled (`ratelimited`, `maxlag`) or misused; a reply like that must
+/// not be read as "no such entity" — the anachronism cache would keep that
+/// miss for 90 days.
+fn api_error(json: &Json) -> Option<String> {
+    let e = json.get("error")?;
+    let code = e.get("code").and_then(|c| c.as_str()).unwrap_or("error");
+    let info = e.get("info").and_then(|c| c.as_str()).unwrap_or("");
+    Some(if info.is_empty() { code.to_string() } else { format!("{code}: {info}") })
+}
+
+/// Every search result whose label or matched alias equals `query`, in
+/// search order.
+fn exact_search_hits(search: &Json, query: &str) -> Vec<(String, String)> {
+    let want = query.trim().to_lowercase();
+    let Some(arr) = search.get("search").and_then(|s| s.as_array()) else { return Vec::new() };
+    arr.iter().filter_map(|e| {
+        let id = e.get("id")?.as_str()?;
+        let label = e.get("label").and_then(|l| l.as_str()).unwrap_or(id);
+        let matched = e.get("match").and_then(|m| m.get("text")).and_then(|t| t.as_str()).unwrap_or("");
+        let aliases_hit = e
+            .get("aliases")
+            .and_then(|a| a.as_array())
+            .is_some_and(|a| a.iter().any(|x| x.as_str().is_some_and(|x| x.to_lowercase() == want)));
+        (label.to_lowercase() == want || matched.to_lowercase() == want || aliases_hit)
+            .then(|| (id.to_string(), label.to_string()))
+    }).collect()
+}
+
+/// Read the dating claims of a `wbgetentities` entity block.
+fn dates_from_claims(entity: &Json, qid: &str, label: &str) -> super::anachronism::Dated {
+    let claims = entity.get("claims").and_then(|c| c.as_object());
+    let first_time = |prop: &str| -> Option<(i64, i64)> {
+        let arr = claims?.get(prop)?.as_array()?;
+        ranked_statements(arr).into_iter().find_map(|st| {
+            let v = st.get("mainsnak")?.get("datavalue")?;
+            if v.get("type")?.as_str()? != "time" {
+                return None;
+            }
+            let val = v.get("value")?;
+            let year = time_year(val.get("time")?.as_str()?)?;
+            let fuzz = match val.get("precision").and_then(|p| p.as_u64()).unwrap_or(9) {
+                p if p >= 9 => 0,
+                8 => 10,
+                7 => 100,
+                _ => 1000,
+            };
+            Some((year, fuzz))
+        })
+    };
+    let mut earliest: Option<(i64, i64, &str)> = None;
+    for (prop, kind) in [("P571", "inception"), ("P575", "invented"), ("P1249", "first recorded"), ("P580", "start")] {
+        if let Some((y, f)) = first_time(prop) {
+            if earliest.is_none_or(|(ey, _, _)| y < ey) {
+                earliest = Some((y, f, kind));
+            }
+        }
+    }
+    let dissolved = first_time("P576").or_else(|| first_time("P582"));
+    let fuzz = earliest.map(|(_, f, _)| f).unwrap_or(0).max(dissolved.map(|(_, f)| f).unwrap_or(0));
+    super::anachronism::Dated {
+        qid: qid.to_string(),
+        label: label.to_string(),
+        earliest: earliest.map(|(y, _, _)| y),
+        earliest_kind: earliest.map(|(_, _, k)| k.to_string()).unwrap_or_default(),
+        dissolved: dissolved.map(|(y, _)| y),
+        fuzz,
+    }
+}
+
+/// The year of a Wikibase time value (`+1876-03-07T00:00:00Z`, `-0500-00-00…`).
+pub(super) fn time_year(t: &str) -> Option<i64> {
+    let t = t.trim();
+    let (neg, body) = match t.strip_prefix('-') {
+        Some(b) => (true, b),
+        None => (false, t.trim_start_matches('+')),
+    };
+    let year: i64 = body.split('-').next()?.parse().ok()?;
+    Some(if neg { -year } else { year })
 }
 
 /// The statements of one property in rank order of use: all `preferred` ones if
@@ -317,6 +480,25 @@ pub(super) fn render(entity: &WdEntity) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dates_from_claims_take_the_earliest_and_the_exact_hit() {
+        let entity = serde_json::json!({ "claims": {
+            "P571": [{ "rank": "normal", "mainsnak": { "datavalue": { "type": "time", "value": { "time": "+1877-00-00T00:00:00Z", "precision": 9 } } } }],
+            "P575": [{ "rank": "normal", "mainsnak": { "datavalue": { "type": "time", "value": { "time": "+1876-03-07T00:00:00Z", "precision": 11 } } } }],
+            "P576": [{ "rank": "normal", "mainsnak": { "datavalue": { "type": "time", "value": { "time": "+1960-00-00T00:00:00Z", "precision": 8 } } } }],
+        }});
+        let d = dates_from_claims(&entity, "Q1", "telephone");
+        assert_eq!((d.earliest, d.earliest_kind.as_str(), d.dissolved, d.fuzz), (Some(1876), "invented", Some(1960), 10));
+        assert_eq!(time_year("-0500-00-00T00:00:00Z"), Some(-500));
+        assert_eq!(time_year("+2024-01-02T00:00:00Z"), Some(2024));
+        let search = serde_json::json!({ "search": [
+            { "id": "Q9", "label": "telephony", "match": { "text": "telephony" } },
+            { "id": "Q11035", "label": "telephone", "match": { "text": "telephone" } },
+        ]});
+        assert_eq!(exact_search_hits(&search, "Telephone"), vec![("Q11035".to_string(), "telephone".to_string())]);
+        assert!(exact_search_hits(&search, "telephones").is_empty());
+    }
 
     #[test]
     fn availability_and_time() {

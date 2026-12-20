@@ -12,6 +12,8 @@ pub struct Labels {
     pub search: &'static str,
     pub skip: &'static str,
     pub built_with: &'static str,
+    /// 3.24 ANSWER-B — heading of a page's cited-facts notes.
+    pub notes: &'static str,
 }
 
 impl Labels {
@@ -23,6 +25,7 @@ impl Labels {
                 search: "Поиск",
                 skip: "Перейти к содержимому",
                 built_with: "Сделано с помощью",
+                notes: "Примечания",
             },
             "fr" | "french" | "français" | "francais" => Labels {
                 contents: "Sommaire",
@@ -30,6 +33,7 @@ impl Labels {
                 search: "Rechercher",
                 skip: "Aller au contenu",
                 built_with: "Réalisé avec",
+                notes: "Notes",
             },
             "de" | "german" | "deutsch" => Labels {
                 contents: "Inhalt",
@@ -37,6 +41,7 @@ impl Labels {
                 search: "Suche",
                 skip: "Zum Inhalt springen",
                 built_with: "Erstellt mit",
+                notes: "Anmerkungen",
             },
             "es" | "spanish" | "español" | "espanol" => Labels {
                 contents: "Contenido",
@@ -44,6 +49,7 @@ impl Labels {
                 search: "Buscar",
                 skip: "Ir al contenido",
                 built_with: "Hecho con",
+                notes: "Notas",
             },
             _ => Labels {
                 contents: "Contents",
@@ -51,6 +57,7 @@ impl Labels {
                 search: "Search",
                 skip: "Skip to content",
                 built_with: "Built with",
+                notes: "Notes",
             },
         }
     }

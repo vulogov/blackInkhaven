@@ -522,11 +522,29 @@ A knowledge base decays; these tend it.
   model whether any source **corroborates** it. If one does (and none contradicts), the fact's
   **provenance tier is raised** to that source (its tree tier glyph updates) — a speculative claim becomes
   a cited one. **The fact text is never changed**; only the provenance. Already-structured facts are
-  skipped. (RESRCH-5 / R5-E.)
+  skipped. (RESRCH-5 / R5-E.) Since 3.24 a source that **contradicts** the claim is reported as such
+  (the fact stays `model` and gets a `research_upgrade` Output row — Enter jumps to the fact) instead of
+  reading as a plain "not corroborated".
+- **`/upgrade all [facts/path] [--max N] [--dry-run]` (3.24).** The same re-grounding over **every
+  `model` fact** under the Facts book (or a chapter / fact path), in tree order, at most `--max` per run
+  (default 25). The plan prints first — the facts, the judge-call count, the sources enabled — and
+  `--dry-run` stops there; otherwise each fact's line is appended as it is judged and the turn ends as a
+  table: *upgraded / no corroboration / contradicted / skipped*. In the research TUI the run also
+  stops early when the session cost passes `research.session_budget_warn` (the note that is only
+  informative elsewhere is a hard stop here, since nobody is watching a bulk run); facts not reached
+  count as skipped, and the report says to run again. A provider failure stops the run too — the
+  next call would fail the same way. Gathering is keyless network; the one provider call per fact is
+  the judge. From the shell: `inkhaven research --upgrade [all|facts/path] [--max N] [--dry-run]
+  [--json]` prints the same table (bounded by `--max` only — the shell keeps no session cost) and
+  exits **1** when a fact was contradicted and **2** when a provider failure stopped the run, so an
+  overnight re-grounding can run from cron without an outage reading as a clean pass. A malformed
+  `/upgrade all …` (a bad `--max`, an unknown flag) shows the usage line; it is never sent to the
+  provider as a question.
 - **`/stale [days]`** lists your **`model` / `web`** facts older than *N* days (default 90) — the ones
   whose grounding may have drifted — so you can re-verify or `/upgrade` them. Read-only. (R5-F.) Since
   3.23 the same reply has a second half — the manuscript paragraphs whose citations predate the text
-  they support (§9¾). From the shell: `inkhaven research --stale [days]`.
+  they support (§9¾), and since 3.24 it ends by pointing at `/drift`, which judges those flags
+  instead of just listing them. From the shell: `inkhaven research --stale [days]`.
 - **`/deadsources`** (alias `/deadlinks`) sweeps every URL a **`web`** fact recorded and every file a
   **`document`** fact was imported from, and reports the ones that no longer resolve — `HTTP 404`,
   `HTTP 410`, `unreachable`, `file missing`. It is deliberately conservative: a bot-block (403/429), a
@@ -537,6 +555,24 @@ A knowledge base decays; these tend it.
   `inkhaven research --deadsources` prints the same report (`--json` for scripts) and, like
   `inkhaven docs links`, exits non-zero when anything is dead, so it fits a CI step. A corpus with no
   external sources is a clean pass.
+- **`inkhaven research --check` — the health gate (3.24).** One headless run, no provider call, no
+  network unless `--probe`: it counts **unsupported paragraphs** (claims, no citation), **stale
+  links** (citations whose paragraph changed), **aging facts** (`model` / `web` facts older than
+  `--aging-days`, default 180), **dead sources** (from the last `--deadsources` or `--check --probe`
+  sweep's cache, `.inkhaven/deadsources-cache.json`; `--probe` sweeps now), **open contradictions**
+  (`contradicts` / `in_tension` edges), and **anachronism hits** (curated terms and the Wikidata
+  cache, never a lookup). Six lines and a verdict, or `--json`; exit **1** when any
+  `--max-unsupported`, `--max-stale`, `--max-dead`, `--max-contradictions` is exceeded — unset
+  never fails, so a bare `--check` is a report. `inkhaven doctor` names it. A pre-push hook:
+
+  ```sh
+  #!/bin/sh
+  # .git/hooks/pre-push — refuse to push a manuscript that cites less than it claims
+  inkhaven research --check --max-unsupported 0 --max-stale 0 --max-contradictions 0 || exit 1
+  ```
+
+  Add `--probe --max-dead 0` when the network is at hand, or run `inkhaven research --deadsources`
+  from time to time so the cache the gate reads is fresh.
 - **Insert-time contradiction warning.** When a `/fact` about to be confirmed is a near-duplicate of a
   fact you already hold *and* flips its polarity or changes its number (*X is Y* vs *X is not Y*,
   *40 km* vs *60 km*), the overlay says `⚠ contradicts <path>` instead of `similar to`; `Ctrl+S` again
@@ -733,6 +769,83 @@ rows. `/stale [days]` now has two halves: the aging `model` / `web` facts it alw
 **changed paragraphs** whose citations predate the text they support. Clear a flag by re-citing the
 fact (`Ctrl+V @` → Tab → Enter), which also refreshes the fingerprint, or by putting the text back.
 From the shell: `inkhaven research --stale [days]`; `inkhaven doctor` counts the flagged links.
+
+### The prose answers back (3.24)
+
+3.23 stored the link and flagged it. 3.24 makes the link **speak** — in the editor and in the
+research assistant.
+
+- **The fact card (editor).** `Ctrl+V =` with one cited fact opens the card at once; with several
+  it lists the Output rows as before, and **Enter** on a row opens the card for that fact (the
+  `research_stale` row that lands on save, and the `research_drift` row below, open it too). The
+  card shows the fact's text, its provenance (`wikidata: Q…`, `model · from query: …`, `computed ·
+  …`), the Sources `@key` it resolves to when there is one, how the link was made, and whether the
+  link is **in step with the paragraph** or **stale since** a date. Inside the card: **Enter** jumps
+  to the fact, **`r`** re-cites with the paragraph's current fingerprint and clears the flag, **`u`
+  twice** uncites (one `u` asks; any other key cancels; the last uncite closes the card), **`n`/`p`**
+  page through the paragraph's facts, `Esc` closes. The fact's text is read-only on the card — edit
+  it in the Facts book.
+- **Citation glyphs (tree pane).** `◆` on a paragraph that cites at least one fact; `◇` on a
+  paragraph that carries a **checkable claim** — a number, a date, a known name beside one, the
+  same detector `/unsupported` uses — and cites nothing. Plain prose gets nothing. On by default;
+  `editor.show_citation_glyphs: false` turns it off. The `◇` pass reads each visible paragraph once
+  and remembers the answer until the paragraph changes.
+- **`/drift [book|book/chapter|all]` — the stale link is judged, not just flagged.** It takes the
+  *changed paragraphs* half of `/stale`, reads each paragraph as it is now, and asks the Confront
+  judge once per paragraph how the prose relates to each fact it still cites. The reply is sorted
+  into: **still supported** (the prose still asserts the fact), **qualified** (with a caveat),
+  **tension**, **contradicts**, and **no longer claimed** (the paragraph does not make the claim any
+  more). Then:
+  - *contradicts* and *tension* are recorded at once as `Judged` stance edges on the paragraph —
+    the same edges `Ctrl+V ?` writes — and every *contradicts* lands as a **`research_drift`**
+    Warning row in the editor's Output pane, anchored to the paragraph; Enter opens the fact card;
+  - *still supported* links keep their flag until **you confirm**: the reply ends with *N
+    still-supported links keep the flag until you confirm*, **`y`** clears them (re-cites with the
+    current fingerprint), **`n`** or `Esc` keeps every flag. Nothing is cleared on the judge's word
+    alone;
+  - *no longer claimed* proposes an **uncite** and shows the command — it is never done for you.
+  One provider call per changed paragraph; the reply opens with the plan (paragraphs, links, calls)
+  while the first call runs, and a provider error stops the run with what was judged so far and
+  nothing cleared. From the shell: **`inkhaven research --drift [scope]`** judges and reports;
+  **`--auto-clear`** also refreshes the still-supported links; **`--dry-run`** prints the plan and
+  makes no call; `--json` for scripts. It exits **1** when any link contradicts, so it can sit in
+  a pre-push hook beside `--deadsources`, and **2** when a provider failure stopped it part-way —
+  the report (and the JSON's `stopped`) still lists the paragraphs already judged, whose findings
+  and, with `--auto-clear`, cleared flags are on disk. Re-judging a link replaces its earlier
+  stance edges, so a contradiction that is fixed and judged again clears from `--check`'s count.
+- **Endnotes on export — the evidence leaves with the prose.** `inkhaven export <format>
+  --citations footnotes|endnotes|keys` (or `export.citations` in `inkhaven.hjson`, default `off`)
+  attaches each paragraph's cited facts: one `#footnote[…]` per fact, or superscript markers and a
+  *Notes* section numbered per chapter, or only the Sources `@key`. A note is the `@key` when the
+  fact's provenance resolves to a Sources entry, otherwise the fact's first sentence and its
+  provenance line; `--strict-citations` keeps only keyed notes and marks a stale link `(stale)`.
+  A keyed Typst/PDF export written with `-o` gets `sources.bib` beside it. `/bibliography` reminds
+  you of the flag. Tutorial 15 has the full story.
+- **`/anachronism [book|book/chapter|all]` — the Timeline meets the world.** Deterministic, no
+  provider call, Wikidata only. Each paragraph in the scope is **dated** from the Timeline: the
+  events whose linked paragraphs include it give its years; a paragraph with no event of its own
+  inherits the dated span of its chapter (earliest start to latest end of the chapter's events);
+  a chapter with no dated event is listed once under *Undated (skipped)*. Year-precision events
+  carry ±1 year. Only a **`gregorian`** Timeline calendar takes part — a fictional calendar is
+  refused in one line, since its years meet no real-world dates. The paragraph's **nouns** are the
+  Glossary terms and synonyms, the Places roster (not the cast — a character's name can only be
+  dated by a namesake town or ship, never by the character), the World's declared places, bare
+  capitalised multi-word phrases (`Royal Navy`, `Great Western Railway`), and a curated
+  technology list shipped with the binary (`telephone` 1876, `railway` 1803, `aspirin` 1899, …;
+  `inkhaven anachronism-list` prints it). Curated terms carry their year; everything else is dated
+  by Wikidata's inception / invention / earliest-record claims — only an entity whose label
+  **equals** the term is accepted, so a fuzzy best match is never used; a namesake with the same
+  label still can be (a glossary term `Victoria` meets the Australian state), which is what the
+  allowlist is for — and the
+  answer, hit or miss, is cached in `.inkhaven/anachronism-cache.json` for 90 days (at most 60
+  lookups per run; the rest are reported as pending). A term whose earliest year is later than
+  the scene is a **hit** — `harbor/arrival/quay  "telephone" — first in 1876 (curated), scene
+  dated 1851 (±1 year)`; a thing **dissolved** before the scene is a softer second list. Suppress
+  with `anachronism.hjson` in the project root (`allow: [ "railway" ]` for deliberate
+  anachronisms and invented terms; `terms: [ { term: "steam tram", year: 1873 } ]` extends the
+  curated list — quote the strings, one per line) or by tagging a paragraph `#anachronism-ok`.
+  From the shell: **`inkhaven research --anachronism [scope]`** (`--json` for scripts), exit code 1
+  on a hit. With `research.wikidata.enabled: false` only the curated terms are dated.
 
 ---
 

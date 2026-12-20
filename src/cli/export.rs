@@ -5,6 +5,7 @@ use crate::cli::ExportFormat;
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::export;
+use crate::export::citations::CitationPlan;
 use crate::project::ProjectLayout;
 use crate::store::Store;
 use crate::store::hierarchy::Hierarchy;
@@ -23,6 +24,8 @@ pub fn run(
     eject_templates: Option<&Path>,
     blind: bool,
     bundle: Option<&Path>,
+    citations: Option<&str>,
+    strict_citations: bool,
 ) -> Result<()> {
     let layout = ProjectLayout::new(project);
     layout.require_initialized()?;
@@ -32,8 +35,51 @@ pub fn run(
 
     let scope = resolve_export_scope(&h, book_name)?;
     let floor_idx = parse_status_floor(status_floor)?;
-    let combined = build_combined(&layout, &h, scope.root_id, floor_idx, tag, profiles)?;
+    // 3.24 ANSWER-B — the cited facts that ride along with the prose. The flag
+    // wins over `export.citations`; `off` builds nothing and changes nothing.
+    let mode = CitationPlan::resolve_mode(citations, &cfg).map_err(Error::Store)?;
+    let plan = CitationPlan::build(&store, &layout, &h, &cfg, mode, strict_citations || cfg.export.strict_citations, scope.root_id)
+        .map_err(|e| Error::Store(format!("citations: {e:#}")))?;
+    if plan.is_on() {
+        eprintln!("{}", plan.summary());
+    }
+    let mut combined = build_combined(&layout, &h, scope.root_id, floor_idx, tag, profiles, &plan)?;
     let epub_title = scope.title_for_epub(project);
+
+    // ANSWER-B — a `@key` in the Typst needs a bibliography or `typst compile`
+    // stops on an unknown label. When the plan put keys into the source and the
+    // output is a file, write the Sources book beside it as `sources.bib` and
+    // close the document with `#bibliography(…)` unless the author placed one.
+    // (`--bundle` does the same for the LaTeX bundle on its own.)
+    if matches!(format, ExportFormat::Typst | ExportFormat::Pdf) && bundle.is_none() {
+        let keys = plan.keys();
+        if !keys.is_empty() {
+            match output {
+                Some(path) => {
+                    let entries = export::bundle::collect_bib_entries(&layout, &h);
+                    let (bib, n) = crate::sources::compile_bibtex(&entries);
+                    if n > 0 {
+                        let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+                        std::fs::create_dir_all(dir).map_err(Error::Io)?;
+                        let bib_path = dir.join("sources.bib");
+                        std::fs::write(&bib_path, bib.as_bytes())
+                            .map_err(|e| Error::Store(format!("write {}: {e}", bib_path.display())))?;
+                        if !combined.contains("#bibliography(") {
+                            combined.push_str(&format!(
+                                "\n#bibliography(\"sources.bib\", style: \"{}\")\n",
+                                cfg.sources.bibliography_style
+                            ));
+                        }
+                        eprintln!("wrote {} ({n} entr{}) for {} cited key(s)", bib_path.display(), if n == 1 { "y" } else { "ies" }, keys.len());
+                    }
+                }
+                None => eprintln!(
+                    "note: {} cited @key(s) in the Typst — add `#bibliography(\"sources.bib\")` or export with -o so sources.bib is written beside it",
+                    keys.len()
+                ),
+            }
+        }
+    }
 
     // PAPER (1.6.15+): prepend the front-matter title block (authors,
     // affiliations, abstract, keywords, funding) to the Typst-based exports.
@@ -124,7 +170,7 @@ pub fn run(
                 let out = output.ok_or_else(|| {
                     Error::Store("HTML export needs --output <dir>".into())
                 })?;
-                export::html::export_html(&layout, &store, &h, &cfg, scope.root_id, profiles, floor_idx, out, templates)
+                export::html::export_html(&layout, &store, &h, &cfg, scope.root_id, profiles, floor_idx, out, templates, &plan)
                     .map_err(|e| Error::Store(format!("html export: {e:#}")))?;
                 eprintln!("wrote HTML site to {}", out.display());
                 Ok(())
@@ -277,8 +323,9 @@ fn build_combined(
     status_floor: Option<usize>,
     tag: Option<&str>,
     profiles: &[(String, String)],
+    citations: &CitationPlan,
 ) -> Result<String> {
-    export::assemble_typst_source_profiled(layout, h, root_id, status_floor, tag, profiles)
+    export::assemble_typst_source_cited(layout, h, root_id, status_floor, tag, profiles, citations)
         .map_err(|e| Error::Store(format!("assemble: {e:#}")))
 }
 

@@ -28,6 +28,7 @@ into your file.
 - [`output`](#output)
 - [`goals`](#goals)
 - [`sync_interval_seconds`](#sync_interval_seconds)
+- [`export`](#export-324)
 - [Migration and forward compatibility](#migration-and-forward-compatibility)
 
 ## How the config is read
@@ -796,6 +797,43 @@ sync_interval_seconds: 600
 
 You rarely need to touch this. The default is conservative.
 
+## `export` (3.24+)
+
+How the facts a paragraph cites leave the
+project with the prose (RESRCH-ANSWER-B; see
+[Tutorial 15](Tutorials/15-multi-format-export.md)).
+Both keys are overridden per run by
+`inkhaven export --citations <mode>` and
+`--strict-citations`.
+
+```hjson
+{
+  export: {
+    // off | footnotes | endnotes | keys
+    citations: "off",
+    // drop notes whose fact has no Sources entry;
+    // mark a link whose paragraph changed "(stale)"
+    strict_citations: false
+  }
+}
+```
+
+- `citations` — `off` (default: no export changes),
+  `footnotes` (one `#footnote[…]` per cited fact,
+  native footnotes in PDF / Markdown / TeX),
+  `endnotes` (superscript markers and a trailing
+  Notes section numbered per chapter; the HTML
+  site always takes this shape), `keys` (only the
+  Sources `@key` after the last sentence). An
+  unknown value fails `inkhaven export` with the
+  valid list; the TUI's `Ctrl+B O` falls back to
+  `off` with a warning in the log.
+- `strict_citations` — keep only notes that
+  resolve to a Sources `@key`, and prefix a note
+  whose paragraph changed after citing with
+  `(stale)` (not in `keys` mode, where a bare
+  `@key` has nowhere to carry it).
+
 ## Migration and forward compatibility
 
 - Every field is `#[serde(default)]`. Old configs work with new releases
@@ -1406,6 +1444,29 @@ Useful at-a-glance check for cast density:
 tells you the cast is thin; 50 named places
 across a 200-paragraph manuscript tells you
 the reader has a thicket to navigate.
+
+### `editor.show_citation_glyphs` (3.24+)
+
+Tree-pane citation glyphs on manuscript
+paragraphs: `◆` when the paragraph cites at
+least one Facts-book fact (`Ctrl+V @` → Tab, or
+`inkhaven research --cite`), `◇` when it carries
+a **checkable claim** — a number, a date, a known
+name beside one, the `/unsupported` detector —
+and cites nothing. Plain prose shows neither.
+On by default. The `◇` pass reads each visible
+paragraph once and is remembered until the
+paragraph's modified time moves; the `◆` set is
+one edge query, refreshed on reload and after a
+cite or uncite.
+
+```hjson
+{
+  editor: {
+    show_citation_glyphs: false
+  }
+}
+```
 
 ### `editor.show_facts_chip` (1.2.21+)
 

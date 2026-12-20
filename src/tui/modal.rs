@@ -222,6 +222,24 @@ pub(super) fn visible_event_entries<'a>(
     }
 }
 
+/// One cited fact as the fact card shows it (3.24 RESRCH-ANSWER, ANSWER-A).
+#[derive(Debug, Clone)]
+pub(super) struct FactCardEntry {
+    pub fact: Uuid,
+    /// `facts/<book>/<chapter>/<slug>` path of the fact.
+    pub path: String,
+    /// Full fact body (markdown).
+    pub body: String,
+    /// `SourceRecord::summary()` — origin, detail, query.
+    pub provenance: String,
+    /// The Sources `@key` the provenance resolves to, when any.
+    pub source_key: Option<String>,
+    /// How the link was made (`picker`, `cli`, `research-event` …).
+    pub via: String,
+    /// RFC 3339 when the paragraph was saved with different text (LOOP-D).
+    pub stale_since: Option<String>,
+}
+
 pub(super) enum Modal {
     None,
     Adding {
@@ -301,6 +319,22 @@ pub(super) enum Modal {
     /// 30-day sparkline. Read-only; refresh on open.
     Progress {
         scroll: usize,
+    },
+    /// 3.24 RESRCH-ANSWER (ANSWER-A) — the fact card: the fact behind a
+    /// paragraph, readable without leaving it. Opened by Enter on a
+    /// `facts_behind` / `research_stale` / `research_drift` Output row, or
+    /// directly by `Ctrl+V =` when the paragraph cites exactly one fact.
+    /// `Enter` jumps to the fact, `r` re-cites (refreshes the fingerprint,
+    /// clears the stale flag), `u` twice uncites, `n`/`p` page through the
+    /// paragraph's facts, `Esc` closes. The fact body is read-only here.
+    FactCard {
+        /// The citing paragraph.
+        paragraph: Uuid,
+        entries: Vec<FactCardEntry>,
+        index: usize,
+        scroll: usize,
+        /// `u` was pressed once; the next `u` uncites.
+        confirm_uncite: bool,
     },
     /// Ctrl+V T — set / clear the per-paragraph word-count goal.
     /// Empty or `0` clears the target. Lives in the same input-

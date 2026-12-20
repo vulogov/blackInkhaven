@@ -198,8 +198,16 @@ fn convert_figure_image(line: &str) -> Option<String> {
 /// respecting nested brackets. Returns `(body, tail-after-])`. `None` if unbalanced.
 fn read_bracketed(s: &str) -> Option<(String, &str)> {
     let mut depth = 1i32;
+    let mut escaped = false;
     for (i, c) in s.char_indices() {
+        // A `\[` / `\]` is a literal bracket (the citation notes escape them),
+        // not a nesting level.
+        if escaped {
+            escaped = false;
+            continue;
+        }
         match c {
+            '\\' => escaped = true,
             '[' => depth += 1,
             ']' => {
                 depth -= 1;

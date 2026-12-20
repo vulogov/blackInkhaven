@@ -730,6 +730,8 @@ pub fn report(project: &Path) -> Result<String> {
                                     if unsupported > 0 { "  (inkhaven research --unsupported all)" } else { "" }
                                 ),
                             );
+                            // 3.24 ANSWER-F — the gate that turns these into exit codes.
+                            kv(out, "health gate", "inkhaven research --check [--max-unsupported N --max-stale N --max-dead N --max-contradictions N]");
                         }
                     }
                 }

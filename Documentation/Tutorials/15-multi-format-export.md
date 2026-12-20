@@ -39,6 +39,51 @@ inkhaven export epub -o draft.epub
 EPUB metadata uses the project directory name as the title; if
 you want something nicer, pass `--book-name` (see below).
 
+## Cited facts in the export (3.24)
+
+A paragraph that cites facts from the Facts book (`Ctrl+V @` → Tab,
+or `inkhaven research --cite`) can take its evidence with it.
+Nothing changes until you ask: `--citations` picks the shape, and
+`export.citations` in `inkhaven.hjson` sets it once for the project.
+
+```sh
+# One #footnote[…] per cited fact — real footnotes in PDF, Markdown, TeX
+inkhaven export pdf --citations footnotes -o draft.pdf
+
+# Superscript markers and a trailing "Notes" section numbered per chapter
+inkhaven export markdown --citations endnotes -o draft.md
+
+# Only the Sources @key after the last sentence; the bibliography does the rest
+inkhaven export typst --citations keys -o draft.typ
+
+# Leave out facts that have no Sources entry; mark links whose paragraph
+# changed after citing "(stale)"
+inkhaven export pdf --citations footnotes --strict-citations -o draft.pdf
+```
+
+What goes into a note is tiered. When the fact's provenance resolves
+to an entry in the Sources book (a `doi:` or `openalex:` / `arxiv:`
+detail that matches an entry's `doi` or `note`), the note is the bare
+`@key`. Otherwise it is the fact's first sentence and its provenance
+line (`manual entry`, `wikidata: Q…`, `model · from query: …`).
+`--strict-citations` keeps only the first tier. Notes attach after
+the paragraph's **last prose line**, so a closing `#image(…)` keeps
+its own line, and `keys` never repeats a key you already typed.
+
+Whenever a `@key` lands in a Typst or PDF export written with `-o`,
+the Sources book is compiled to `sources.bib` beside the output and
+the source closes with `#bibliography("sources.bib", …)` unless you
+placed one yourself; `typst compile` then resolves the citation.
+The HTML site has no footnotes, so `footnotes` and `endnotes` both
+become a superscript marker and a numbered **Notes** list at the end
+of each page. EPUB, `inkhaven docx` and `inkhaven manuscript` are
+not touched by this flag. The TUI's `Ctrl+B O` extra formats and
+`Ctrl+V` markdown follow `export.citations`.
+
+The exporter prints one line to stderr when citations are on —
+`citations: footnotes · 3 note(s) on 2 paragraph(s)` — and counts
+any link it left out, so a strict export never drops a fact silently.
+
 ## Picking one book in a multi-book project
 
 A project can host several user books (`Story`, `Sequel`,

@@ -196,6 +196,10 @@ impl super::App {
             self.draw_progress_modal(f, area);
             return;
         }
+        if matches!(self.modal, Modal::FactCard { .. }) {
+            self.draw_fact_card_modal(f, area);
+            return;
+        }
         if matches!(self.modal, Modal::GoalsEditor { .. }) {
             self.draw_goals_editor_modal(f, area);
             return;

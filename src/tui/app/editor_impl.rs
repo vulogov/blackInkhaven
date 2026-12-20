@@ -1067,6 +1067,8 @@ impl super::App {
         match Hierarchy::load(&self.store) {
             Ok(h) => {
                 self.hierarchy = h;
+                // 3.24 RESRCH-ANSWER (ANSWER-A) — the tree glyphs read these.
+                self.refresh_citation_index();
                 // 3.23 audit (C1) — the open documents carry the title and
                 // on-disk path of their node; a rename, move or type
                 // conversion elsewhere in the tree changes both, and a later

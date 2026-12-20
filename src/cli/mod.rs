@@ -414,6 +414,18 @@ pub enum Command {
         /// `tex` format (composes with `--blind`).
         #[arg(long)]
         bundle: Option<PathBuf>,
+        /// 3.24 — attach the facts each paragraph cites (Ctrl+V @ → Facts, or
+        /// `research --cite`): `footnotes` (one `#footnote[…]` per fact — native
+        /// footnotes in PDF / Markdown / TeX), `endnotes` (superscript markers
+        /// and a trailing Notes section per chapter; the HTML site always uses
+        /// this shape), `keys` (only the Sources `@key` after the last
+        /// sentence), `off`. Overrides `export.citations` in inkhaven.hjson.
+        #[arg(long, value_name = "off|footnotes|endnotes|keys")]
+        citations: Option<String>,
+        /// 3.24 — with citations on: leave out facts that have no Sources entry
+        /// and mark a link whose paragraph changed after citing `(stale)`.
+        #[arg(long)]
+        strict_citations: bool,
     },
 
     /// INDEX-1 — generate a back-of-book index (terms → the chapters they appear in)
@@ -693,6 +705,10 @@ pub enum Command {
     /// writes the marker after you have audited the config and the
     /// Scripts book; `--revoke` removes it. The same marker gates
     /// Bund script auto-load.
+    /// 3.24 RESRCH-ANSWER — print the curated anachronism term list
+    /// (`term`, earliest year) that `/anachronism` dates prose against, plus a
+    /// project's `anachronism.hjson` extras and allowances when run inside one.
+    AnachronismList,
     Trust {
         /// Trust this project: write `.inkhaven/trust`.
         #[arg(long, conflicts_with = "revoke")]
@@ -1170,8 +1186,9 @@ pub enum Command {
         "list_threads", "export_thread", "import", "sync", "batch", "agentic", "snowball", "bibliography",
         "gutenberg", "archive", "wikisource", "bible", "quran", "bookofmormon", "contradict", "converge",
         "socrates", "report", "cite", "uncite", "used", "unsupported", "stale", "questions_from", "event",
-        "about", "reindex_mentions", "deadsources",
+        "about", "reindex_mentions", "deadsources", "drift", "anachronism", "check", "upgrade",
     ]))]
+    #[command(group = clap::ArgGroup::new("plan_modes").multiple(true).args(["drift", "upgrade"]))]
     Research {
         /// Open (or create) a named research thread. Without it: the thread
         /// picker (>1 thread) or the `default` thread (0–1).
@@ -1295,6 +1312,76 @@ pub enum Command {
         /// changed since it was cited. Exits.
         #[arg(long, value_name = "DAYS", num_args = 0..=1, default_missing_value = "90")]
         stale: Option<i64>,
+        /// 3.24 RESRCH-ANSWER — `/drift` from the shell: re-judge every citation
+        /// whose paragraph changed since it was cited (the `/stale` "changed
+        /// paragraphs" half) under a book, a `book/chapter`, or `all`. One
+        /// provider call per changed paragraph; contradictions are recorded as
+        /// stance edges and Output rows. Still-supported links are cleared only
+        /// with `--auto-clear`. `--dry-run` prints the plan and the call count;
+        /// `--json` for scripts. Exits non-zero when a link contradicts.
+        #[arg(long, value_name = "BOOK|CHAPTER|all", num_args = 0..=1, default_missing_value = "all")]
+        drift: Option<String>,
+        /// With `--drift`: refresh the fingerprint and clear the flag on every
+        /// link the judge finds still supported.
+        #[arg(long, requires = "drift")]
+        auto_clear: bool,
+        /// With `--drift` / `--upgrade`: print the plan (what would be judged
+        /// and how many provider calls), make no call, change nothing.
+        #[arg(long, requires = "plan_modes")]
+        dry_run: bool,
+        /// 3.24 RESRCH-ANSWER — `/anachronism` from the shell: date every
+        /// paragraph under a book, a `book/chapter`, or `all` from the Timeline
+        /// (gregorian calendar only), gather its nouns (Glossary, cast, World,
+        /// capitalised phrases, the curated list — `inkhaven anachronism-list`),
+        /// date them (curated year, else Wikidata, cached 90 days in
+        /// `.inkhaven/anachronism-cache.json`) and report the terms younger than
+        /// their scene. No provider call. `anachronism.hjson` and the
+        /// `#anachronism-ok` tag suppress. `--json` for scripts; exits non-zero
+        /// on a hit.
+        #[arg(long, value_name = "BOOK|CHAPTER|all", num_args = 0..=1, default_missing_value = "all")]
+        anachronism: Option<String>,
+        /// 3.24 RESRCH-ANSWER — the research health gate: six counts
+        /// (unsupported paragraphs, stale links, aging facts, dead sources,
+        /// open contradictions, anachronism hits) in one headless run, no
+        /// provider call, no network unless `--probe`. Exits 1 when a `--max-*`
+        /// threshold is exceeded (unset = never). For a pre-push hook.
+        #[arg(long)]
+        check: bool,
+        /// With `--check`: run the dead-source sweep now (network) instead of
+        /// reading the last sweep's cache.
+        #[arg(long, requires = "check")]
+        probe: bool,
+        /// With `--check`: a `model` / `web` fact older than this many days counts
+        /// as aging (default 180).
+        #[arg(long, requires = "check", value_name = "DAYS")]
+        aging_days: Option<i64>,
+        /// With `--check`: fail when more paragraphs with claims cite no fact.
+        #[arg(long, requires = "check", value_name = "N")]
+        max_unsupported: Option<usize>,
+        /// With `--check`: fail when more citations have a changed paragraph.
+        #[arg(long, requires = "check", value_name = "N")]
+        max_stale: Option<usize>,
+        /// With `--check`: fail when more sources are dead.
+        #[arg(long, requires = "check", value_name = "N")]
+        max_dead: Option<usize>,
+        /// With `--check`: fail when more contradiction / tension edges are open.
+        #[arg(long, requires = "check", value_name = "N")]
+        max_contradictions: Option<usize>,
+        /// 3.24 RESRCH-ANSWER — `/upgrade all` from the shell: for every
+        /// `model`-origin fact under the Facts book (`all`) or a Facts path,
+        /// gather what Wikidata / OpenAlex / arXiv say about the claim, ask the
+        /// judge whether a source corroborates it, and raise the fact's
+        /// provenance tier when one does and none contradicts. The fact text is
+        /// never changed. One judge call per fact, at most `--max` (default
+        /// 25). Prints a table: upgraded / no corroboration / contradicted /
+        /// skipped; contradicted facts get a `research_upgrade` Output row.
+        /// `--dry-run` lists the facts and the call count; `--json` for
+        /// scripts. Exits non-zero when a fact was contradicted.
+        #[arg(long, value_name = "all|PATH", num_args = 0..=1, default_missing_value = "all")]
+        upgrade: Option<String>,
+        /// With `--upgrade`: judge at most N facts this run (default 25).
+        #[arg(long, requires = "upgrade", value_name = "N")]
+        max: Option<usize>,
         /// 3.23 RESRCH-LOOP — write a `--batch` questions file from the manuscript:
         /// one `Is it true that "<sentence>"?` per claim-bearing sentence under a
         /// book, a `book/chapter`, or `all`, each `→ facts/<book>/<chapter>` so the
@@ -7107,6 +7194,8 @@ impl Cli {
                 eject_templates,
                 blind,
                 bundle,
+                citations,
+                strict_citations,
             } => {
                 // TDOC-3 — parse `--profile dim=value` pairs.
                 let profile_pairs: Vec<(String, String)> = profiles
@@ -7125,6 +7214,8 @@ impl Cli {
                     eject_templates.as_deref(),
                     blind,
                     bundle.as_deref(),
+                    citations.as_deref(),
+                    strict_citations,
                 )
                 .map_err(Into::into)
             }
@@ -7289,6 +7380,10 @@ impl Cli {
                     PhonemesCommand::Status => poetry::phonemes_status().map_err(Into::into),
                 },
             },
+            Command::AnachronismList => {
+                crate::research::anachronism::print_list(Some(&project));
+                Ok(())
+            }
             Command::Trust { grant, revoke } => crate::project_trust::cli(&project, grant, revoke),
             Command::Doctor { voices, tts_test, filter_words_snippet, scan, json, class, autofix, yes } => {
                 if filter_words_snippet {
@@ -7435,6 +7530,19 @@ impl Cli {
                 about,
                 reindex_mentions,
                 deadsources,
+                drift,
+                auto_clear,
+                dry_run,
+                anachronism,
+                check,
+                probe,
+                aging_days,
+                max_unsupported,
+                max_stale,
+                max_dead,
+                max_contradictions,
+                upgrade,
+                max,
             } => crate::research::run(
                 &project,
                 crate::research::ResearchInvocation {
@@ -7476,6 +7584,19 @@ impl Cli {
                     about,
                     reindex_mentions,
                     deadsources,
+                    drift,
+                    auto_clear,
+                    dry_run,
+                    anachronism,
+                    check,
+                    probe,
+                    aging_days,
+                    max_unsupported,
+                    max_stale,
+                    max_dead,
+                    max_contradictions,
+                    upgrade,
+                    max,
                 },
             )
             .map_err(Into::into),
@@ -7878,6 +7999,29 @@ mod research_mode_tests {
         assert!(Cli::try_parse_from(["inkhaven", "research", "--batch", "q.txt", "--auto-confirm", "--confidence", "0.9"]).is_ok());
         assert!(Cli::try_parse_from(["inkhaven", "research", "--event", "facts/x", "--book", "b", "--start", "1821"]).is_ok());
         assert!(Cli::try_parse_from(["inkhaven", "research", "--thread", "rome"]).is_ok());
+        // 3.24 RESRCH-ANSWER — `--drift` is a mode; its modifiers need it.
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--drift"]).is_ok());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--drift", "harbor", "--auto-clear", "--json"]).is_ok());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--drift", "--dry-run"]).is_ok());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--drift", "--stale"]).is_err());
+        // 3.24 ANSWER-D — `--anachronism` is a mode too.
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--anachronism"]).is_ok());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--anachronism", "harbor/arrival", "--json"]).is_ok());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--anachronism", "--drift"]).is_err());
+        assert!(Cli::try_parse_from(["inkhaven", "anachronism-list"]).is_ok());
+        // 3.24 ANSWER-F — `--check` is a mode; its knobs need it.
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--check"]).is_ok());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--check", "--probe", "--max-unsupported", "0", "--max-dead", "0", "--json"]).is_ok());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--max-stale", "3"]).is_err());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--check", "--drift"]).is_err());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--auto-clear"]).is_err());
+        // 3.24 ANSWER-E — `--upgrade` is a mode; `--max` needs it; `--dry-run` takes either plan mode.
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--upgrade"]).is_ok());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--upgrade", "facts/harbor", "--max", "5", "--dry-run", "--json"]).is_ok());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--upgrade", "--drift"]).is_err());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--max", "5"]).is_err());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--dry-run"]).is_err());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--check", "--dry-run"]).is_err());
     }
 }
 
