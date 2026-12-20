@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | **Proposed 2026-12-19 for 3.25.0** · phases READ-A … READ-F · decisions D1–D5 **open** |
+| **Status** | **Proposed 2026-12-19 for 3.25.0** · phases READ-A … READ-F · decisions D1–D5 **confirmed 2026-12-19** (all as proposed) |
 | **Builds on** | RESRCH-2 (R2-B document import: read → chunk → embed as `research_source`, `.inkhaven/research-sources.json`), RESRCH-3 (R3-B `/openalex` / `/arxiv`, R3-D BibTeX / CSL-JSON import), RESRCH-6 so far (snowball, `--agentic`, the `/review` queue), RESRCH-LOOP (paragraph → fact `Cites`), RESRCH-ANSWER (endnotes on export, the fact card, `/anachronism`), LOCI (`@key[locus]`), SOURCES-1 (`BibEntry`, the Sources book) |
 | **Theme** | The corpus knows *of* papers — a title, an abstract, a DOI, a citation neighbourhood — but it never reads one. A fact taken from a paper cites the paper, never the page; the abstract is all the judge ever sees; the author's own library of PDFs stays outside unless exported by hand. RESRCH-READ closes the acquisition frontier RESRCH-LOOP and RESRCH-ANSWER kept reserved: fetch the **open-access full text** of a paper by its identifier, chunk it by **page and section**, let a fact **remember the page** it came from so the export cites `@key[p. 12]`, read a paper into **candidate facts** for review, bring the **Zotero library** in directly with its attachments, and finish the two pieces 3.24 left for later (the `--deep` anachronism pass and the namesake filter). |
 | **New runtime crates** | **none** — `reqwest`, `pdf-extract` 0.12, `lopdf` 0.42 and `rusqlite` 0.44 (bundled) are already in the tree · network only in READ-A / READ-F (OpenAlex, arXiv, the open-access host the record names, all through `netguard`) and READ-E (Wikidata) · LLM only in READ-C and READ-E `--deep`, both with a plan, `--dry-run` and the cost gate |
@@ -156,22 +156,22 @@
 4. **READ-C** — claims, once there are pages to cite.
 5. **READ-F** then **READ-E** — the export and anachronism refinements.
 
-## Decisions — to confirm
-- **D1 — which full text is fetched.** Proposed: open access only, from OpenAlex's
+## Decisions — confirmed 2026-12-19 (all five as proposed)
+- **D1 ✓ — which full text is fetched.** Decided: open access only, from OpenAlex's
   `best_oa_location` and arXiv; nothing else, not configurable. Alternative: also ask Unpaywall when
   `research.scholarly.mailto` is set (it requires an email per request), which finds some repository
   copies OpenAlex lacks.
-- **D2 — an open-access version with no PDF.** Proposed: accept the landing page's HTML through
+- **D2 ✓ — an open-access version with no PDF.** Decided: accept the landing page's HTML through
   `html_to_text` when `best_oa_location` has no `pdf_url`, marked `version: html`, with no pages
   (sections only). Alternative: PDF only; report the landing page and stop.
-- **D3 — the locus when an answer drew on several chunks.** Proposed: a locus (page or page range)
+- **D3 ✓ — the locus when an answer drew on several chunks.** Decided: a locus (page or page range)
   only when every source chunk behind the answer belongs to one paper; mixed sources keep today's
   `document` provenance. Alternative: always attach the first chunk's paper and page, and let the
   confirm overlay show it for correction.
-- **D4 — where `/claims` puts its claims.** Proposed: the Facts book under `facts/<paper-slug>`,
+- **D4 ✓ — where `/claims` puts its claims.** Decided: the Facts book under `facts/<paper-slug>`,
   untrusted and in the `/review` queue, so nothing is filtered silently. Alternative: the Notes book
   (speculative), promoted to Facts by hand.
-- **D5 — Zotero scope.** Proposed: read-only, immutable `zotero.sqlite`, items + PDF attachments,
+- **D5 ✓ — Zotero scope.** Decided: read-only, immutable `zotero.sqlite`, items + PDF attachments,
   one-way and idempotent, collections as an optional scope. Alternative: keep it deferred (the
   BibTeX / CSL-JSON export path stays the way in) and spend the phase on READ-C instead.
 
