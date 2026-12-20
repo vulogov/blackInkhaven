@@ -96,7 +96,7 @@ pub(super) struct SourceHit {
 }
 
 impl SourceHit {
-    fn from_meta(name: &str, m: Option<&serde_json::Value>) -> SourceHit {
+    pub(super) fn from_meta(name: &str, m: Option<&serde_json::Value>) -> SourceHit {
         let s = |k: &str| m.and_then(|m| m.get(k)).and_then(|v| v.as_str()).unwrap_or("").to_string();
         let n = |k: &str| m.and_then(|m| m.get(k)).and_then(|v| v.as_u64()).map(|v| v as u32);
         SourceHit {

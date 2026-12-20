@@ -50,6 +50,7 @@ mod agentic;
 pub(crate) mod graph_link;
 mod batch;
 mod snowball;
+pub(crate) mod claims;
 pub(crate) mod fulltext;
 pub(crate) mod zotero;
 mod pages;
@@ -173,6 +174,9 @@ pub(crate) struct ResearchInvocation {
     /// `--json`): read the Zotero library read-only into Sources and the corpus.
     pub zotero: Option<String>,
     pub collection: Option<String>,
+    /// 3.25 READ-C — `--claims <source>` (+ `--section`, `--max`, `--dry-run`, `--json`).
+    pub claims: Option<String>,
+    pub section: Option<String>,
     /// R2-F — `--auto-confirm`: insert facts clearing the confidence threshold.
     pub auto_confirm: bool,
     /// R2-F — `--confidence <0..1>`: the auto-insert threshold (default 0.7).
@@ -268,6 +272,10 @@ pub(crate) fn run(project: &Path, inv: ResearchInvocation) -> Result<()> {
     if let Some(target) = inv.fulltext.as_deref() {
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
         return fulltext::fulltext_cli(&layout, &cfg, &store, target, inv.json);
+    }
+    if let Some(source) = inv.claims.as_deref() {
+        let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
+        return claims::claims_cli(&layout, &cfg, &store, source, inv.section.as_deref(), inv.max, inv.dry_run, inv.json);
     }
     if let Some(path) = inv.zotero.as_deref() {
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;

@@ -252,6 +252,23 @@ pub(super) struct UpgradeAllState {
     max: usize,
     preview_idx: usize,
 }
+/// 3.25 READ-C — an in-flight `/claims`: the plan, the next section, the
+/// rows so far, and the one provider call under way.
+pub(super) struct ClaimsState {
+    plan: super::claims::Plan,
+    next: usize,
+    rows: Vec<super::claims::Row>,
+    seen: std::collections::HashSet<String>,
+    preview_idx: usize,
+    call: Option<ClaimsCall>,
+}
+pub(super) struct ClaimsCall {
+    rx: mpsc::UnboundedReceiver<StreamMsg>,
+    buf: String,
+    model: String,
+    user: String,
+    section: usize,
+}
 /// 3.24 RESRCH-ANSWER (ANSWER-C) — `/drift` in flight: the changed paragraphs
 /// still to judge, the call under way, and what the judge has said so far.
 /// 3.24 ANSWER-D — an in-flight `/anachronism`: the plan is built at once;
@@ -552,6 +569,8 @@ pub(crate) struct ResearchApp {
     scripture_state: Option<ScriptureState>,
     scholarly_state: Option<ScholarlyState>,
     fulltext_state: Option<FulltextState>,
+    /// 3.25 READ-C — `/claims` in flight.
+    claims: Option<ClaimsState>,
     triangulate: Option<TriangulateState>,
     tri_gate: Option<TriGate>,
     upgrade: Option<UpgradeState>,
@@ -718,6 +737,7 @@ impl ResearchApp {
             scripture_state: None,
             scholarly_state: None,
             fulltext_state: None,
+            claims: None,
             triangulate: None,
             tri_gate: None,
             upgrade: None,
@@ -773,6 +793,7 @@ impl ResearchApp {
             || self.deadlinks_state.is_some()
             || self.scholarly_state.is_some()
             || self.fulltext_state.is_some()
+            || self.claims.is_some()
             || self.triangulate.is_some()
             || self.tri_gate.is_some()
             || self.upgrade.is_some()
@@ -797,6 +818,7 @@ impl ResearchApp {
             || self.drift.is_some()
             || self.upgrade.is_some()
             || self.upgrade_all.is_some()
+            || self.claims.is_some()
     }
 
     /// 3.23 — a `/web` or `/triangulate` gather finished while another answer
@@ -841,6 +863,7 @@ impl ResearchApp {
         self.poll_scripture();
         self.poll_scholarly();
         self.poll_fulltext();
+        self.poll_claims();
         self.poll_triangulate();
         self.poll_tri_gate();
         self.poll_upgrade();
@@ -1314,6 +1337,7 @@ impl ResearchApp {
             }
             Command::OpenAlex(query) => self.start_scholarly("openalex", query),
             Command::FullText(target) => self.start_fulltext(target),
+            Command::Claims(arg) => self.start_claims(&arg),
             Command::Arxiv(query) => self.start_scholarly("arxiv", query),
             Command::Triangulate(claim) => self.start_triangulate(claim),
             Command::WhatsWrong(path) => self.run_whatswrong(path.as_deref()),
@@ -3472,6 +3496,181 @@ impl ResearchApp {
         self.status_message = Some("Looking for an open-access copy…".to_string());
     }
 
+    /// 3.25 READ-C — `/claims [source] [--section S] [--max N] [--dry-run]`:
+    /// read a full-text or library paper into candidate facts, one provider
+    /// call per section, stopping at `--max` or the session budget. Bare →
+    /// the paper the last answer was grounded on, else the last `/fulltext`.
+    fn start_claims(&mut self, arg: &str) {
+        if self.claims.is_some() || self.answer_in_flight() {
+            self.status_message = Some("a response is already in flight".to_string());
+            return;
+        }
+        let (mut source, section, max, dry_run) = super::claims::parse_args(arg);
+        if source.is_empty() {
+            for t in self.chat_history.iter().rev() {
+                if let Some(h) = t.grounding.first().filter(|h| matches!(h.origin.as_str(), "fulltext" | "library")) {
+                    source = h.name.clone();
+                    break;
+                }
+                if let Some(p) = &t.paper {
+                    source = super::fulltext::source_name(p);
+                    break;
+                }
+            }
+        }
+        if source.is_empty() {
+            self.status_message = Some(
+                "usage: /claims <source | doi | arXiv id> [--section S] [--max N] [--dry-run]  (bare: the last paper)".to_string(),
+            );
+            return;
+        }
+        let plan = match super::claims::plan(
+            &self.layout,
+            &self.store,
+            &source,
+            section.as_deref(),
+            max.unwrap_or(super::claims::DEFAULT_MAX),
+        ) {
+            Ok(p) => p,
+            Err(e) => {
+                self.status_message = Some(format!("/claims: {e}"));
+                return;
+            }
+        };
+        let plan_text = super::claims::render_plan(&plan);
+        let prompt = format!("/claims {}", plan.paper.name);
+        if dry_run {
+            self.chat_history.push(ChatTurn::with_response(format!("{prompt} --dry-run"), plan_text));
+            self.chat_scroll = 0;
+            self.status_message = Some(format!("dry run — {} call(s) would be made, nothing changed", plan.calls()));
+            return;
+        }
+        let mut preview = ChatTurn::new(prompt);
+        preview.response = plan_text;
+        preview.streaming = true;
+        self.chat_history.push(preview);
+        self.chat_scroll = 0;
+        let preview_idx = self.chat_history.len() - 1;
+        self.claims = Some(ClaimsState {
+            plan,
+            next: 0,
+            rows: Vec::new(),
+            seen: Default::default(),
+            preview_idx,
+            call: None,
+        });
+        self.advance_claims(None);
+    }
+
+    /// Start the next section's call, or finish: the plan or `--max` is
+    /// exhausted, the session budget is passed, or `stopped` names a failure.
+    fn advance_claims(&mut self, stopped: Option<String>) {
+        let budget = self.cfg.research.session_budget_warn;
+        let cost = self.session_cost;
+        let stopped = stopped.or_else(|| {
+            (budget > 0.0 && cost > budget)
+                .then(|| format!("session cost ~${cost:.3} passed the ${budget:.2} budget note (research.session_budget_warn)"))
+        });
+        let Some(st) = self.claims.as_ref() else { return };
+        if stopped.is_some() || st.next >= st.plan.calls() {
+            self.finish_claims(stopped);
+            return;
+        }
+        let ai = match crate::ai::AiClient::from_config(&self.cfg.llm) {
+            Ok(a) => a,
+            Err(e) => return self.finish_claims(Some(format!("no LLM provider: {e}"))),
+        };
+        let (model, _env) = match ai.resolve_provider(&self.cfg.llm, None) {
+            Ok(m) => m,
+            Err(e) => return self.finish_claims(Some(format!("provider: {e}"))),
+        };
+        let (lang, _note) = crate::prose::resolve_prose_language(None, &self.cfg.language);
+        let language = super::extract::language_name(&lang);
+        let Some(st) = self.claims.as_mut() else { return };
+        let idx = st.next;
+        st.next += 1;
+        let sec = &st.plan.sections[idx];
+        let (system, user) = super::claims::prompts(&st.plan.paper, sec, language);
+        let rx = spawn_chat_stream(ai.client.clone(), model.to_string(), Some(system), Vec::new(), user.clone(), llm::CATEGORY);
+        self.status_message = Some(format!("claims: {}/{} — § {}", idx + 1, st.plan.calls(), sec.label));
+        st.call = Some(ClaimsCall { rx, buf: String::new(), model: model.to_string(), user, section: idx });
+    }
+
+    /// Drain the call under way; on completion parse, insert, report the row
+    /// and start the next section. A stream error stops the run.
+    fn poll_claims(&mut self) {
+        let Some(ClaimsCall { rx, buf, .. }) = self.claims.as_mut().and_then(|s| s.call.as_mut()) else { return };
+        let mut done = None;
+        let mut failed = None;
+        loop {
+            match rx.try_recv() {
+                Ok(StreamMsg::Token(t)) => buf.push_str(&t),
+                Ok(StreamMsg::Done(u)) => {
+                    done = Some(u);
+                    break;
+                }
+                Ok(StreamMsg::Error(e)) => {
+                    failed = Some(e);
+                    break;
+                }
+                Err(mpsc::error::TryRecvError::Disconnected) => {
+                    failed = Some("the stream closed".to_string());
+                    break;
+                }
+                Err(mpsc::error::TryRecvError::Empty) => break,
+            }
+        }
+        if let Some(why) = failed {
+            let label = self
+                .claims
+                .as_mut()
+                .and_then(|s| s.call.take().map(|c| s.plan.sections[c.section].label.clone()))
+                .unwrap_or_default();
+            self.finish_claims(Some(format!("provider failed on § {label}: {why}")));
+            return;
+        }
+        let Some(usage) = done else { return };
+        let Some(st) = self.claims.as_mut() else { return };
+        let Some(call) = st.call.take() else { return };
+        let (cost, exact) = llm::cost_for(&self.cfg.cost, &call.model, usage, &call.user, &call.buf);
+        self.session_cost += cost;
+        self.session_cost_exact &= exact;
+        let sec = st.plan.sections[call.section].clone();
+        let found = super::claims::parse_claims(&call.buf, &sec);
+        let row = super::claims::insert_claims(&self.layout, &self.cfg, &self.store, &st.plan, &sec, &found, &mut st.seen);
+        let line = super::claims::render_row(&row);
+        st.rows.push(row);
+        let idx = st.preview_idx;
+        if let Some(t) = self.chat_history.get_mut(idx) {
+            t.response.push_str(&line);
+        }
+        self.advance_claims(None);
+    }
+
+    /// Replace the `/claims` preview with the report.
+    fn finish_claims(&mut self, stopped: Option<String>) {
+        let Some(st) = self.claims.take() else { return };
+        let report = super::claims::render_report(&st.plan, &st.rows, stopped.as_deref());
+        let t = super::claims::tally(&st.plan, &st.rows);
+        match self.chat_history.get_mut(st.preview_idx) {
+            Some(turn) => {
+                turn.response = report;
+                turn.streaming = false;
+            }
+            None => self.chat_history.push(ChatTurn::with_response(format!("/claims {}", st.plan.paper.name), report)),
+        }
+        self.chat_scroll = 0;
+        if t.inserted > 0 {
+            self.reload_hierarchy();
+            self.fact_provenance = super::provenance::Provenance::load(&self.layout);
+        }
+        self.status_message = Some(match stopped {
+            Some(why) => format!("claims: {} new, {} already in Facts — stopped: {why}", t.inserted, t.duplicates),
+            None => format!("✓ claims: {} new fact(s), {} already in Facts — /review them", t.inserted, t.duplicates),
+        });
+        self.maybe_warn_budget();
+    }
+
     /// Drain the in-flight `/fulltext`; ingest the text, or report a closed work.
     fn poll_fulltext(&mut self) {
         use super::fulltext::{self, Acquired};
@@ -3517,8 +3716,6 @@ impl ResearchApp {
         }
     }
 
-    /// R3-B — write a SOURCES-1 `BibEntry` into the Sources book under a
-    /// "Research" chapter (dedup by cite key). Mirrors the `sources import` path.
     /// READ-D — read the Zotero library (read-only, immutable) into the Sources
     /// book and the corpus. Synchronous, as a folder `/import` is: embedding
     /// goes through the store this screen owns.
@@ -3538,6 +3735,8 @@ impl ResearchApp {
         }
     }
 
+    /// R3-B — write a SOURCES-1 `BibEntry` into the Sources book under a
+    /// "Research" chapter (dedup by cite key). Mirrors the `sources import` path.
     fn add_bibentry(&self, entry: &crate::sources::BibEntry) -> anyhow::Result<bool> {
         add_bibentry(&self.store, &self.cfg, entry)
     }
@@ -6529,7 +6728,8 @@ impl ResearchApp {
         let mut items = Vec::new();
         for f in facts {
             let rec = self.fact_provenance.for_node(&f.id.to_string());
-            let is_agentic = rec.map(|r| r.thread == "agentic").unwrap_or(false);
+            // 3.25 READ-C — `/claims` facts are untrusted too (D4).
+            let is_agentic = rec.is_some_and(|r| r.thread == "agentic" || r.thread == super::claims::THREAD);
             if !is_agentic {
                 continue;
             }
@@ -6543,7 +6743,7 @@ impl ResearchApp {
             items.push(ReviewItem { id: f.id, text: f.text, source, in_contradiction });
         }
         if items.is_empty() {
-            self.status_message = Some("✓ nothing to review — no untrusted agentic facts".to_string());
+            self.status_message = Some("✓ nothing to review — no untrusted agentic or /claims facts".to_string());
             return;
         }
         let n = items.len();

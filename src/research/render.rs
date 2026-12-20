@@ -386,6 +386,7 @@ fn render_help(frame: &mut Frame, app: &ResearchApp, area: Rect) {
         Line::from("    /geonames <query>    real-world places (GeoNames; gate-skipped)"),
         Line::from("    /openalex /arxiv q   scholarly papers (DOI/ID; /fact auto-cites to Sources)"),
         Line::from("    /fulltext [id|title] read a paper's open-access text (bare: the last paper)"),
+        Line::from("    /claims [paper]       read a paper into candidate facts by section (→ /review)"),
         Line::from("    /import zotero [path]  read your Zotero library: items → Sources, PDFs by page (read-only)"),
         Line::from("    /triangulate [claim] cross-check a claim across the structured sources"),
         Line::from("    /calc <expr>         deterministic calc/units + world.get (→ /fact)"),

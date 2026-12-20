@@ -126,6 +126,8 @@ pub(super) enum Command {
     /// 3.25 READ-A — `/fulltext [doi | W-id | arXiv id | title]`: fetch a
     /// paper's open-access text and ingest it. Bare → the last paper shown.
     FullText(String),
+    /// 3.25 READ-C — `/claims [source] [--section S] [--max N] [--dry-run]`.
+    Claims(String),
     /// `/triangulate [claim]` — cross-check a claim across the structured sources
     /// (Wikidata + OpenAlex + arXiv) and report agreement (R3-E). Bare → the last
     /// response.
@@ -199,6 +201,7 @@ pub(super) const SPECS: &[CommandSpec] = &[
     CommandSpec { name: "report", summary: "the persisted, topic-clustered SCHOLAR report", usage: "/report" },
     CommandSpec { name: "openalex", summary: "scholarly paper (DOI)", usage: "/openalex <query>" },
     CommandSpec { name: "arxiv", summary: "arXiv preprint", usage: "/arxiv <query>" },
+    CommandSpec { name: "claims", summary: "read a paper into candidate facts, one call per section", usage: "/claims [source|doi] [--section S] [--max N] [--dry-run]" },
     CommandSpec { name: "fulltext", summary: "read a paper's open-access text into the corpus", usage: "/fulltext [doi|W-id|arXiv id|title]" },
     CommandSpec { name: "triangulate", summary: "cross-check a claim across sources", usage: "/triangulate [claim]" },
     CommandSpec { name: "calc", summary: "deterministic calc / units / world.get", usage: "/calc <expr>" },
@@ -395,6 +398,7 @@ pub(super) fn parse(input: &str) -> Option<Command> {
         "openalex" => Command::OpenAlex(rest.to_string()),
         "arxiv" => Command::Arxiv(rest.to_string()),
         "fulltext" => Command::FullText(rest.to_string()),
+        "claims" => Command::Claims(rest.to_string()),
         "triangulate" | "tri" => Command::Triangulate(rest.to_string()),
         "whatswrong" => Command::WhatsWrong(if rest.is_empty() { None } else { Some(rest.to_string()) }),
         "promote" => {
@@ -555,6 +559,7 @@ mod tests {
         assert_eq!(parse("/arxiv attention").unwrap(), Command::Arxiv("attention".into()));
         assert_eq!(parse("/fulltext 10.1/x").unwrap(), Command::FullText("10.1/x".into()));
         assert_eq!(parse("/fulltext").unwrap(), Command::FullText(String::new()));
+        assert_eq!(parse("/claims attention --max 2").unwrap(), Command::Claims("attention --max 2".into()));
         assert_eq!(parse("/triangulate the sky is blue").unwrap(), Command::Triangulate("the sky is blue".into()));
         assert_eq!(parse("/tri x").unwrap(), Command::Triangulate("x".into()));
         assert_eq!(parse("/whatswrong").unwrap(), Command::WhatsWrong(None));
