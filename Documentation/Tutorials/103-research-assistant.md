@@ -430,6 +430,37 @@ exits — 0 when the paper was read *or* has no open-access copy (the JSON's `op
 say which), non-zero on an error. A `--snowball` report marks each work that has an open-access copy
 (*· open access*), so you can pick what to read whole.
 
+### Your own library — `/import zotero` (3.25)
+
+**`/import zotero [path]`** reads your **Zotero** library directly — no export step. The path is your
+`zotero.sqlite` or the Zotero data directory holding it; bare, it is `~/Zotero/zotero.sqlite`. The
+database is opened **read-only and immutable**, so Zotero can stay open while you import, and nothing is
+ever written back to it.
+
+- **Items → Sources.** Every regular item (notes, annotations and the trash are skipped) becomes an entry in
+  the Sources book's Research chapter: type, title, authors and editors, year, journal or book title,
+  volume, issue, pages, publisher, DOI, URL, ISBN, abstract. The cite key is Zotero's own *Citation Key*
+  (or a Better BibTeX `Citation Key:` line in *Extra*), else `surname` + `year`. An item already in Sources
+  **by DOI**, or by the same cite key, is not added twice; a generated key that collides with a different
+  work takes a suffix (`smith2020b`).
+- **PDFs → the corpus, by page.** Each item's PDF attachments — stored files (`storage/<key>/…`) and linked
+  files with an absolute path — are read **from disk** and chunked by page and section like `/fulltext`,
+  with `origin: library`. A paywalled paper you own is read from your copy; nothing is downloaded. A
+  `/fact` taken from an answer grounded on one of them alone records *library copy · doi:… · p. 12*, and
+  the export cites `@key[p. 12]` as for full text. An item without a DOI that matched an entry already in
+  Sources (say, a preprint `/fulltext` read from arXiv) borrows that entry's identifier, so the fact cites
+  the existing key; an item new to Sources is recorded as `zotero:<item key>`, which the export resolves
+  through the entry's `note`.
+- **Missing files are reported, not fatal** — a linked file that moved, or an `attachments:` path that
+  only Zotero's base-directory setting resolves.
+- **Re-runs are cheap.** A re-run adds only new items and re-reads only the PDFs whose file changed
+  (by modification time) or whose identifier changed (a DOI you added in Zotero) — the same source is
+  re-tagged, never duplicated.
+- **`--collection NAME`** imports one collection and its sub-collections (the name may contain spaces);
+  **`--dry-run`** reports what would be added and read, and writes nothing.
+
+Headless: **`inkhaven research --zotero [path] [--collection NAME] [--dry-run] [--json]`**.
+
 ## 6.9. Triangulation — `/triangulate` (1.5.5)
 
 Once you have **several independent sources**, a claim can be checked against *all* of them — a far
