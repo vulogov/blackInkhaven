@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | **Proposed 2026-12-19 for 3.25.0** · phases READ-A … READ-F (**READ-A built 2026-12-19**, `ddd9778b`; **READ-B built 2026-12-20**, `1f2f1465`; **READ-D built 2026-12-20**, `666dbd4f`; **READ-C built 2026-12-20**, `88655efa`; **READ-E built 2026-12-20**, `81624982`) · decisions D1–D5 **confirmed 2026-12-19** (all as proposed) |
+| **Status** | **Proposed 2026-12-19 for 3.25.0** · phases READ-A … READ-F (**READ-A built 2026-12-19**, `ddd9778b`; **READ-B built 2026-12-20**, `1f2f1465`; **READ-D built 2026-12-20**, `666dbd4f`; **READ-C built 2026-12-20**, `88655efa`; **READ-E built 2026-12-20**, `81624982`; **READ-F built 2026-12-21**, `0efb5010` — track complete) · decisions D1–D5 **confirmed 2026-12-19** (all as proposed) |
 | **Builds on** | RESRCH-2 (R2-B document import: read → chunk → embed as `research_source`, `.inkhaven/research-sources.json`), RESRCH-3 (R3-B `/openalex` / `/arxiv`, R3-D BibTeX / CSL-JSON import), RESRCH-6 so far (snowball, `--agentic`, the `/review` queue), RESRCH-LOOP (paragraph → fact `Cites`), RESRCH-ANSWER (endnotes on export, the fact card, `/anachronism`), LOCI (`@key[locus]`), SOURCES-1 (`BibEntry`, the Sources book) |
 | **Theme** | The corpus knows *of* papers — a title, an abstract, a DOI, a citation neighbourhood — but it never reads one. A fact taken from a paper cites the paper, never the page; the abstract is all the judge ever sees; the author's own library of PDFs stays outside unless exported by hand. RESRCH-READ closes the acquisition frontier RESRCH-LOOP and RESRCH-ANSWER kept reserved: fetch the **open-access full text** of a paper by its identifier, chunk it by **page and section**, let a fact **remember the page** it came from so the export cites `@key[p. 12]`, read a paper into **candidate facts** for review, bring the **Zotero library** in directly with its attachments, and finish the two pieces 3.24 left for later (the `--deep` anachronism pass and the namesake filter). |
 | **New runtime crates** | **none** — `reqwest`, `pdf-extract` 0.12, `lopdf` 0.42 and `rusqlite` 0.44 (bundled) are already in the tree · network only in READ-A / READ-F (OpenAlex, arXiv, the open-access host the record names, all through `netguard`) and READ-E (Wikidata) · LLM only in READ-C and READ-E `--deep`, both with a plan, `--dry-run` and the cost gate |
@@ -190,6 +190,23 @@
   claims (a human and a novel rejected, a town accepted for a place term).
 
 ### READ-F — Leftovers the export and the graph still owe
+> **Built 2026-12-21** (`0efb5010`). `src/export/html/cites.rs` (`CiteLinker::{stash, restore,
+> bibliography_page}`, `label`); `citations::NoteChapter` + `note_chapter_of` (was `chapter_title_of`);
+> `snowball::{read_queue, ReadMark, read_summary}` + `fulltext::acquire_paper`; `check::doi_page_counts`
+> and `Report.{doi_facts_without_page, doi_facts}`. Deviations: (1) the HTML pass stashes each
+> resolvable cite as a private-use placeholder **before** the Markdown step (a `_` in a key would
+> otherwise turn into emphasis) and links it once every page is assembled, so `numeric` numbers by the
+> **cited** set in bibliography order; `bibliography.html` lists only the cited works (the Sources
+> appendix still lists all), and code / math paragraphs are left as written; (2) the in-text form is
+> *(Quill 1848, p. 12)* — *A and B*, *A et al.*, *n.d.*, the title when there is no author; (3) the
+> endnote section of a paragraph with no chapter keys on its **book's** id; (4) `--fulltext` leaves
+> the clap `research_mode` group so its bare form can join `--snowball` — it lists every other mode in
+> `conflicts_with_all` instead; a value with `--snowball`, a bare `--fulltext` alone and `--max` with a
+> single-paper `--fulltext` are refused at dispatch; (5) the read queue is references first, then
+> citers, each id once, and a neighbour is read with `acquire_paper` (already resolved — no second
+> OpenAlex request); a failure is marked on its row and never stops the pass; (6) the `--check` count
+> skips a sidecar record whose fact is gone, reads a gated detail (`doi:… · fact-check: …`), counts a
+> section-only locus as no page, and prints the DOI total beside it (*4 of 9 citing a doi*).
 - **HTML keys (K2).** The HTML site renders `@key` and `@key[locus]` as *Author Year, p. 12* from the
   Sources book, linked to a generated `bibliography.html` page; unresolved keys stay visible.
 - **Endnotes by chapter id (K3).** Sections key on the chapter's node id and print its title, so two

@@ -430,6 +430,15 @@ exits — 0 when the paper was read *or* has no open-access copy (the JSON's `op
 say which), non-zero on an error. A `--snowball` report marks each work that has an open-access copy
 (*· open access*), so you can pick what to read whole.
 
+**Reading the neighbourhood (3.25).** `inkhaven research --snowball <seed> --fulltext [--max N]` reads
+the open-access neighbours as well — at most *N* (default 5), references first, then citers, each work
+once — through the same fetch, cache and page-aware ingest as `--fulltext`. The report marks every
+row it touched: *· **read** (14 chunks, pp. 3–17)*, *· not read: <why>* (a host that serves a page
+instead of the PDF, a scanned PDF with no text layer) or *· not read (past --max)*, and sums it up
+(*read 3 of 5 open-access neighbour(s) (1 failed, 1 past --max)*). A failure never stops the pass.
+Closed works are never fetched. Here `--fulltext` takes no value — the seed names the papers;
+`--fulltext <paper>` on its own still reads one paper.
+
 ### From paper to facts — `/claims` (3.25)
 
 **`/claims [paper] [--section S] [--max N] [--dry-run]`** reads a paper you have already brought in with
@@ -674,7 +683,11 @@ A knowledge base decays; these tend it.
   `--aging-days`, default 180), **dead sources** (from the last `--deadsources` or `--check --probe`
   sweep's cache, `.inkhaven/deadsources-cache.json`; `--probe` sweeps now), **open contradictions**
   (`contradicts` / `in_tension` edges), and **anachronism hits** (curated terms and the Wikidata
-  cache, never a lookup). Six lines and a verdict, or `--json`; exit **1** when any
+  cache, never a lookup). Since 3.25 a seventh, informational line counts the **doi facts without a
+  page** — facts whose source is a `doi:` but which record no page (a section-only locus is still no
+  page), out of every fact citing a DOI: how much of the corpus a `/fulltext` read could still pin to
+  a page. It has no threshold and never fails the gate (`doi_facts_without_page` / `doi_facts` in
+  `--json`). Seven lines and a verdict, or `--json`; exit **1** when any
   `--max-unsupported`, `--max-stale`, `--max-dead`, `--max-contradictions` is exceeded — unset
   never fails, so a bare `--check` is a report. `inkhaven doctor` names it. A pre-push hook:
 
@@ -929,11 +942,20 @@ research assistant.
 - **Endnotes on export — the evidence leaves with the prose.** `inkhaven export <format>
   --citations footnotes|endnotes|keys` (or `export.citations` in `inkhaven.hjson`, default `off`)
   attaches each paragraph's cited facts: one `#footnote[…]` per fact, or superscript markers and a
-  *Notes* section numbered per chapter, or only the Sources `@key`. A note is the `@key` when the
+  *Notes* section numbered per chapter, or only the Sources `@key`. Since 3.25 a Notes section
+  belongs to the chapter itself, not to its title: two chapters both called *Interlude* get two
+  sections, each numbered from 1. A note is the `@key` when the
   fact's provenance resolves to a Sources entry, otherwise the fact's first sentence and its
   provenance line; `--strict-citations` keeps only keyed notes and marks a stale link `(stale)`.
   A keyed Typst/PDF export written with `-o` gets `sources.bib` beside it. `/bibliography` reminds
   you of the flag. Tutorial 15 has the full story.
+- **Cites on the HTML site (3.25).** `inkhaven export html` renders a `@key` or `@key[p. 12]` the
+  Sources book knows — typed in the prose or put there by `--citations` — as *(Quill 1848, p. 12)*
+  (*Smith and Jones*, *Smith et al.*, *n.d.* for no year), or as `[3, p. 12]` under
+  `docs.html.citation_style: numeric`, linked to its entry on a generated **`bibliography.html`**
+  that lists the works the site cites, in author order (numbered in that order under `numeric`). A
+  key the Sources book does not know stays visible as `[@key]`, so a typo is never hidden; code and
+  math paragraphs are left as written.
 - **`/anachronism [book|book/chapter|all]` — the Timeline meets the world.** Deterministic, no
   provider call, Wikidata only. Each paragraph in the scope is **dated** from the Timeline: the
   events whose linked paragraphs include it give its years; a paragraph with no event of its own
