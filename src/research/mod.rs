@@ -169,7 +169,8 @@ pub(crate) struct ResearchInvocation {
     /// neighborhood.
     pub snowball: Option<String>,
     /// 3.25 READ-A — `--fulltext <doi|W-id|arXiv|title>`: fetch and ingest a
-    /// paper's open-access text.
+    /// paper's open-access text. READ-F — bare (`Some("")`) with `--snowball`:
+    /// read the neighbours too.
     pub fulltext: Option<String>,
     /// 3.25 READ-D — `--zotero [path]` (+ `--collection`, `--dry-run`,
     /// `--json`): read the Zotero library read-only into Sources and the corpus.
@@ -272,7 +273,16 @@ pub(crate) fn run(project: &Path, inv: ResearchInvocation) -> Result<()> {
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
         return sync_cli(&layout, &cfg, &store, folder);
     }
-    if let Some(target) = inv.fulltext.as_deref() {
+    if let Some(target) = inv.fulltext.as_deref().filter(|_| inv.snowball.is_none()) {
+        if target.trim().is_empty() {
+            anyhow::bail!(
+                "--fulltext needs a paper (a DOI, OpenAlex W-id, arXiv id or title), \
+                 or --snowball <seed> to read the seed's open-access neighbours"
+            );
+        }
+        if inv.max.is_some() {
+            anyhow::bail!("--max with --fulltext applies to --snowball <seed> --fulltext only");
+        }
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
         return fulltext::fulltext_cli(&layout, &cfg, &store, target, inv.json);
     }
@@ -428,8 +438,17 @@ pub(crate) fn run(project: &Path, inv: ResearchInvocation) -> Result<()> {
     }
     // RESRCH-6 (snowball) — `--snowball <seed>`: follow a paper's citations.
     if let Some(seed) = inv.snowball.as_deref() {
+        // READ-F — `--fulltext` here is a bare switch: the seed is the paper.
+        let read = match inv.fulltext.as_deref() {
+            None => None,
+            Some(t) if t.trim().is_empty() => Some(inv.max.unwrap_or(snowball::DEFAULT_READ_MAX)),
+            Some(t) => anyhow::bail!(
+                "with --snowball, --fulltext takes no value (got `{t}`): it reads the seed's open-access \
+                 neighbours — run `--fulltext {t}` on its own to read one paper"
+            ),
+        };
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
-        return snowball::run(&cfg, &store, seed, inv.out.as_deref());
+        return snowball::run(&layout, &cfg, &store, seed, inv.out.as_deref(), read);
     }
     if inv.list_threads {
         return app::list_threads_cli(&layout, inv.format.as_deref());

@@ -5,6 +5,11 @@
 //! facts, dead sources, open contradictions, anachronism hits — printed as a
 //! six-line summary or `--json`, and exit **1** when a `--max-*` threshold is
 //! exceeded (unset = never fail). Built for a git pre-push hook.
+//!
+//! 3.25 READ-F — a seventh, informational count: facts whose source is a
+//! `doi:` but which record no page. It has no threshold, so it never fails
+//! the gate; it says how much of the corpus a `/fulltext` read could pin to a
+//! page.
 
 use anyhow::{anyhow, Result};
 use serde::Serialize;
@@ -56,6 +61,10 @@ pub(crate) struct Report {
     pub anachronisms: usize,
     pub anachronism_pending: usize,
     pub anachronism_basis: Basis,
+    /// READ-F — facts citing a `doi:` with no page (informational, never fails).
+    pub doi_facts_without_page: usize,
+    /// READ-F — every fact citing a `doi:`, for the "of N" in the summary.
+    pub doi_facts: usize,
     pub elapsed_ms: u128,
 }
 
@@ -103,6 +112,10 @@ impl Report {
             if self.anachronism_pending > 0 { format!("  (+{} term(s) not yet looked up)", self.anachronism_pending) } else { String::new() },
             basis(&self.anachronism_basis)
         ));
+        s.push_str(&format!(
+            "doi facts without a page {:>5}  of {} citing a doi  (informational)\n",
+            self.doi_facts_without_page, self.doi_facts
+        ));
         let over = self.exceeded(t);
         if over.is_empty() {
             s.push_str(&format!("research check: ok ({} ms)\n", self.elapsed_ms));
@@ -127,7 +140,27 @@ impl Report {
     }
 }
 
-/// Gather the six counts. `probe` runs the dead-source sweep (network);
+/// READ-F — `(without a page, all)` among the facts whose provenance names a
+/// `doi:` source. Only facts still in the tree count (the sidecar can outlive
+/// a deleted fact); a section-only locus (`§ 3.2`) is still no page.
+pub(crate) fn doi_page_counts(prov: &super::provenance::Provenance, h: &Hierarchy) -> (usize, usize) {
+    let (mut without, mut all) = (0usize, 0usize);
+    for (id, rec) in &prov.facts {
+        if uuid::Uuid::parse_str(id).ok().and_then(|u| h.get(u)).is_none() {
+            continue;
+        }
+        if !matches!(ms::source_matchers(&rec.detail), Some((Some(_), _))) {
+            continue;
+        }
+        all += 1;
+        if rec.locus.trim().is_empty() {
+            without += 1;
+        }
+    }
+    (without, all)
+}
+
+/// Gather the six counts (and READ-F's informational seventh). `probe` runs the dead-source sweep (network);
 /// otherwise the last sweep's cache is read.
 pub(crate) fn run(layout: &ProjectLayout, cfg: &Config, store: &Store, probe: bool, aging_days: i64) -> Result<Report> {
     let started = std::time::Instant::now();
@@ -176,6 +209,8 @@ pub(crate) fn run(layout: &ProjectLayout, cfg: &Config, store: &Store, probe: bo
             (hits, o.pending.len(), Basis::Live)
         }
     };
+    // 7. READ-F — doi facts with no page (informational).
+    let (doi_facts_without_page, doi_facts) = doi_page_counts(&prov, &h);
     Ok(Report {
         unsupported,
         paragraphs_with_claims: with_claims,
@@ -189,6 +224,8 @@ pub(crate) fn run(layout: &ProjectLayout, cfg: &Config, store: &Store, probe: bo
         anachronisms,
         anachronism_pending,
         anachronism_basis,
+        doi_facts_without_page,
+        doi_facts,
         elapsed_ms: started.elapsed().as_millis(),
     })
 }
@@ -241,6 +278,8 @@ mod tests {
             anachronisms: 1,
             anachronism_pending: 2,
             anachronism_basis: Basis::Live,
+            doi_facts_without_page: 4,
+            doi_facts: 9,
             elapsed_ms: 12,
         }
     }
@@ -257,7 +296,8 @@ mod tests {
         assert!(text.contains("research check: FAIL — unsupported 3 > 2, stale 2 > 1, dead 1 > 0"), "{text}");
         assert!(text.contains("[cached 2026-12-01]"), "{text}");
         assert!(text.contains("(+2 term(s) not yet looked up)"), "{text}");
-        assert_eq!(text.lines().count(), 7, "six counts and a verdict:\n{text}");
+        assert!(text.contains("doi facts without a page     4  of 9 citing a doi  (informational)\n"), "{text}");
+        assert_eq!(text.lines().count(), 8, "seven counts and a verdict:\n{text}");
         let ok = r.render(&Thresholds::default());
         assert!(ok.ends_with("research check: ok (12 ms)\n"), "{ok}");
     }
@@ -270,6 +310,7 @@ mod tests {
         assert_eq!(j["unsupported"], 3);
         assert_eq!(j["dead_basis"]["cached"]["checked_at"], "2026-12-01T10:00:00Z");
         assert_eq!(j["anachronism_basis"], "live");
+        assert_eq!((j["doi_facts_without_page"].as_u64(), j["doi_facts"].as_u64()), (Some(4), Some(9)));
         assert_eq!(j["exceeded"], serde_json::json!(["dead 1 > 0"]));
         assert_eq!(j["thresholds"]["dead"], 0);
         assert!(j["thresholds"]["stale"].is_null());
@@ -291,7 +332,55 @@ mod tests {
         assert_eq!((r.unsupported, r.stale_links, r.aging_facts, r.dead_sources, r.open_contradictions, r.anachronisms), (0, 0, 0, 0, 0, 0));
         assert_eq!(r.dead_basis, Basis::NotApplicable { why: "no external sources".into() });
         assert_eq!(r.anachronism_basis, Basis::NotApplicable { why: "fictional calendar".into() });
+        assert_eq!((r.doi_facts_without_page, r.doi_facts), (0, 0));
         assert!(r.elapsed_ms < 1000, "{} ms", r.elapsed_ms);
         assert!(r.exceeded(&Thresholds { unsupported: Some(0), stale: Some(0), dead: Some(0), contradictions: Some(0) }).is_empty());
+    }
+
+    /// READ-F — the seventh count: a `doi:` fact with no page counts, one with
+    /// a page does not, a section-only locus is still no page, a non-DOI
+    /// source is not counted at all, and a deleted fact's record is ignored.
+    #[test]
+    fn counts_doi_facts_without_a_page() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.images.preview_enabled = false;
+        cfg.sync_interval_seconds = 0;
+        let layout = ProjectLayout::new(tmp.path());
+        layout.create_layout().unwrap();
+        cfg.save(&layout.config_path()).unwrap();
+        let store = Store::open(layout.clone(), &cfg).unwrap();
+        let mut h = Hierarchy::load(&store).unwrap();
+        let facts_book = ms::facts_book(&h).expect("Facts book");
+        let chapter = ms::ensure_facts_target(&store, &cfg, &mut h, "facts/aqueducts").unwrap();
+        let mut ids = Vec::new();
+        for title in ["Paged", "Unpaged", "Section only", "Scholarly id", "Gated"] {
+            let h = Hierarchy::load(&store).unwrap();
+            ids.push(
+                crate::research::insert::insert_paragraph(&store, &cfg, &h, facts_book, Some(chapter), title, "A checkable statement.")
+                    .unwrap(),
+            );
+        }
+        let rec = |detail: &str, locus: &str, section: &str| {
+            serde_json::json!({ "origin": "fulltext", "detail": detail, "created_at": "2026-12-20T00:00:00Z",
+                                "locus": locus, "section": section })
+        };
+        let prov = serde_json::json!({ "facts": {
+            ids[0].to_string(): rec("doi:10.1/a", "p. 12", ""),
+            ids[1].to_string(): rec("doi:10.1/a", "", ""),
+            ids[2].to_string(): rec("doi:10.1/a", "", "3.2"),
+            ids[3].to_string(): rec("arxiv:1706.03762", "", ""),
+            ids[4].to_string(): rec("doi:10.1/b · fact-check: SUPPORTED", "", ""),
+            uuid::Uuid::new_v4().to_string(): rec("doi:10.1/gone", "", ""),
+        } });
+        std::fs::create_dir_all(tmp.path().join(".inkhaven")).unwrap();
+        std::fs::write(tmp.path().join(".inkhaven/fact-sources.json"), prov.to_string()).unwrap();
+        let h = Hierarchy::load(&store).unwrap();
+        let p = super::super::provenance::Provenance::load(&layout);
+        assert_eq!(doi_page_counts(&p, &h), (3, 4));
+        let r = run(&layout, &cfg, &store, false, DEFAULT_AGING_DAYS).unwrap();
+        assert_eq!((r.doi_facts_without_page, r.doi_facts), (3, 4));
+        let strict = Thresholds { unsupported: Some(0), stale: Some(0), dead: Some(0), contradictions: Some(0) };
+        assert!(!r.exceeded(&strict).iter().any(|e| e.starts_with("doi")), "informational, never a threshold");
     }
 }

@@ -230,6 +230,12 @@ pub(super) async fn resolve(cfg: ScholarlyConfig, target: Target) -> Result<Pape
 /// its text. Owned args so it can be spawned.
 pub(super) async fn acquire(cfg: ScholarlyConfig, root: PathBuf, target: String) -> Result<Acquired, String> {
     let paper = resolve(cfg, parse_target(&target)).await.map_err(|e| e.to_string())?;
+    acquire_paper(root, paper).await
+}
+
+/// READ-F — [`acquire`] for a paper already resolved (a snowball neighbour):
+/// choose the OA copy, download it (or reuse the cache) and extract its text.
+pub(super) async fn acquire_paper(root: PathBuf, paper: Paper) -> Result<Acquired, String> {
     let Some(copy) = oa_copy(&paper) else {
         return Ok(Acquired::Closed(paper));
     };

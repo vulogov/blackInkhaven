@@ -29,7 +29,8 @@ use uuid::Uuid;
 
 /// The DuckDB extensions inkhaven's SQL needs, all compiled into the binary
 /// (`core_functions` always; `json` through the crate feature). Nothing else
-/// may be loaded.
+/// may be loaded. (Read by the test that holds the build to it.)
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const LINKED_EXTENSIONS: &[&str] = &["core_functions", "json"];
 
 /// Every DuckDB database inkhaven opens is opened with this: no extension is

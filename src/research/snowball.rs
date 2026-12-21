@@ -8,9 +8,12 @@
 //!
 //! Built on `scholarly.rs` (OpenAlex, keyless). Gated by `research.scholarly`.
 
+use std::collections::BTreeMap;
+
 use anyhow::{Result, anyhow};
 
 use crate::config::Config;
+use crate::project::ProjectLayout;
 use crate::storage::edge_store::{Edge, EdgeKind, EdgeOrigin, EndpointRef, ExternRef, Registry};
 use crate::store::Store;
 
@@ -19,11 +22,48 @@ use super::scholarly::{self, Paper};
 /// How many papers to follow per direction (backward references / forward citers).
 const LIMIT: usize = 10;
 
+/// READ-F — how many open-access neighbours `--fulltext` reads by default.
+pub(crate) const DEFAULT_READ_MAX: usize = 5;
+
+/// READ-F — what the read pass did with one neighbour (keyed by its id).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ReadMark {
+    /// Ingested: chunks and, for a PDF, the printed page range.
+    Read { chunks: usize, pages: Option<(u32, u32)> },
+    /// The fetch or the extraction failed; the reason.
+    Failed(String),
+    /// Open access, but past `--max`.
+    Deferred,
+}
+
+/// READ-F — the open-access neighbours in report order (references, then
+/// citers), each id once, split at `max` into those to read and those deferred.
+fn read_queue<'a>(backward: &'a [Paper], forward: &'a [Paper], max: usize) -> (Vec<&'a Paper>, Vec<&'a Paper>) {
+    let mut seen = std::collections::BTreeSet::new();
+    let open: Vec<&Paper> = backward
+        .iter()
+        .chain(forward.iter())
+        .filter(|p| !p.id.is_empty() && super::fulltext::oa_copy(p).is_some())
+        .filter(|p| seen.insert(p.id.clone()))
+        .collect();
+    let cut = max.min(open.len());
+    (open[..cut].to_vec(), open[cut..].to_vec())
+}
+
 /// Run a snowball pass from `seed_query`. `out` is the report path (stdout when
 /// `None`). The citation neighbourhood is also persisted into the project graph
 /// as `Cites` edges (`store`), so the latent citation graph accumulates instead
 /// of being rendered and discarded.
-pub(crate) fn run(cfg: &Config, store: &Store, seed_query: &str, out: Option<&str>) -> Result<()> {
+/// `read = Some(max)` (READ-F, `--fulltext`) also reads up to `max`
+/// open-access neighbours.
+pub(crate) fn run(
+    layout: &ProjectLayout,
+    cfg: &Config,
+    store: &Store,
+    seed_query: &str,
+    out: Option<&str>,
+    read: Option<usize>,
+) -> Result<()> {
     if !scholarly::available(&cfg.research.scholarly) {
         return Err(anyhow!(
             "scholarly sources are disabled — set `research.scholarly.enabled: true` in inkhaven.hjson"
@@ -56,7 +96,39 @@ pub(crate) fn run(cfg: &Config, store: &Store, seed_query: &str, out: Option<&st
         Err(e) => eprintln!("note: could not persist cites edges to the graph: {e}"),
     }
 
-    let report = render(&seed, &backward, &forward);
+    // READ-F — read the open-access neighbours, one at a time; a failure is
+    // reported on its row and never stops the pass.
+    let mut marks: BTreeMap<String, ReadMark> = BTreeMap::new();
+    if let Some(max) = read {
+        let (queue, deferred) = read_queue(&backward, &forward, max);
+        if queue.is_empty() && deferred.is_empty() {
+            eprintln!("· fulltext: no neighbour has an open-access copy — nothing to read");
+        }
+        for (i, p) in queue.iter().enumerate() {
+            eprintln!("» reading {}/{}: {}…", i + 1, queue.len(), p.title);
+            let (root, paper) = (layout.root.clone(), (*p).clone());
+            let got = block_on_async(async move {
+                super::fulltext::acquire_paper(root, paper).await.map_err(|e| anyhow!(e))
+            });
+            let mark = match got {
+                Ok(super::fulltext::Acquired::Read(f)) => match super::fulltext::ingest(layout, cfg, store, "", &f) {
+                    Ok(ing) => ReadMark::Read { chunks: ing.chunks, pages: ing.page_range },
+                    Err(e) => ReadMark::Failed(format!("{e:#}")),
+                },
+                Ok(super::fulltext::Acquired::Closed(_)) => ReadMark::Failed("no open-access copy".into()),
+                Err(e) => ReadMark::Failed(format!("{e:#}")),
+            };
+            if let ReadMark::Failed(why) = &mark {
+                eprintln!("  ! {why}");
+            }
+            marks.insert(p.id.clone(), mark);
+        }
+        for p in deferred {
+            marks.insert(p.id.clone(), ReadMark::Deferred);
+        }
+    }
+
+    let report = render(&seed, &backward, &forward, &marks);
     match out {
         Some(p) => {
             std::fs::write(p, &report).map_err(|e| anyhow!("write {p}: {e}"))?;
@@ -70,6 +142,9 @@ pub(crate) fn run(cfg: &Config, store: &Store, seed_query: &str, out: Option<&st
         backward.len(),
         forward.len()
     );
+    if read.is_some() {
+        eprintln!("{}", read_summary(&marks));
+    }
     Ok(())
 }
 
@@ -90,7 +165,23 @@ where
         .map_err(|_| anyhow!("the snowball lookup task ended without a result (it panicked or was cancelled)"))?
 }
 
-fn render(seed: &Paper, backward: &[Paper], forward: &[Paper]) -> String {
+/// READ-F — `· read 3 of 4 open-access neighbour(s) (1 failed, 2 past --max)`.
+fn read_summary(marks: &BTreeMap<String, ReadMark>) -> String {
+    let read = marks.values().filter(|m| matches!(m, ReadMark::Read { .. })).count();
+    let failed = marks.values().filter(|m| matches!(m, ReadMark::Failed(_))).count();
+    let deferred = marks.values().filter(|m| **m == ReadMark::Deferred).count();
+    let mut extra: Vec<String> = Vec::new();
+    if failed > 0 {
+        extra.push(format!("{failed} failed"));
+    }
+    if deferred > 0 {
+        extra.push(format!("{deferred} past --max"));
+    }
+    let tail = if extra.is_empty() { String::new() } else { format!(" ({})", extra.join(", ")) };
+    format!("· fulltext: read {read} of {} open-access neighbour(s){tail}", marks.len())
+}
+
+fn render(seed: &Paper, backward: &[Paper], forward: &[Paper], marks: &BTreeMap<String, ReadMark>) -> String {
     let line = |p: &Paper| {
         let who = if p.authors.is_empty() {
             String::new()
@@ -104,7 +195,15 @@ fn render(seed: &Paper, backward: &[Paper], forward: &[Paper]) -> String {
         let yr = if p.year.is_empty() { String::new() } else { format!(", {}", p.year) };
         // READ-A — mark a work with an open-access copy; `--fulltext <id>` reads it.
         let oa = if super::fulltext::oa_copy(p).is_some() { "  · open access" } else { "" };
-        format!("- {}{who}{yr}  `openalex:{}`{oa}\n", p.title, p.id)
+        // READ-F — what the read pass did with it.
+        let mark = match marks.get(&p.id) {
+            Some(ReadMark::Read { chunks, pages: Some((a, b)) }) => format!(" · **read** ({chunks} chunks, pp. {a}–{b})"),
+            Some(ReadMark::Read { chunks, pages: None }) => format!(" · **read** ({chunks} chunks)"),
+            Some(ReadMark::Failed(why)) => format!(" · not read: {}", why.lines().next().unwrap_or(why)),
+            Some(ReadMark::Deferred) => " · not read (past --max)".to_string(),
+            None => String::new(),
+        };
+        format!("- {}{who}{yr}  `openalex:{}`{oa}{mark}\n", p.title, p.id)
     };
 
     let mut s = String::from("# Snowball — citation neighborhood\n\n");
@@ -130,9 +229,16 @@ fn render(seed: &Paper, backward: &[Paper], forward: &[Paper]) -> String {
         s.push('\n');
     }
 
+    if !marks.is_empty() {
+        s.push_str(&format!(
+            "{}. A work marked **read** is now a research source (cited by page when it is a PDF).\n\n",
+            read_summary(marks).trim_start_matches("· ")
+        ));
+    }
     s.push_str("_Bring any of these into your Sources with `/openalex <title or DOI>` in the research TUI. \
-                A work marked *open access* can be read whole: `/fulltext <W-id>` there, or \
-                `inkhaven research --fulltext <W-id>`._\n");
+                A work marked *open access* can be read whole: `/fulltext <W-id>` there, \
+                `inkhaven research --fulltext <W-id>`, or all at once with \
+                `--snowball <seed> --fulltext [--max N]`._\n");
     s
 }
 
@@ -232,9 +338,55 @@ mod tests {
             ..Default::default()
         });
         let closed = paper("openalex", "W2", "Closed");
-        let r = render(&seed, &[open], &[closed]);
-        assert!(r.contains("- Open  `openalex:W1`  · open access"), "{r}");
+        let r = render(&seed, &[open], &[closed], &BTreeMap::new());
+        assert!(r.contains("- Open  `openalex:W1`  · open access\n"), "{r}");
         assert!(r.contains("- Closed  `openalex:W2`\n"), "{r}");
         assert!(r.contains("--fulltext <W-id>"));
+        assert!(!r.contains("open-access neighbour"), "no read summary without --fulltext:\n{r}");
+    }
+
+    fn open(id: &str) -> Paper {
+        let mut p = paper("openalex", id, &format!("Open {id}"));
+        p.oa = Some(crate::research::scholarly::OaLocation {
+            pdf_url: format!("https://r.org/{id}.pdf"),
+            ..Default::default()
+        });
+        p
+    }
+
+    /// READ-F — only open-access neighbours queue, each id once (a work both
+    /// cited and citing), references first, split at `--max`.
+    #[test]
+    fn read_queue_takes_open_neighbours_up_to_max() {
+        let backward = vec![open("W1"), paper("openalex", "W2", "Closed"), open("W3")];
+        let forward = vec![open("W3"), open("W4"), open("")];
+        let (q, d) = read_queue(&backward, &forward, 2);
+        let ids = |v: &[&Paper]| v.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&q), vec!["W1", "W3"]);
+        assert_eq!(ids(&d), vec!["W4"]);
+        let (q, d) = read_queue(&backward, &forward, DEFAULT_READ_MAX);
+        assert_eq!((q.len(), d.len()), (3, 0));
+        let (q, d) = read_queue(&backward, &forward, 0);
+        assert_eq!((q.len(), d.len()), (0, 3));
+    }
+
+    /// READ-F — the report marks read, failed and deferred rows and sums them up.
+    #[test]
+    fn render_marks_what_was_read() {
+        let seed = paper("openalex", "W0", "Seed");
+        let marks: BTreeMap<String, ReadMark> = [
+            ("W1".to_string(), ReadMark::Read { chunks: 14, pages: Some((3, 17)) }),
+            ("W3".to_string(), ReadMark::Failed("https://r.org/W3.pdf is not a PDF\nmore".into())),
+            ("W4".to_string(), ReadMark::Deferred),
+            ("W5".to_string(), ReadMark::Read { chunks: 2, pages: None }),
+        ]
+        .into_iter()
+        .collect();
+        let r = render(&seed, &[open("W1"), open("W3")], &[open("W4"), open("W5")], &marks);
+        assert!(r.contains("`openalex:W1`  · open access · **read** (14 chunks, pp. 3–17)\n"), "{r}");
+        assert!(r.contains("· not read: https://r.org/W3.pdf is not a PDF\n"), "{r}");
+        assert!(r.contains("`openalex:W4`  · open access · not read (past --max)\n"), "{r}");
+        assert!(r.contains("· **read** (2 chunks)\n"), "{r}");
+        assert!(r.contains("fulltext: read 2 of 4 open-access neighbour(s) (1 failed, 1 past --max)."), "{r}");
     }
 }

@@ -372,7 +372,7 @@ fn render_sources(layout: &ProjectLayout, h: &Hierarchy, book_id: uuid::Uuid, st
 
 /// Format one reference. `number = Some(n)` selects a numbered (Vancouver-ish)
 /// style; `None` selects author-year.
-fn format_reference(e: &crate::sources::BibEntry, number: Option<usize>) -> String {
+pub(super) fn format_reference(e: &crate::sources::BibEntry, number: Option<usize>) -> String {
     let mut s = format!("<p class=\"ref\" id=\"{}\">", escape_html(&e.key));
     if let Some(n) = number {
         s.push_str(&format!("<span class=\"ref-num\">[{n}]</span> "));

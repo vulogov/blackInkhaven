@@ -1187,10 +1187,10 @@ pub enum Command {
         "gutenberg", "archive", "wikisource", "bible", "quran", "bookofmormon", "contradict", "converge",
         "socrates", "report", "cite", "uncite", "used", "unsupported", "stale", "questions_from", "event",
         "about", "reindex_mentions", "deadsources", "drift", "anachronism", "check", "upgrade",
-        "fulltext", "zotero", "claims",
+        "zotero", "claims",
     ]))]
     #[command(group = clap::ArgGroup::new("plan_modes").multiple(true).args(["drift", "upgrade", "zotero", "claims", "anachronism"]))]
-    #[command(group = clap::ArgGroup::new("max_modes").multiple(true).args(["upgrade", "claims", "deep"]))]
+    #[command(group = clap::ArgGroup::new("max_modes").multiple(true).args(["upgrade", "claims", "deep", "fulltext"]))]
     Research {
         /// Open (or create) a named research thread. Without it: the thread
         /// picker (>1 thread) or the `default` thread (0–1).
@@ -1242,7 +1242,24 @@ pub enum Command {
         /// OpenAlex W-id, an arXiv id, or a title), ingest it as a research
         /// source and add it to the Sources book. A work with no open-access
         /// copy is reported and nothing is fetched. Honours `--json`. Exits.
-        #[arg(long, value_name = "DOI|W-ID|ARXIV|TITLE")]
+        /// READ-F — bare, with `--snowball <seed>`: also read the open-access
+        /// neighbours (at most `--max`, default 5) and mark them in the report.
+        ///
+        /// A mode of its own, outside the `research_mode` group only so that the
+        /// bare form can join `--snowball`; it conflicts with every other mode.
+        #[arg(
+            long,
+            value_name = "DOI|W-ID|ARXIV|TITLE",
+            num_args = 0..=1,
+            default_missing_value = "",
+            conflicts_with_all = [
+                "list_threads", "export_thread", "import", "sync", "batch", "agentic", "bibliography",
+                "gutenberg", "archive", "wikisource", "bible", "quran", "bookofmormon", "contradict", "converge",
+                "socrates", "report", "cite", "uncite", "used", "unsupported", "stale", "questions_from", "event",
+                "about", "reindex_mentions", "deadsources", "drift", "anachronism", "check", "upgrade",
+                "zotero", "claims",
+            ]
+        )]
         fulltext: Option<String>,
         /// 3.25 READ-D — read the Zotero library (`zotero.sqlite`, or its data
         /// directory; default `~/Zotero/zotero.sqlite`) read-only and immutable:
@@ -1422,7 +1439,8 @@ pub enum Command {
         upgrade: Option<String>,
         /// With `--upgrade`: judge at most N facts this run (default 25); with
         /// `--claims`: read at most N sections (default 8); with `--anachronism
-        /// --deep`: at most N provider calls (default 12).
+        /// --deep`: at most N provider calls (default 12); with `--snowball
+        /// --fulltext`: read at most N open-access neighbours (default 5).
         #[arg(long, requires = "max_modes", value_name = "N")]
         max: Option<usize>,
         /// 3.23 RESRCH-LOOP — write a `--batch` questions file from the manuscript:
@@ -8084,7 +8102,14 @@ mod research_mode_tests {
         assert!(Cli::try_parse_from(["inkhaven", "research", "--check", "--dry-run"]).is_err());
         // 3.25 READ-A — `--fulltext` is a mode.
         assert!(Cli::try_parse_from(["inkhaven", "research", "--fulltext", "10.1000/xyz", "--json"]).is_ok());
-        assert!(Cli::try_parse_from(["inkhaven", "research", "--fulltext", "1706.03762", "--snowball", "x"]).is_err());
+        // READ-F — the bare form joins `--snowball` (a value there is refused at
+        // dispatch); `--fulltext` still excludes every other mode.
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--snowball", "attention", "--fulltext", "--max", "3"]).is_ok());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--snowball", "attention", "--fulltext"]).is_ok());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--snowball", "attention", "--max", "3"]).is_err());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--fulltext", "x", "--batch", "q.txt"]).is_err());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--fulltext", "x", "--check"]).is_err());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--snowball", "x", "--batch", "q.txt"]).is_err());
         // 3.25 READ-D — `--zotero [path]` is a mode; `--collection` needs it.
         assert!(Cli::try_parse_from(["inkhaven", "research", "--zotero"]).is_ok());
         assert!(Cli::try_parse_from(["inkhaven", "research", "--zotero", "~/Zotero", "--collection", "Thesis", "--dry-run"]).is_ok());

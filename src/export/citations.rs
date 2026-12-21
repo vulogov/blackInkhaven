@@ -293,20 +293,31 @@ impl CitationPlan {
     }
 }
 
+/// The endnote section a paragraph's notes belong to. 3.25 READ-F (K3) —
+/// sections key on the chapter's node **id** and print its **title**, so two
+/// chapters both titled *Interlude* keep separate notes (keyed by title, the
+/// second one's notes used to join the first's and continue its numbering).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct NoteChapter {
+    /// The node id (empty for an unnamed section, e.g. one HTML page).
+    pub id: String,
+    pub title: String,
+}
+
 /// The endnotes collected while assembling, grouped by chapter and numbered
 /// per chapter.
 #[derive(Debug, Default, Clone)]
 pub struct Endnotes {
-    sections: Vec<(String, Vec<String>)>,
+    sections: Vec<(NoteChapter, Vec<String>)>,
 }
 
 impl Endnotes {
     /// Add a note under `chapter`; returns its number within that chapter.
-    pub fn push(&mut self, chapter: &str, text: &str) -> usize {
-        let idx = match self.sections.iter().position(|(c, _)| c == chapter) {
+    pub fn push(&mut self, chapter: &NoteChapter, text: &str) -> usize {
+        let idx = match self.sections.iter().position(|(c, _)| c.id == chapter.id) {
             Some(i) => i,
             None => {
-                self.sections.push((chapter.to_string(), Vec::new()));
+                self.sections.push((chapter.clone(), Vec::new()));
                 self.sections.len() - 1
             }
         };
@@ -318,7 +329,7 @@ impl Endnotes {
         self.sections.is_empty()
     }
 
-    pub fn sections(&self) -> &[(String, Vec<String>)] {
+    pub fn sections(&self) -> &[(NoteChapter, Vec<String>)] {
         &self.sections
     }
 
@@ -329,10 +340,10 @@ impl Endnotes {
             return String::new();
         }
         let mut out = format!("= {heading}\n\n");
-        let single_unnamed = self.sections.len() == 1 && self.sections[0].0.is_empty();
+        let single_unnamed = self.sections.len() == 1 && self.sections[0].0.title.is_empty();
         for (chapter, notes) in &self.sections {
-            if !single_unnamed && !chapter.is_empty() {
-                out.push_str(&format!("== {}\n\n", escape_note(chapter)));
+            if !single_unnamed && !chapter.title.is_empty() {
+                out.push_str(&format!("== {}\n\n", escape_note(&chapter.title)));
             }
             for (i, n) in notes.iter().enumerate() {
                 out.push_str(&format!("{}. {n}\n", i + 1));
@@ -349,7 +360,7 @@ pub fn annotate_typst(
     body: &str,
     notes: &[Note],
     mode: CitationMode,
-    chapter: &str,
+    chapter: &NoteChapter,
     endnotes: &mut Endnotes,
 ) -> String {
     if notes.is_empty() {
@@ -393,16 +404,14 @@ pub fn annotate_typst(
     }
 }
 
-/// The endnote section a paragraph belongs to: its nearest Chapter ancestor's
-/// title, else the book's, else empty.
-pub fn chapter_title_of(h: &Hierarchy, node: &Node) -> String {
+/// The endnote section a paragraph belongs to: its nearest Chapter ancestor,
+/// else its book, else an unnamed section.
+pub fn note_chapter_of(h: &Hierarchy, node: &Node) -> NoteChapter {
     let anc = h.ancestors(node);
-    if let Some(ch) = anc.iter().find(|a| a.kind == NodeKind::Chapter) {
-        return ch.title.clone();
-    }
     anc.iter()
-        .find(|a| a.kind == NodeKind::Book)
-        .map(|b| b.title.clone())
+        .find(|a| a.kind == NodeKind::Chapter)
+        .or_else(|| anc.iter().find(|a| a.kind == NodeKind::Book))
+        .map(|n| NoteChapter { id: n.id.to_string(), title: n.title.clone() })
         .unwrap_or_default()
 }
 
@@ -664,32 +673,51 @@ mod tests {
     fn footnotes_endnotes_and_keys_attach_as_promised() {
         let body = "= Ledger\n\nIn 1847 the harbour held forty ships.\n";
         let notes = vec![note("@harbor1847", Some("harbor1847")), note("The ice broke in March. — manual entry", None)];
+        let ch = |id: &str, title: &str| NoteChapter { id: id.into(), title: title.into() };
+        let none = NoteChapter::default();
         let mut en = Endnotes::default();
-        let fnote = annotate_typst(body, &notes, CitationMode::Footnotes, "Arrival", &mut en);
+        let fnote = annotate_typst(body, &notes, CitationMode::Footnotes, &ch("1", "Arrival"), &mut en);
         assert_eq!(
             fnote,
             "= Ledger\n\nIn 1847 the harbour held forty ships.#footnote[@harbor1847]#footnote[The ice broke in March. — manual entry]\n"
         );
         assert!(en.is_empty());
-        let end = annotate_typst(body, &notes, CitationMode::Endnotes, "Arrival", &mut en);
+        let end = annotate_typst(body, &notes, CitationMode::Endnotes, &ch("1", "Arrival"), &mut en);
         assert_eq!(end, "= Ledger\n\nIn 1847 the harbour held forty ships.¹,²\n");
         // A second paragraph in another chapter restarts the numbering.
-        let _ = annotate_typst(body, &notes[..1], CitationMode::Endnotes, "Thaw", &mut en);
+        let _ = annotate_typst(body, &notes[..1], CitationMode::Endnotes, &ch("2", "Thaw"), &mut en);
         let typ = en.render_typst("Notes");
         assert_eq!(typ, "= Notes\n\n== Arrival\n\n1. @harbor1847\n2. The ice broke in March. — manual entry\n\n== Thaw\n\n1. @harbor1847\n\n");
-        let keys = annotate_typst(body, &notes, CitationMode::Keys, "Arrival", &mut Endnotes::default());
+        let keys = annotate_typst(body, &notes, CitationMode::Keys, &ch("1", "Arrival"), &mut Endnotes::default());
         assert_eq!(keys, "= Ledger\n\nIn 1847 the harbour held forty ships. @harbor1847\n");
         // A key the author already typed is not repeated; no notes → untouched.
         let typed = "Ships, says @harbor1847, filled the quay.\n";
-        assert_eq!(annotate_typst(typed, &notes, CitationMode::Keys, "", &mut Endnotes::default()), typed);
-        assert_eq!(annotate_typst(body, &[], CitationMode::Footnotes, "", &mut Endnotes::default()), body);
-        assert_eq!(annotate_typst(body, &notes, CitationMode::Off, "", &mut Endnotes::default()), body);
+        assert_eq!(annotate_typst(typed, &notes, CitationMode::Keys, &none, &mut Endnotes::default()), typed);
+        assert_eq!(annotate_typst(body, &[], CitationMode::Footnotes, &none, &mut Endnotes::default()), body);
+        assert_eq!(annotate_typst(body, &notes, CitationMode::Off, &none, &mut Endnotes::default()), body);
+    }
+
+    /// READ-F (K3) — two chapters with the same title keep separate sections,
+    /// each numbered from 1; a later paragraph of the first chapter rejoins it.
+    #[test]
+    fn same_titled_chapters_keep_separate_endnotes() {
+        let body = "The tide turned.\n";
+        let ch = |id: &str| NoteChapter { id: id.into(), title: "Interlude".into() };
+        let mut en = Endnotes::default();
+        assert_eq!(annotate_typst(body, &[note("first", None)], CitationMode::Endnotes, &ch("a"), &mut en), "The tide turned.¹\n");
+        assert_eq!(annotate_typst(body, &[note("second", None)], CitationMode::Endnotes, &ch("b"), &mut en), "The tide turned.¹\n");
+        assert_eq!(annotate_typst(body, &[note("third", None)], CitationMode::Endnotes, &ch("a"), &mut en), "The tide turned.²\n");
+        assert_eq!(en.sections().len(), 2);
+        assert_eq!(
+            en.render_typst("Notes"),
+            "= Notes\n\n== Interlude\n\n1. first\n2. third\n\n== Interlude\n\n1. second\n\n"
+        );
     }
 
     #[test]
     fn three_notes_three_footnotes() {
         let notes = vec![note("a", None), note("b", None), note("c", None)];
-        let out = annotate_typst("One line.\n", &notes, CitationMode::Footnotes, "", &mut Endnotes::default());
+        let out = annotate_typst("One line.\n", &notes, CitationMode::Footnotes, &NoteChapter::default(), &mut Endnotes::default());
         assert_eq!(out.matches("#footnote[").count(), 3);
         assert!(out.starts_with("One line.#footnote[a]"));
     }
@@ -853,6 +881,54 @@ mod tests {
         std::fs::write(tmp.path().join(".inkhaven/fact-sources.json"), prov.to_string()).unwrap();
         let foot = CitationPlan::build(&store, &layout, &h, &cfg, CitationMode::Footnotes, false, None).unwrap();
         assert!(assemble(&foot).contains("#footnote[@harbor1847[§ 3.2]]"));
+
+        // READ-F (K3) — two chapters both titled *Interlude* keep separate
+        // endnote sections, each numbered from 1.
+        let prov = serde_json::json!({ "facts": { keyed.to_string(): {
+            "origin": "fulltext", "detail": "doi:10.1000/harbor", "query": "", "thread": "",
+            "created_at": "2026-12-20T00:00:00Z", "locus": "p. 12" } } });
+        std::fs::write(tmp.path().join(".inkhaven/fact-sources.json"), prov.to_string()).unwrap();
+        let mut cited = Vec::new();
+        for (i, line) in ["The quay emptied at dusk.", "By spring the ships were back."].iter().enumerate() {
+            let interlude = mk(NodeKind::Chapter, "Interlude", Some(&book));
+            let body = format!("= Beat {i}\n\n{line}\n");
+            let n = para(&format!("Beat {i}"), &interlude, &body);
+            cited.push((n.id, ms::fingerprint_body(&body)));
+        }
+        for (id, fp) in &cited {
+            ms::cite(&store, *id, keyed, *fp, ms::VIA_CLI).unwrap();
+        }
+        let h = Hierarchy::load(&store).unwrap();
+        let end = CitationPlan::build(&store, &layout, &h, &cfg, CitationMode::Endnotes, false, None).unwrap();
+        let text = super::super::assemble_typst_source_cited(&layout, &h, Some(book.id), None, None, &[], &end).unwrap();
+        let notes = &text[text.find("= Notes").expect("notes section")..];
+        assert_eq!(notes.matches("== Interlude\n\n1. @harbor1847[p. 12]\n\n").count(), 2, "two Interlude sections:\n{notes}");
+        assert!(!notes.contains("2. @harbor1847[p. 12]\n\n== Interlude"), "the second Interlude does not continue the first:\n{notes}");
+
+        // READ-F (K2) — the HTML site links a resolved `@key[locus]` (typed by
+        // the author or put in an endnote) to `bibliography.html`; an unknown
+        // key stays visible.
+        let _typed = para("Quote", &arrival, "= Quote\n\nThe ledger, says @harbor1847[p. 3], is complete; @ghost2000 disagrees.\n");
+        let h = Hierarchy::load(&store).unwrap();
+        let end = CitationPlan::build(&store, &layout, &h, &cfg, CitationMode::Endnotes, false, None).unwrap();
+        let site = tmp.path().join("site");
+        super::super::html::export_html(&layout, &store, &h, &cfg, Some(book.id), &[], None, &site, None, &end).unwrap();
+        let pages: Vec<(String, String)> = std::fs::read_dir(&site)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "html"))
+            .map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read_to_string(&p).unwrap()))
+            .collect();
+        let all: String = pages.iter().map(|(_, t)| t.as_str()).collect();
+        let link = "(<a class=\"cite\" href=\"bibliography.html#harbor1847\">Quill 1848";
+        assert!(all.contains(&format!("{link}, p. 3</a>), is complete")), "typed cite linked");
+        assert!(all.contains(&format!("{link}, p. 12</a>)")), "endnote cite linked");
+        assert!(all.contains("[@ghost2000]"), "an unresolved key stays visible");
+        assert!(!all.contains('\u{E002}'), "no placeholder leaks");
+        let bib = pages.iter().find(|(f, _)| f == "bibliography.html").map(|(_, t)| t).expect("bibliography.html");
+        assert!(bib.contains("<p class=\"ref\" id=\"harbor1847\"><span class=\"ref-author\">Mara Quill</span>"), "{bib}");
+        assert!(bib.contains("href=\"bibliography.html\""), "the page is in the nav");
     }
 
     #[test]
@@ -865,7 +941,7 @@ mod tests {
     #[test]
     fn unnamed_single_section_has_no_subheading() {
         let mut en = Endnotes::default();
-        en.push("", "only");
+        en.push(&NoteChapter::default(), "only");
         assert_eq!(en.render_typst("Notes"), "= Notes\n\n1. only\n\n");
     }
 }

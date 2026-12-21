@@ -4,6 +4,7 @@
 //! book's language, with images copied and TDOC-3 profiles/variables applied.
 
 mod assets;
+mod cites;
 mod companions;
 mod labels;
 mod markdown_html;
@@ -88,6 +89,10 @@ pub fn export_html(
     // 3.22 — STRUCT-1 `jinja` paragraphs render as the assembler renders them.
     let renderer = crate::assemble::ExportRenderer::new(layout, h);
 
+    // 3.25 READ-F (K2) — `@key` resolves against the Sources book and links
+    // to the generated bibliography page.
+    let mut linker = cites::CiteLinker::new(super::bundle::collect_bib_entries(layout, h), &hcfg.citation_style);
+
     // Index — book-level front matter.
     let mut index_html = String::new();
     let mut index_notes = super::citations::Endnotes::default();
@@ -98,10 +103,11 @@ pub fn export_html(
         }
         if let Some(body) = read_body(layout, h, cfg, &renderer, node)? {
             let body = cite_body(citations, node, &body, &mut index_notes);
+            let body = link_cites(&mut linker, &node.tags, &body);
             index_html.push_str(&render::render_body(&node.tags, &body, variables));
         }
     }
-    index_html.push_str(&notes_section(&index_notes, labels.notes));
+    index_html.push_str(&notes_section(&index_notes, labels.notes, &mut linker));
     pages.push(Page {
         file: "index.html".into(),
         title: labels.home.into(),
@@ -136,13 +142,14 @@ pub fn export_html(
                     }
                     if let Some(body) = read_body(layout, h, cfg, &renderer, n)? {
                         let body = cite_body(citations, n, &body, &mut page_notes);
+                        let body = link_cites(&mut linker, &n.tags, &body);
                         content.push_str(&render::render_body(&n.tags, &body, variables));
                     }
                 }
                 _ => {}
             }
         }
-        content.push_str(&notes_section(&page_notes, labels.notes));
+        content.push_str(&notes_section(&page_notes, labels.notes, &mut linker));
         pages.push(Page {
             file: ch.file.clone(),
             title: ch.title.clone(),
@@ -159,6 +166,21 @@ pub fn export_html(
             file: cp.file,
             title: cp.title,
             content: cp.content,
+            is_index: false,
+        });
+    }
+
+    // READ-F (K2) — the cites become links now that every page is assembled
+    // (the numeric style numbers by the cited set), and the cited works get
+    // their page.
+    for p in pages.iter_mut() {
+        p.content = linker.restore(&p.content);
+    }
+    if let Some(content) = linker.bibliography_page(labels.bibliography) {
+        pages.push(Page {
+            file: cites::FILE.into(),
+            title: labels.bibliography.into(),
+            content,
             is_index: false,
         });
     }
@@ -301,13 +323,22 @@ fn cite_body(
         CitationMode::Footnotes => CitationMode::Endnotes,
         m => m,
     };
-    super::citations::annotate_typst(body, notes, mode, "", page_notes)
+    super::citations::annotate_typst(body, notes, mode, &super::citations::NoteChapter::default(), page_notes)
+}
+
+/// READ-F (K2) — stash a paragraph's resolvable cites before rendering; code
+/// and math paragraphs are left as written.
+fn link_cites(linker: &mut cites::CiteLinker, tags: &[String], body: &str) -> String {
+    if tags.iter().any(|t| t == "para:code" || t == "para:math") {
+        return body.to_string();
+    }
+    linker.stash(body)
 }
 
 /// The page's notes as an `<section class="endnotes">` with an ordered list,
 /// or nothing when the page cited nothing. Each note is Typst prose (a `@key`
 /// or a sentence + provenance) rendered through the same chain as the body.
-fn notes_section(notes: &super::citations::Endnotes, heading: &str) -> String {
+fn notes_section(notes: &super::citations::Endnotes, heading: &str, linker: &mut cites::CiteLinker) -> String {
     if notes.is_empty() {
         return String::new();
     }
@@ -317,7 +348,7 @@ fn notes_section(notes: &super::citations::Endnotes, heading: &str) -> String {
     );
     for (_, items) in notes.sections() {
         for n in items {
-            let html = markdown_html::markdown_to_html(&super::markdown::typst_to_markdown(n));
+            let html = markdown_html::markdown_to_html(&super::markdown::typst_to_markdown(&linker.stash(n)));
             out.push_str(&format!("<li>{}</li>\n", html.trim()));
         }
     }
