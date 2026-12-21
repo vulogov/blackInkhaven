@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | **Proposed 2026-12-19 for 3.25.0** · phases READ-A … READ-F (**READ-A built 2026-12-19**, `ddd9778b`; **READ-B built 2026-12-20**, `1f2f1465`; **READ-D built 2026-12-20**, `666dbd4f`; **READ-C built 2026-12-20**, `88655efa`) · decisions D1–D5 **confirmed 2026-12-19** (all as proposed) |
+| **Status** | **Proposed 2026-12-19 for 3.25.0** · phases READ-A … READ-F (**READ-A built 2026-12-19**, `ddd9778b`; **READ-B built 2026-12-20**, `1f2f1465`; **READ-D built 2026-12-20**, `666dbd4f`; **READ-C built 2026-12-20**, `88655efa`; **READ-E built 2026-12-20**, `81624982`) · decisions D1–D5 **confirmed 2026-12-19** (all as proposed) |
 | **Builds on** | RESRCH-2 (R2-B document import: read → chunk → embed as `research_source`, `.inkhaven/research-sources.json`), RESRCH-3 (R3-B `/openalex` / `/arxiv`, R3-D BibTeX / CSL-JSON import), RESRCH-6 so far (snowball, `--agentic`, the `/review` queue), RESRCH-LOOP (paragraph → fact `Cites`), RESRCH-ANSWER (endnotes on export, the fact card, `/anachronism`), LOCI (`@key[locus]`), SOURCES-1 (`BibEntry`, the Sources book) |
 | **Theme** | The corpus knows *of* papers — a title, an abstract, a DOI, a citation neighbourhood — but it never reads one. A fact taken from a paper cites the paper, never the page; the abstract is all the judge ever sees; the author's own library of PDFs stays outside unless exported by hand. RESRCH-READ closes the acquisition frontier RESRCH-LOOP and RESRCH-ANSWER kept reserved: fetch the **open-access full text** of a paper by its identifier, chunk it by **page and section**, let a fact **remember the page** it came from so the export cites `@key[p. 12]`, read a paper into **candidate facts** for review, bring the **Zotero library** in directly with its attachments, and finish the two pieces 3.24 left for later (the `--deep` anachronism pass and the namesake filter). |
 | **New runtime crates** | **none** — `reqwest`, `pdf-extract` 0.12, `lopdf` 0.42 and `rusqlite` 0.44 (bundled) are already in the tree · network only in READ-A / READ-F (OpenAlex, arXiv, the open-access host the record names, all through `netguard`) and READ-E (Wikidata) · LLM only in READ-C and READ-E `--deep`, both with a plan, `--dry-run` and the cost gate |
@@ -164,6 +164,20 @@
   nothing.
 
 ### READ-E — `/anachronism --deep` and the namesake filter
+> **Built 2026-12-20** (`81624982`). `src/research/anachronism_deep.rs` (`jobs`, `prompts`,
+> `parse_terms`, `apply`, `Run`, `DeepCache`); `wikidata::accept_entity` + `NAMESAKE_CLASSES` in
+> `fetch_dates`. Deviations: "geographic or administrative" is read from **location claims**
+> (P625 / P131 / P30 / P706), not a P31 class list — a town's P31 is one of hundreds of
+> subclasses (*market town*, *commune of France*) and walking the tree costs a request per hit;
+> the person / fiction / creative-work / name / disambiguation rejection applies to **every**
+> looked-up term, not only Glossary and Places (cast names are never looked up, so no term may
+> date by a person); a place term is cached under its own key (`place:<term>`), and a hit cached
+> before the filter (`filter: 0`) is looked up again while a cached miss stands; the deep cache is
+> keyed by **chapter id** holding the fingerprint (FNV-1a over the prompt version and the text),
+> so an edit replaces the entry instead of growing the file; a proposed term must occur verbatim
+> in the chapter or it is dropped; `--max` (default 12) caps the calls and the rest are deferred;
+> the CLI exits 2 when a call failed and still reports what was gathered; `--dry-run` now also
+> works without `--deep` (the plan and the lookups it would make).
 - `--deep` (D5 of 3.24, deferred then): one provider call per chapter asks for the period-sensitive
   nouns the deterministic pass cannot know (objects, institutions, idioms), cached by the chapter's
   fingerprint in `.inkhaven/anachronism-deep.json`; the terms then go through the same dating and

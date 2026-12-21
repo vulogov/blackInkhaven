@@ -947,9 +947,12 @@ research assistant.
   technology list shipped with the binary (`telephone` 1876, `railway` 1803, `aspirin` 1899, …;
   `inkhaven anachronism-list` prints it). Curated terms carry their year; everything else is dated
   by Wikidata's inception / invention / earliest-record claims — only an entity whose label
-  **equals** the term is accepted, so a fuzzy best match is never used; a namesake with the same
-  label still can be (a glossary term `Victoria` meets the Australian state), which is what the
-  allowlist is for — and the
+  **equals** the term is accepted, so a fuzzy best match is never used, and since 3.25 a
+  **namesake** is passed over: a hit that is a person, a fictional entity, a creative work (a
+  novel, a film, a song), a name or a Wikimedia page is skipped for the next exact hit, and a
+  Places or World term must land on a *located* entity (coordinates, an administrative parent, a
+  continent or a terrain feature) — `Victoria` the queen never dates `Victoria` the town. A rare
+  thing outside those classes can still slip through; the allowlist stays the last word — and the
   answer, hit or miss, is cached in `.inkhaven/anachronism-cache.json` for 90 days (at most 60
   lookups per run; the rest are reported as pending). A term whose earliest year is later than
   the scene is a **hit** — `harbor/arrival/quay  "telephone" — first in 1876 (curated), scene
@@ -959,6 +962,21 @@ research assistant.
   curated list — quote the strings, one per line) or by tagging a paragraph `#anachronism-ok`.
   From the shell: **`inkhaven research --anachronism [scope]`** (`--json` for scripts), exit code 1
   on a hit. With `research.wikidata.enabled: false` only the curated terms are dated.
+- **`/anachronism … --deep` — the words no list knows (3.25).** The noun pass cannot see a
+  *crinoline*, a *postal order* or *the cold shoulder* unless you listed them. `--deep` asks the
+  provider, **once per chapter**, for the period-sensitive words of that chapter's dated
+  paragraphs — objects, materials, foods, clothing, institutions, professions, units, idioms —
+  copied exactly as written. A proposed word that does not occur in the text is dropped, so
+  nothing is invented; the rest join the paragraphs they appear in as `deep` terms and are dated
+  like everything else (Wikidata, the 90-day cache, the namesake filter, the allowlist). A reply
+  is cached per chapter in `.inkhaven/anachronism-deep.json`, keyed by a fingerprint of the text
+  sent: an unchanged chapter is never asked twice, an edited one is asked again. The plan comes
+  first — each chapter marked `cached`, `call` or `deferred` — and `--max N` caps the calls
+  (default 12; the rest wait for the next run), `--dry-run` stops at the plan, and the TUI stops
+  at the session budget like `/claims`. A chapter over 16 000 characters is cut there (the plan
+  says `(cut)`). From the shell: `inkhaven research --anachronism [scope] --deep [--max N]
+  [--dry-run] [--json]`; exit 1 on a hit, 2 when a provider call failed (what was gathered is
+  still reported). Deep terms need Wikidata to be dated — with it disabled they stay pending.
 
 ---
 
