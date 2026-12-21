@@ -146,10 +146,19 @@ pub(super) async fn fetch(cfg: WikidataConfig, query: String, language: String) 
 /// (P580) for the earliest year, dissolved (P576) / end time (P582) for the
 /// end; a decade- or century-precision claim carries its fuzz. `Ok(None)` is a
 /// miss (no entity, or no exact label) — cached like a hit.
+///
+/// 3.25 READ-E (K1) — the **namesake filter**: an exact hit whose `P31`
+/// (instance of) is a human, a fictional entity, a creative work, a name or a
+/// Wikimedia page is passed over (`Victoria` the queen, `Middlemarch` the
+/// novel), and for a `place` term the hit must also be located — a coordinate
+/// (P625), an administrative parent (P131), a continent (P30) or a terrain
+/// feature (P706). The claims are already in the batched fetch, so the filter
+/// costs no request.
 pub(super) async fn fetch_dates(
     cfg: WikidataConfig,
     query: String,
     language: String,
+    place: bool,
 ) -> Result<Option<super::anachronism::Dated>> {
     let base = cfg.endpoint.trim_end_matches('/').to_string();
     let api = format!("{base}/w/api.php");
@@ -207,6 +216,9 @@ pub(super) async fn fetch_dates(
     let mut first: Option<super::anachronism::Dated> = None;
     for (qid, label) in &hits {
         let Some(entity) = entities.get("entities").and_then(|e| e.get(qid)) else { continue };
+        if !accept_entity(entity, place) {
+            continue;
+        }
         let d = dates_from_claims(entity, qid, label);
         if d.earliest.is_some() || d.dissolved.is_some() {
             return Ok(Some(d));
@@ -245,6 +257,87 @@ fn exact_search_hits(search: &Json, query: &str) -> Vec<(String, String)> {
         (label.to_lowercase() == want || matched.to_lowercase() == want || aliases_hit)
             .then(|| (id.to_string(), label.to_string()))
     }).collect()
+}
+
+/// `P31` classes that make an exact hit a namesake rather than the thing a
+/// manuscript term names: people, fictional entities, creative works, names
+/// and Wikimedia housekeeping pages. A fixed list — walking the subclass tree
+/// would cost a request per hit.
+const NAMESAKE_CLASSES: &[&str] = &[
+    // people and fiction
+    "Q5",         // human
+    "Q95074",     // fictional character
+    "Q15632617",  // fictional human
+    "Q14897293",  // fictional entity
+    "Q3658341",   // literary character
+    "Q15773317",  // television character
+    "Q15773347",  // film character
+    "Q1114461",   // comics character
+    "Q15711870",  // animated character
+    // creative works
+    "Q17537576",  // creative work
+    "Q47461344",  // written work
+    "Q7725634",   // literary work
+    "Q571",       // book
+    "Q8261",      // novel
+    "Q49084",     // short story
+    "Q5185279",   // poem
+    "Q25379",     // play
+    "Q11424",     // film
+    "Q5398426",   // television series
+    "Q21191270",  // television series episode
+    "Q482994",    // album
+    "Q134556",    // single
+    "Q7366",      // song
+    "Q105543609", // musical work/composition
+    "Q2188189",   // musical work
+    "Q1344",      // opera
+    "Q7889",      // video game
+    "Q3305213",   // painting
+    "Q860861",    // sculpture
+    "Q1004",      // comics
+    "Q838795",    // comic strip
+    "Q215380",    // musical group
+    "Q5741069",   // rock band
+    // names and Wikimedia pages
+    "Q101352",    // family name
+    "Q202444",    // given name
+    "Q12308941",  // male given name
+    "Q11879590",  // female given name
+    "Q4167410",   // Wikimedia disambiguation page
+    "Q4167836",   // Wikimedia category
+    "Q13406463",  // Wikimedia list article
+];
+
+/// Claims that place an entity on the map: coordinate location, located in
+/// the administrative territorial entity, continent, located on terrain feature.
+const LOCATED_BY: &[&str] = &["P625", "P131", "P30", "P706"];
+
+/// The `P31` (instance of) ids of an entity block, deprecated statements dropped.
+fn instance_of(entity: &Json) -> Vec<String> {
+    let Some(arr) = entity.get("claims").and_then(|c| c.get("P31")).and_then(|a| a.as_array()) else { return Vec::new() };
+    arr.iter()
+        .filter(|st| st.get("rank").and_then(|r| r.as_str()) != Some("deprecated"))
+        .filter_map(|st| match mainsnak_value(st) {
+            Some(RawVal::Entity(q)) => Some(q),
+            _ => None,
+        })
+        .collect()
+}
+
+/// K1 — whether an exact hit is the thing itself and not a namesake: no
+/// namesake class, and for a `place` term a location claim.
+pub(super) fn accept_entity(entity: &Json, place: bool) -> bool {
+    if instance_of(entity).iter().any(|q| NAMESAKE_CLASSES.contains(&q.as_str())) {
+        return false;
+    }
+    if place {
+        let claims = entity.get("claims");
+        return LOCATED_BY
+            .iter()
+            .any(|p| claims.and_then(|c| c.get(*p)).and_then(|a| a.as_array()).is_some_and(|a| !a.is_empty()));
+    }
+    true
 }
 
 /// Read the dating claims of a `wbgetentities` entity block.
@@ -498,6 +591,36 @@ mod tests {
         ]});
         assert_eq!(exact_search_hits(&search, "Telephone"), vec![("Q11035".to_string(), "telephone".to_string())]);
         assert!(exact_search_hits(&search, "telephones").is_empty());
+    }
+
+    #[test]
+    fn namesake_filter_reads_instance_of() {
+        let ent = |p31: &[&str], extra: serde_json::Value| {
+            let st: Vec<serde_json::Value> = p31
+                .iter()
+                .map(|q| serde_json::json!({"rank": "normal", "mainsnak": {"datavalue": {"type": "wikibase-entityid", "value": {"id": q}}}}))
+                .collect();
+            let mut claims = serde_json::json!({ "P31": st });
+            for (k, v) in extra.as_object().unwrap() {
+                claims[k] = v.clone();
+            }
+            serde_json::json!({ "claims": claims })
+        };
+        let coord = serde_json::json!({ "P625": [{ "mainsnak": { "datavalue": { "type": "globecoordinate", "value": { "latitude": 51.0, "longitude": 0.1 } } } }] });
+        // A human and a novel are namesakes, whatever the term's role.
+        assert!(!accept_entity(&ent(&["Q5"], serde_json::json!({})), false));
+        assert!(!accept_entity(&ent(&["Q8261"], serde_json::json!({})), false));
+        assert!(!accept_entity(&ent(&["Q5"], coord.clone()), true), "a located human is still a human");
+        // A town is accepted for a place term; the same town without a location is not.
+        assert!(accept_entity(&ent(&["Q3957"], coord.clone()), true));
+        assert!(!accept_entity(&ent(&["Q3957"], serde_json::json!({})), true));
+        // A device is fine for a glossary term but not a place.
+        assert!(accept_entity(&ent(&["Q11035"], serde_json::json!({})), false));
+        assert!(!accept_entity(&ent(&["Q11035"], serde_json::json!({})), true));
+        // A deprecated `human` claim does not reject; no P31 at all is a thing.
+        let dep = serde_json::json!({ "claims": { "P31": [{ "rank": "deprecated", "mainsnak": { "datavalue": { "type": "wikibase-entityid", "value": { "id": "Q5" } } } }] } });
+        assert!(accept_entity(&dep, false));
+        assert!(accept_entity(&serde_json::json!({}), false));
     }
 
     #[test]

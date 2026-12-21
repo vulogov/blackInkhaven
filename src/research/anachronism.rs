@@ -48,6 +48,8 @@ pub(crate) enum TermSource {
     Roster,
     World,
     Phrase,
+    /// 3.25 READ-E — proposed by the `--deep` pass (one provider call per chapter).
+    Deep,
 }
 
 impl TermSource {
@@ -59,9 +61,20 @@ impl TermSource {
             TermSource::Roster => "places",
             TermSource::World => "world",
             TermSource::Phrase => "phrase",
+            TermSource::Deep => "deep",
         }
     }
+
+    /// A Places-roster or World term names a place: its Wikidata hit must be
+    /// a located entity (K1).
+    pub(crate) fn is_place(self) -> bool {
+        matches!(self, TermSource::Roster | TermSource::World)
+    }
 }
+
+/// The cache-key prefix of a place term: `Victoria` the place and `Victoria`
+/// the glossary entry are different lookups under the namesake filter.
+pub(crate) const PLACE_PREFIX: &str = "place:";
 
 /// A noun worth dating: `key` is the lowercase lookup form, `year` the
 /// curated earliest year when the list supplies one.
@@ -71,6 +84,17 @@ pub(crate) struct Term {
     pub key: String,
     pub source: TermSource,
     pub year: Option<i64>,
+}
+
+impl Term {
+    /// The anachronism-cache key: the lookup form, prefixed for a place term.
+    pub(crate) fn cache_key(&self) -> String {
+        if self.source.is_place() {
+            format!("{PLACE_PREFIX}{}", self.key)
+        } else {
+            self.key.clone()
+        }
+    }
 }
 
 /// The curated list as `(term, year)`; a project's extra terms append.
@@ -135,7 +159,7 @@ impl AllowList {
         serde_hjson::from_str::<AllowList>(&raw).map_err(|e| format!("{}: {e}", path.display()))
     }
 
-    fn allows(&self, key: &str) -> bool {
+    pub(crate) fn allows(&self, key: &str) -> bool {
         // Keys are Unicode-lowercased; `Łódź` in the allowlist must match.
         let key = key.to_lowercase();
         self.allow.iter().any(|a| a.trim().to_lowercase() == key)
@@ -320,7 +344,16 @@ pub(crate) struct CacheEntry {
     pub fetched_at: String,
     /// `None` is a cached miss: Wikidata has no matching entity.
     pub dated: Option<Dated>,
+    /// The lookup rules the entry was made under; a hit from before the
+    /// namesake filter ([`FILTER_VERSION`]) is looked up again.
+    #[serde(default)]
+    pub filter: u32,
 }
+
+/// 3.25 READ-E (K1) — the namesake filter's version. A cached **hit** made
+/// before it may be a namesake (a person, a novel) and is stale; a cached miss
+/// stays a miss, since the filter only ever removes hits.
+pub(crate) const FILTER_VERSION: u32 = 1;
 
 /// `.inkhaven/anachronism-cache.json` — label → dates, misses included.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -349,12 +382,15 @@ impl Cache {
     /// A live entry (younger than the TTL at `now`).
     pub(crate) fn get(&self, key: &str, now: chrono::DateTime<chrono::Utc>) -> Option<&CacheEntry> {
         let e = self.entries.get(key)?;
+        if e.dated.is_some() && e.filter < FILTER_VERSION {
+            return None;
+        }
         let at = chrono::DateTime::parse_from_rfc3339(&e.fetched_at).ok()?.with_timezone(&chrono::Utc);
         (now - at < chrono::Duration::days(CACHE_TTL_DAYS)).then_some(e)
     }
 
     pub(crate) fn put(&mut self, key: &str, dated: Option<Dated>, now: chrono::DateTime<chrono::Utc>) {
-        self.entries.insert(key.to_string(), CacheEntry { fetched_at: now.to_rfc3339(), dated });
+        self.entries.insert(key.to_string(), CacheEntry { fetched_at: now.to_rfc3339(), dated, filter: FILTER_VERSION });
     }
 }
 
@@ -371,7 +407,7 @@ pub(crate) struct Span {
 }
 
 impl Span {
-    fn merge(&mut self, other: Span) {
+    pub(crate) fn merge(&mut self, other: Span) {
         self.start = self.start.min(other.start);
         self.end = self.end.max(other.end);
         self.fuzz = self.fuzz.max(other.fuzz);
@@ -402,6 +438,13 @@ pub(crate) struct Candidate {
     pub path: String,
     pub span: Span,
     pub terms: Vec<Term>,
+    /// 3.25 READ-E — the chapter (else the parent) the paragraph is read with
+    /// under `--deep`, its slug path, and the paragraph's text.
+    pub chapter: Option<Uuid>,
+    pub chapter_path: String,
+    pub text: String,
+    /// The paragraph's place in the manuscript walk.
+    pub seq: usize,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -416,6 +459,13 @@ pub(crate) struct Plan {
     pub allowed: usize,
     /// Paragraphs that were dated but mention no candidate term.
     pub quiet: usize,
+    /// 3.25 READ-E — those quiet paragraphs, kept for `--deep` (a proposed
+    /// term can give one a candidate).
+    pub quiet_paras: Vec<Candidate>,
+    /// The allowlist the plan was built under (`--deep` terms honour it too).
+    pub allow: AllowList,
+    /// 3.25 READ-E — what the `--deep` pass did, when it ran.
+    pub deep: Option<super::anachronism_deep::Summary>,
 }
 
 impl Plan {
@@ -424,8 +474,8 @@ impl Plan {
         let mut keys: BTreeSet<String> = BTreeSet::new();
         for c in &self.candidates {
             for t in &c.terms {
-                if t.year.is_none() && cache.get(&t.key, now).is_none() {
-                    keys.insert(t.key.clone());
+                if t.year.is_none() && cache.get(&t.cache_key(), now).is_none() {
+                    keys.insert(t.cache_key());
                 }
             }
         }
@@ -438,7 +488,7 @@ impl Plan {
         for c in &self.candidates {
             for t in &c.terms {
                 if t.year.is_none() {
-                    keys.insert(t.key.clone());
+                    keys.insert(t.cache_key());
                 }
             }
         }
@@ -505,7 +555,7 @@ pub(crate) fn plan(
         }
     }
 
-    let mut out = Plan { scope: scope.to_string(), ..Plan::default() };
+    let mut out = Plan { scope: scope.to_string(), allow: allow.clone(), ..Plan::default() };
     let mut undated: BTreeSet<String> = BTreeSet::new();
     let mut seen: BTreeSet<Uuid> = BTreeSet::new();
     for root in roots {
@@ -537,11 +587,16 @@ pub(crate) fn plan(
             let before = terms.len();
             terms.retain(|t| !allow.allows(&t.key));
             out.allowed += before - terms.len();
-            if terms.is_empty() {
+            let chapter = chapter_of(h, node).or(node.parent_id);
+            let chapter_path = chapter.and_then(|c| h.get(c)).map(|c| h.slug_path(c)).unwrap_or_default();
+            let seq = out.candidates.len() + out.quiet_paras.len();
+            let c = Candidate { paragraph: id, path: h.slug_path(node), span, terms, chapter, chapter_path, text, seq };
+            if c.terms.is_empty() {
                 out.quiet += 1;
+                out.quiet_paras.push(c);
                 continue;
             }
-            out.candidates.push(Candidate { paragraph: id, path: h.slug_path(node), span, terms });
+            out.candidates.push(c);
         }
     }
     out.undated = undated.into_iter().collect();
@@ -609,7 +664,7 @@ pub(crate) fn compare(plan: &Plan, cache: &Cache, now: chrono::DateTime<chrono::
         for t in &c.terms {
             let (earliest, dissolved, fuzz, kind, qid) = match t.year {
                 Some(y) => (Some(y), None, 0, "first in".to_string(), None),
-                None => match cache.get(&t.key, now) {
+                None => match cache.get(&t.cache_key(), now) {
                     None => {
                         pending.insert(t.key.clone());
                         continue;
@@ -669,14 +724,18 @@ pub(crate) async fn resolve(
     let mut consecutive = 0usize;
     let total = pending.len().min(MAX_LOOKUPS);
     for (i, key) in pending.into_iter().take(MAX_LOOKUPS).enumerate() {
-        match super::wikidata::fetch_dates(wd.clone(), key.clone(), language.clone()).await {
+        let (query, place) = match key.strip_prefix(PLACE_PREFIX) {
+            Some(q) => (q.to_string(), true),
+            None => (key.clone(), false),
+        };
+        match super::wikidata::fetch_dates(wd.clone(), query, language.clone(), place).await {
             Ok(dated) => {
                 cache.put(&key, dated, chrono::Utc::now());
                 n += 1;
                 consecutive = 0;
             }
             Err(e) => {
-                errors.push(format!("{key}: {e}"));
+                errors.push(format!("{}: {e}", key.trim_start_matches(PLACE_PREFIX)));
                 consecutive += 1;
                 // Offline or throttled: three failures in a row end the run
                 // rather than waiting out a timeout per remaining term.
@@ -763,6 +822,10 @@ pub(crate) fn render_report(plan: &Plan, o: &Outcome, errors: &[String], wikidat
     if !plan.undated.is_empty() {
         s.push_str(&format!("\nUndated (skipped): {} — no Timeline event links a paragraph there\n", plan.undated.join(", ")));
     }
+    if let Some(d) = &plan.deep {
+        s.push('\n');
+        s.push_str(&super::anachronism_deep::render_summary(d));
+    }
     let mut tail: Vec<String> = Vec::new();
     if o.looked_up > 0 {
         tail.push(format!("{} term(s) looked up on Wikidata", o.looked_up));
@@ -810,6 +873,7 @@ pub(crate) fn json_report(plan: &Plan, o: &Outcome, errors: &[String]) -> serde_
         "looked_up": o.looked_up,
         "allowed": plan.allowed,
         "exempt": plan.exempt,
+        "deep": plan.deep,
         "errors": errors,
     })
 }
@@ -840,9 +904,25 @@ pub(crate) fn is_not_applicable(err: &str) -> bool {
 
 /// The whole run, synchronous: plan, look up what the cache lacks, compare.
 /// Used headless; the TUI splits it around a spawned lookup.
-pub(crate) fn anachronism_cli(layout: &ProjectLayout, cfg: &Config, store: &Store, scope: &str, json: bool) -> Result<()> {
+///
+/// 3.25 READ-E — `deep` runs the provider pass first (one call per chapter not
+/// in the deep cache, at most `max`); `dry_run` prints the plan — the paragraphs,
+/// the terms, the lookups and the calls — and stops before any network.
+/// Exit 1 on a hit, 2 when the deep pass stopped on a provider failure.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn anachronism_cli(
+    layout: &ProjectLayout,
+    cfg: &Config,
+    store: &Store,
+    scope: &str,
+    deep: bool,
+    max: Option<usize>,
+    dry_run: bool,
+    json: bool,
+) -> Result<()> {
+    use super::anachronism_deep as deep_pass;
     let h = Hierarchy::load(store).map_err(|e| anyhow!("{e}"))?;
-    let plan = match plan(store, layout, &h, cfg, scope) {
+    let mut plan = match plan(store, layout, &h, cfg, scope) {
         Ok(p) => p,
         // A fictional calendar is a clean skip (exit 0 — a hook on a fantasy
         // project must stay green); a bad allowlist or an unknown scope is an
@@ -859,8 +939,60 @@ pub(crate) fn anachronism_cli(layout: &ProjectLayout, cfg: &Config, store: &Stor
     };
     let mut cache = Cache::load(layout);
     let now = chrono::Utc::now();
-    let pending = plan.pending(&cache, now);
     let enabled = super::wikidata::available(&cfg.research.wikidata);
+    let mut run = deep.then(|| deep_pass::Run::new(layout, &plan, max.unwrap_or(deep_pass::DEFAULT_MAX)));
+    if dry_run {
+        let pending = plan.pending(&cache, now).len();
+        if json {
+            let calls = run.as_ref().map(|r| r.calls()).unwrap_or(0);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "scope": plan.scope,
+                    "paragraphs": plan.candidates.len(),
+                    "quiet": plan.quiet,
+                    "terms": plan.term_count(),
+                    "lookups": pending.min(MAX_LOOKUPS),
+                    "deep_calls": calls,
+                    "deep_cached": run.as_ref().map(|r| r.summary.cached).unwrap_or(0),
+                    "deep_deferred": run.as_ref().map(|r| r.summary.deferred).unwrap_or(0),
+                }))?
+            );
+        } else {
+            print!("{}", render_plan(&plan, if enabled { pending.min(MAX_LOOKUPS) } else { 0 }));
+            if let Some(r) = &run {
+                print!("{}", r.render_plan());
+                println!("(the deep terms are looked up after the calls; not counted above)");
+            }
+            println!("dry run — no provider call, no lookup, nothing changed");
+        }
+        return Ok(());
+    }
+    if let Some(mut r) = run.take() {
+        eprint!("{}", r.render_plan());
+        if r.calls() > 0 {
+            let ai = crate::ai::AiClient::from_config(&cfg.llm).map_err(|e| anyhow!("no LLM provider: {e}"))?;
+            let (model, _env) = ai.resolve_provider(&cfg.llm, None).map_err(|e| anyhow!("provider: {e}"))?;
+            let (lang, _note) = crate::prose::resolve_prose_language(None, &cfg.language);
+            let language = super::extract::language_name(&lang);
+            while let Some(i) = r.next() {
+                let job = &r.jobs[i];
+                eprintln!("reading {}…", job.path);
+                let (system, user) = deep_pass::prompts(job, language);
+                match crate::ai::stream::collect_blocking(ai.client.clone(), model.to_string(), Some(system), user) {
+                    Ok(reply) => {
+                        r.record(layout, i, &reply);
+                    }
+                    Err(e) => {
+                        let path = r.jobs[i].path.clone();
+                        r.stop(format!("provider failed on {path}: {e}"));
+                    }
+                }
+            }
+        }
+        r.finish(&mut plan);
+    }
+    let pending = plan.pending(&cache, now);
     let (looked_up, errors) = if enabled && !pending.is_empty() {
         let wd = cfg.research.wikidata.clone();
         let lang = language_code(cfg);
@@ -884,6 +1016,9 @@ pub(crate) fn anachronism_cli(layout: &ProjectLayout, cfg: &Config, store: &Stor
         println!("{}", serde_json::to_string_pretty(&json_report(&plan, &outcome, &errors))?);
     } else {
         print!("{}", render_report(&plan, &outcome, &errors, enabled));
+    }
+    if plan.deep.as_ref().is_some_and(|d| d.stopped.is_some()) {
+        std::process::exit(2);
     }
     if outcome.findings.iter().any(|f| f.kind == FindingKind::Hit) {
         std::process::exit(1);
@@ -982,6 +1117,20 @@ mod tests {
         let json = serde_json::to_string(&c).unwrap();
         let back: Cache = serde_json::from_str(&json).unwrap();
         assert_eq!(back.entries.len(), 3);
+        // READ-E: a hit cached before the namesake filter is looked up again;
+        // a miss from then is still a miss.
+        let old: Cache = serde_json::from_value(serde_json::json!({ "entries": {
+            "victoria": { "fetched_at": now.to_rfc3339(), "dated": { "qid": "Q9439", "label": "Victoria", "earliest": 1819, "dissolved": 1901 } },
+            "zorblat": { "fetched_at": now.to_rfc3339(), "dated": null },
+        }}))
+        .unwrap();
+        assert!(old.get("victoria", now).is_none(), "a pre-filter hit is stale");
+        assert!(old.get("zorblat", now).is_some(), "a pre-filter miss stands");
+        let t = |s: TermSource| Term { text: "Victoria".into(), key: "victoria".into(), source: s, year: None };
+        assert_eq!(t(TermSource::Roster).cache_key(), "place:victoria");
+        assert_eq!(t(TermSource::World).cache_key(), "place:victoria");
+        assert_eq!(t(TermSource::Glossary).cache_key(), "victoria");
+        assert_eq!(t(TermSource::Deep).cache_key(), "victoria");
     }
 
     #[test]
@@ -1013,13 +1162,17 @@ mod tests {
                     term("Mara", None, TermSource::Roster),
                     term("Zorblat", None, TermSource::Glossary),
                 ],
+                chapter: None,
+                chapter_path: String::new(),
+                text: String::new(),
+                seq: 0,
             }],
             ..Plan::default()
         };
         let mut cache = Cache::default();
         cache.put("hanseatic league", Some(Dated { qid: "Q159887".into(), label: "Hanseatic League".into(), earliest: Some(1358), earliest_kind: "inception".into(), dissolved: Some(1669), fuzz: 0 }), now);
         cache.put("zorblat", None, now);
-        assert_eq!(plan.pending(&cache, now), vec!["mara".to_string()]);
+        assert_eq!(plan.pending(&cache, now), vec!["place:mara".to_string()], "a place term is its own lookup");
         let o = compare(&plan, &cache, now, 0);
         assert_eq!(o.findings.len(), 2);
         assert_eq!((o.findings[0].kind, o.findings[0].term.as_str(), o.findings[0].year), (FindingKind::Hit, "telephone", 1876));
@@ -1131,6 +1284,24 @@ mod tests {
         assert!(text.contains("curated terms only"), "{text}");
         assert!(text.contains("1 paragraph(s) tagged #anachronism-ok"), "{text}");
 
+        // READ-E --deep over the same plan: one chapter (Night is undated), a
+        // stub reply; only the verbatim, new term joins, and it is pending.
+        let mut p = p;
+        let mut run = super::super::anachronism_deep::Run::new(&layout, &p, 5);
+        assert_eq!((run.jobs.len(), run.calls()), (1, 1));
+        assert!(run.jobs[0].path.ends_with("/arrival") && run.jobs[0].text.contains("counting house"));
+        let i = run.next().unwrap();
+        assert_eq!(run.record(&layout, i, "- counting house\n- telephone\n- jetpack"), 2);
+        run.finish(&mut p);
+        let ledger = p.candidates.iter().find(|c| c.path.ends_with("/ledger")).unwrap();
+        assert!(ledger.terms.iter().any(|t| t.key == "counting house" && t.source == TermSource::Deep), "{ledger:?}");
+        assert_eq!(p.pending(&Cache::default(), chrono::Utc::now()), vec!["counting house".to_string(), "mara quill".to_string()]);
+        let o = compare(&p, &Cache::default(), chrono::Utc::now(), 0);
+        let text = render_report(&p, &o, &[], true);
+        assert!(text.contains("--deep: 1 chapter(s) read · 2 term(s) proposed, 1 mention(s) added"), "{text}");
+        assert!(tmp.path().join(".inkhaven/anachronism-deep.json").exists());
+        assert_eq!(super::super::anachronism_deep::Run::new(&layout, &p, 5).calls(), 0, "cached by fingerprint");
+
         // A fictional calendar is refused with one line.
         let mut custom = cfg.clone();
         custom.timeline.calendar.preset = "custom".into();
@@ -1144,13 +1315,25 @@ mod tests {
     fn fetch_dates_telephone_is_1876() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let d = rt
-            .block_on(super::super::wikidata::fetch_dates(crate::config::WikidataConfig::default(), "telephone".into(), "en".into()))
+            .block_on(super::super::wikidata::fetch_dates(crate::config::WikidataConfig::default(), "telephone".into(), "en".into(), false))
             .expect("fetch")
             .expect("an entity");
         assert_eq!(d.earliest, Some(1876), "{d:?}");
         let miss = rt
-            .block_on(super::super::wikidata::fetch_dates(crate::config::WikidataConfig::default(), "zorblatqux".into(), "en".into()))
+            .block_on(super::super::wikidata::fetch_dates(crate::config::WikidataConfig::default(), "zorblatqux".into(), "en".into(), false))
             .expect("fetch");
         assert!(miss.is_none());
+    }
+
+    /// Network (READ-E K1): `Victoria` as a place term never dates by the queen.
+    #[test]
+    #[ignore = "network: queries wikidata.org"]
+    fn fetch_dates_place_skips_the_queen() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let d = rt
+            .block_on(super::super::wikidata::fetch_dates(crate::config::WikidataConfig::default(), "Victoria".into(), "en".into(), true))
+            .expect("fetch");
+        eprintln!("Victoria as a place → {d:?}");
+        assert!(d.as_ref().is_none_or(|d| d.qid != "Q9439"), "{d:?}");
     }
 }

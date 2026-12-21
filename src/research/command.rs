@@ -174,7 +174,7 @@ pub(super) const SPECS: &[CommandSpec] = &[
     CommandSpec { name: "upgrade", summary: "re-ground a model fact on a structured source", usage: "/upgrade [facts/path] | all [facts/path] [--max N] [--dry-run]" },
     CommandSpec { name: "stale", summary: "list aging model/web facts", usage: "/stale [days]" },
     CommandSpec { name: "drift", summary: "re-judge citations whose paragraph changed", usage: "/drift [book|book/chapter|all]" },
-    CommandSpec { name: "anachronism", summary: "terms younger than their Timeline-dated scene", usage: "/anachronism [book|book/chapter|all]" },
+    CommandSpec { name: "anachronism", summary: "terms younger than their Timeline-dated scene", usage: "/anachronism [book|book/chapter|all] [--deep] [--max N] [--dry-run]" },
     CommandSpec { name: "used", summary: "which paragraphs rest on a fact", usage: "/used [facts/path]" },
     CommandSpec { name: "unsupported", summary: "claims in the manuscript that cite no fact", usage: "/unsupported [book|book/chapter|all]" },
     CommandSpec { name: "questions", summary: "write a --batch questions file from the manuscript", usage: "/questions [book|book/chapter|all]" },
@@ -527,6 +527,7 @@ mod tests {
         assert_eq!(parse("/drift harbor/arrival").unwrap(), Command::Drift(Some("harbor/arrival".into())));
         assert_eq!(parse("/anachronism").unwrap(), Command::Anachronism(None));
         assert_eq!(parse("/anachronism harbor").unwrap(), Command::Anachronism(Some("harbor".into())));
+        assert_eq!(parse("/anachronism harbor --deep --max 2").unwrap(), Command::Anachronism(Some("harbor --deep --max 2".into())));
         assert_eq!(parse("/sources").unwrap(), Command::Sources);
         assert_eq!(parse("/import /docs/rome.md").unwrap(), Command::Import(Some("/docs/rome.md".into())));
         assert_eq!(parse("/import").unwrap(), Command::Import(None));

@@ -278,6 +278,21 @@ pub(super) struct AnachronismState {
     rx: mpsc::UnboundedReceiver<(anachronism::Cache, usize, Vec<String>)>,
     preview_idx: usize,
 }
+/// 3.25 READ-E — `/anachronism --deep` before its lookups: the plan, the
+/// per-chapter run, and the one provider call under way.
+pub(super) struct AnachronismDeepState {
+    plan: anachronism::Plan,
+    run: super::anachronism_deep::Run,
+    preview_idx: usize,
+    call: Option<AnachronismDeepCall>,
+}
+pub(super) struct AnachronismDeepCall {
+    rx: mpsc::UnboundedReceiver<StreamMsg>,
+    buf: String,
+    model: String,
+    user: String,
+    job: usize,
+}
 
 pub(super) struct DriftState {
     scope: String,
@@ -577,6 +592,7 @@ pub(crate) struct ResearchApp {
     upgrade_all: Option<UpgradeAllState>,
     drift: Option<DriftState>,
     anachronism: Option<AnachronismState>,
+    anachronism_deep: Option<AnachronismDeepState>,
     drift_review: Option<DriftReview>,
     /// R3-B — a pending SOURCES-1 citation to write when the current `/fact` from
     /// a paper is confirmed (set at extraction, consumed on insert).
@@ -746,6 +762,7 @@ impl ResearchApp {
             fc_confirm: None,
             drift: None,
             anachronism: None,
+            anachronism_deep: None,
             drift_review: None,
             refute_confirm: None,
             confirmation: None,
@@ -801,6 +818,7 @@ impl ResearchApp {
             || self.drift.is_some()
             || self.drift_review.is_some()
             || self.anachronism.is_some()
+            || self.anachronism_deep.is_some()
             || self.fc_confirm.is_some()
             || self.refute_confirm.is_some()
     }
@@ -819,6 +837,7 @@ impl ResearchApp {
             || self.upgrade.is_some()
             || self.upgrade_all.is_some()
             || self.claims.is_some()
+            || self.anachronism_deep.is_some()
     }
 
     /// 3.23 — a `/web` or `/triangulate` gather finished while another answer
@@ -869,6 +888,7 @@ impl ResearchApp {
         self.poll_upgrade();
         self.poll_drift();
         self.poll_anachronism();
+        self.poll_anachronism_deep();
         self.poll_fc_confirm();
         self.poll_refute();
     }
@@ -1759,22 +1779,69 @@ impl ResearchApp {
     /// 3.24 RESRCH-ANSWER (ANSWER-D) — `/anachronism [book|book/chapter|all]`:
     /// date every scope paragraph from the Timeline, gather its nouns, date
     /// them (curated list, then Wikidata through the 90-day cache) and report
-    /// the terms younger than their scene. Deterministic; no provider call.
+    /// the terms younger than their scene. 3.25 READ-E — `--deep` first asks
+    /// the provider, once per uncached chapter, for the period-sensitive words
+    /// the noun pass cannot know (`--max N` calls, the session budget);
+    /// `--dry-run` shows the plan and stops.
     fn run_anachronism(&mut self, arg: Option<&str>) {
-        if self.anachronism.is_some() {
+        use super::anachronism_deep as deep_pass;
+        if self.anachronism.is_some() || self.anachronism_deep.is_some() {
             self.status_message = Some("anachronism: a run is still in progress".to_string());
             return;
         }
-        let scope = arg.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("all").to_string();
-        let plan = match anachronism::plan(&self.store, &self.layout, &self.hierarchy, &self.cfg, &scope) {
+        let (scope, deep, max, dry_run) = deep_pass::parse_args(arg.unwrap_or(""));
+        let prompt = format!("/anachronism {scope}{}", if deep { " --deep" } else { "" });
+        if deep && !dry_run && self.answer_in_flight() {
+            self.status_message = Some("a response is already in flight".to_string());
+            return;
+        }
+        let mut plan = match anachronism::plan(&self.store, &self.layout, &self.hierarchy, &self.cfg, &scope) {
             Ok(p) => p,
             Err(e) => {
-                self.chat_history.push(ChatTurn::with_response(format!("/anachronism {scope}"), format!("anachronism: {e}")));
+                self.chat_history.push(ChatTurn::with_response(prompt, format!("anachronism: {e}")));
                 self.chat_scroll = 0;
                 self.status_message = Some("anachronism: skipped".to_string());
                 return;
             }
         };
+        let run = deep.then(|| deep_pass::Run::new(&self.layout, &plan, max.unwrap_or(deep_pass::DEFAULT_MAX)));
+        if dry_run {
+            let cache = anachronism::Cache::load(&self.layout);
+            let enabled = super::wikidata::available(&self.cfg.research.wikidata);
+            let pending = if enabled { plan.pending(&cache, chrono::Utc::now()).len().min(anachronism::MAX_LOOKUPS) } else { 0 };
+            let mut body = anachronism::render_plan(&plan, pending);
+            let calls = run.as_ref().map(|r| r.calls()).unwrap_or(0);
+            if let Some(r) = &run {
+                body.push_str(&r.render_plan());
+            }
+            body.push_str("\nDry run — no provider call, no lookup, nothing changed.\n");
+            self.chat_history.push(ChatTurn::with_response(format!("{prompt} --dry-run"), body));
+            self.chat_scroll = 0;
+            self.status_message = Some(format!("dry run — {calls} provider call(s), {pending} lookup(s) would be made"));
+            return;
+        }
+        match run {
+            Some(run) if run.calls() > 0 => {
+                let mut turn = ChatTurn::new(prompt);
+                turn.response = format!("{}{}", anachronism::render_plan(&plan, 0), run.render_plan());
+                turn.streaming = true;
+                self.chat_history.push(turn);
+                let preview_idx = self.chat_history.len() - 1;
+                self.chat_scroll = 0;
+                self.anachronism_deep = Some(AnachronismDeepState { plan, run, preview_idx, call: None });
+                self.advance_anachronism_deep(None);
+            }
+            Some(run) => {
+                run.finish(&mut plan);
+                self.start_anachronism_lookups(plan, prompt, None);
+            }
+            None => self.start_anachronism_lookups(plan, prompt, None),
+        }
+    }
+
+    /// Look the plan's pending terms up on Wikidata (or report at once when
+    /// nothing is pending), into `preview_idx` when a turn is already showing.
+    fn start_anachronism_lookups(&mut self, plan: anachronism::Plan, prompt: String, preview_idx: Option<usize>) {
         let cache = anachronism::Cache::load(&self.layout);
         let now = chrono::Utc::now();
         let pending = plan.pending(&cache, now);
@@ -1783,17 +1850,33 @@ impl ResearchApp {
             let outcome = anachronism::compare(&plan, &cache, now, 0);
             let hits = outcome.findings.iter().filter(|f| f.kind == anachronism::FindingKind::Hit).count();
             let body = anachronism::render_report(&plan, &outcome, &[], enabled);
-            self.chat_history.push(ChatTurn::with_response(format!("/anachronism {scope}"), body));
+            match preview_idx.and_then(|i| self.chat_history.get_mut(i)) {
+                Some(t) => {
+                    t.response = body;
+                    t.streaming = false;
+                }
+                None => self.chat_history.push(ChatTurn::with_response(prompt, body)),
+            }
             self.chat_scroll = 0;
             self.status_message = Some(format!("anachronism: {hits} hit(s) · no lookup needed"));
             return;
         }
         let n = pending.len().min(anachronism::MAX_LOOKUPS);
-        let mut turn = ChatTurn::new(format!("/anachronism {scope}"));
-        turn.response = anachronism::render_plan(&plan, n);
-        turn.streaming = true;
-        self.chat_history.push(turn);
-        let preview_idx = self.chat_history.len() - 1;
+        let preview_idx = match preview_idx.filter(|i| *i < self.chat_history.len()) {
+            Some(i) => {
+                let t = &mut self.chat_history[i];
+                t.response.push_str(&anachronism::render_plan(&plan, n));
+                t.streaming = true;
+                i
+            }
+            None => {
+                let mut turn = ChatTurn::new(prompt);
+                turn.response = anachronism::render_plan(&plan, n);
+                turn.streaming = true;
+                self.chat_history.push(turn);
+                self.chat_history.len() - 1
+            }
+        };
         self.chat_scroll = 0;
         let wd = self.cfg.research.wikidata.clone();
         let lang = anachronism::language_code(&self.cfg);
@@ -1805,6 +1888,99 @@ impl ResearchApp {
         });
         self.anachronism = Some(AnachronismState { plan, rx, preview_idx });
         self.status_message = Some(format!("anachronism: looking {n} term(s) up on Wikidata…"));
+    }
+
+    /// Start the next chapter's `--deep` call, or hand the plan on to the
+    /// lookups: the queue is empty, the session budget is passed, or `stopped`
+    /// names a failure.
+    fn advance_anachronism_deep(&mut self, stopped: Option<String>) {
+        let budget = self.cfg.research.session_budget_warn;
+        let cost = self.session_cost;
+        let mut stopped = stopped.or_else(|| {
+            (budget > 0.0 && cost > budget)
+                .then(|| format!("session cost ~${cost:.3} passed the ${budget:.2} budget note (research.session_budget_warn)"))
+        });
+        let Some(st) = self.anachronism_deep.as_mut() else { return };
+        let next = if stopped.is_some() { None } else { st.run.next() };
+        let ai = next.map(|_| {
+            crate::ai::AiClient::from_config(&self.cfg.llm)
+                .map_err(|e| format!("no LLM provider: {e}"))
+                .and_then(|ai| ai.resolve_provider(&self.cfg.llm, None).map(|(m, _)| (ai.client.clone(), m.to_string())).map_err(|e| format!("provider: {e}")))
+        });
+        if let Some(Err(e)) = &ai {
+            stopped = Some(e.clone());
+        }
+        let Some(st) = self.anachronism_deep.as_mut() else { return };
+        match (next, ai) {
+            (Some(job), Some(Ok((client, model)))) if stopped.is_none() => {
+                let (lang, _note) = crate::prose::resolve_prose_language(None, &self.cfg.language);
+                let language = super::extract::language_name(&lang);
+                let j = &st.run.jobs[job];
+                let (system, user) = super::anachronism_deep::prompts(j, language);
+                let rx = spawn_chat_stream(client, model.clone(), Some(system), Vec::new(), user.clone(), llm::CATEGORY);
+                let done = st.run.summary.read + 1;
+                self.status_message = Some(format!("anachronism --deep: {done}/{} — {}", done + st.run.calls(), j.path));
+                st.call = Some(AnachronismDeepCall { rx, buf: String::new(), model, user, job });
+            }
+            _ => {
+                let AnachronismDeepState { mut plan, mut run, preview_idx, .. } = self.anachronism_deep.take().unwrap();
+                if let Some(why) = stopped {
+                    run.stop(why);
+                }
+                run.finish(&mut plan);
+                self.maybe_warn_budget();
+                let prompt = format!("/anachronism {} --deep", plan.scope);
+                self.start_anachronism_lookups(plan, prompt, Some(preview_idx));
+            }
+        }
+    }
+
+    /// Drain the `--deep` call under way; on completion file the reply and
+    /// start the next chapter. A stream error ends the deep pass (the lookups
+    /// and the report still run on what was gathered).
+    fn poll_anachronism_deep(&mut self) {
+        let Some(AnachronismDeepCall { rx, buf, .. }) = self.anachronism_deep.as_mut().and_then(|s| s.call.as_mut()) else { return };
+        let mut done = None;
+        let mut failed = None;
+        loop {
+            match rx.try_recv() {
+                Ok(StreamMsg::Token(t)) => buf.push_str(&t),
+                Ok(StreamMsg::Done(u)) => {
+                    done = Some(u);
+                    break;
+                }
+                Ok(StreamMsg::Error(e)) => {
+                    failed = Some(e);
+                    break;
+                }
+                Err(mpsc::error::TryRecvError::Disconnected) => {
+                    failed = Some("the stream closed".to_string());
+                    break;
+                }
+                Err(mpsc::error::TryRecvError::Empty) => break,
+            }
+        }
+        if let Some(why) = failed {
+            let path = self
+                .anachronism_deep
+                .as_mut()
+                .and_then(|s| s.call.take().map(|c| s.run.jobs[c.job].path.clone()))
+                .unwrap_or_default();
+            self.advance_anachronism_deep(Some(format!("provider failed on {path}: {why}")));
+            return;
+        }
+        let Some(usage) = done else { return };
+        let Some(st) = self.anachronism_deep.as_mut() else { return };
+        let Some(call) = st.call.take() else { return };
+        let (cost, exact) = llm::cost_for(&self.cfg.cost, &call.model, usage, &call.user, &call.buf);
+        self.session_cost += cost;
+        self.session_cost_exact &= exact;
+        let n = st.run.record(&self.layout, call.job, &call.buf);
+        let line = format!("  {} — {n} term(s)\n", st.run.jobs[call.job].path);
+        if let Some(t) = self.chat_history.get_mut(st.preview_idx) {
+            t.response.push_str(&line);
+        }
+        self.advance_anachronism_deep(None);
     }
 
     fn poll_anachronism(&mut self) {

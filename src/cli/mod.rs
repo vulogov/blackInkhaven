@@ -1189,8 +1189,8 @@ pub enum Command {
         "about", "reindex_mentions", "deadsources", "drift", "anachronism", "check", "upgrade",
         "fulltext", "zotero", "claims",
     ]))]
-    #[command(group = clap::ArgGroup::new("plan_modes").multiple(true).args(["drift", "upgrade", "zotero", "claims"]))]
-    #[command(group = clap::ArgGroup::new("max_modes").multiple(true).args(["upgrade", "claims"]))]
+    #[command(group = clap::ArgGroup::new("plan_modes").multiple(true).args(["drift", "upgrade", "zotero", "claims", "anachronism"]))]
+    #[command(group = clap::ArgGroup::new("max_modes").multiple(true).args(["upgrade", "claims", "deep"]))]
     Research {
         /// Open (or create) a named research thread. Without it: the thread
         /// picker (>1 thread) or the `default` thread (0–1).
@@ -1358,8 +1358,8 @@ pub enum Command {
         /// link the judge finds still supported.
         #[arg(long, requires = "drift")]
         auto_clear: bool,
-        /// With `--drift` / `--upgrade` / `--zotero` / `--claims`: print the plan (what would be judged
-        /// and how many provider calls), make no call, change nothing.
+        /// With `--drift` / `--upgrade` / `--zotero` / `--claims` / `--anachronism`: print the plan
+        /// (what would be judged and how many provider calls), make no call, change nothing.
         #[arg(long, requires = "plan_modes")]
         dry_run: bool,
         /// 3.24 RESRCH-ANSWER — `/anachronism` from the shell: date every
@@ -1373,6 +1373,14 @@ pub enum Command {
         /// on a hit.
         #[arg(long, value_name = "BOOK|CHAPTER|all", num_args = 0..=1, default_missing_value = "all")]
         anachronism: Option<String>,
+        /// 3.25 READ-E — with `--anachronism`: one provider call per chapter
+        /// asks for the period-sensitive words the noun pass cannot know
+        /// (objects, materials, institutions, idioms), cached by the chapter's
+        /// text in `.inkhaven/anachronism-deep.json`; the words are then dated
+        /// like every other term. `--max N` caps the calls (default 12),
+        /// `--dry-run` prints the plan. Exits 2 when a provider call failed.
+        #[arg(long, requires = "anachronism")]
+        deep: bool,
         /// 3.24 RESRCH-ANSWER — the research health gate: six counts
         /// (unsupported paragraphs, stale links, aging facts, dead sources,
         /// open contradictions, anachronism hits) in one headless run, no
@@ -1413,7 +1421,8 @@ pub enum Command {
         #[arg(long, value_name = "all|PATH", num_args = 0..=1, default_missing_value = "all")]
         upgrade: Option<String>,
         /// With `--upgrade`: judge at most N facts this run (default 25); with
-        /// `--claims`: read at most N sections (default 8).
+        /// `--claims`: read at most N sections (default 8); with `--anachronism
+        /// --deep`: at most N provider calls (default 12).
         #[arg(long, requires = "max_modes", value_name = "N")]
         max: Option<usize>,
         /// 3.23 RESRCH-LOOP — write a `--batch` questions file from the manuscript:
@@ -7573,6 +7582,7 @@ impl Cli {
                 auto_clear,
                 dry_run,
                 anachronism,
+                deep,
                 check,
                 probe,
                 aging_days,
@@ -7632,6 +7642,7 @@ impl Cli {
                     auto_clear,
                     dry_run,
                     anachronism,
+                    deep,
                     check,
                     probe,
                     aging_days,
@@ -8052,6 +8063,11 @@ mod research_mode_tests {
         assert!(Cli::try_parse_from(["inkhaven", "research", "--anachronism"]).is_ok());
         assert!(Cli::try_parse_from(["inkhaven", "research", "--anachronism", "harbor/arrival", "--json"]).is_ok());
         assert!(Cli::try_parse_from(["inkhaven", "research", "--anachronism", "--drift"]).is_err());
+        // 3.25 READ-E — `--deep` (+ `--max`, `--dry-run`) rides on `--anachronism` only.
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--anachronism", "all", "--deep", "--max", "3", "--dry-run"]).is_ok());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--anachronism", "--dry-run"]).is_ok());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--deep"]).is_err());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--anachronism", "--max", "3"]).is_err(), "--max needs --deep here");
         assert!(Cli::try_parse_from(["inkhaven", "anachronism-list"]).is_ok());
         // 3.24 ANSWER-F — `--check` is a mode; its knobs need it.
         assert!(Cli::try_parse_from(["inkhaven", "research", "--check"]).is_ok());
