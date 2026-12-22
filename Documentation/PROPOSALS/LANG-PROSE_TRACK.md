@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | **Proposed 2026-12-22 for 3.26.0** · phases LP-A … LP-I (LP-H and LP-I added 2026-12-22, which deepen the engine) · decisions D1–D8 **confirmed 2026-12-22** (all as proposed; D8, one track A–I for 3.26) |
+| **Status** | **Proposed 2026-12-22 for 3.26.0** · phases LP-A … LP-I (LP-H and LP-I added 2026-12-22, which deepen the engine) (**LP-A built 2026-12-22**, `87d70b49`) · decisions D1–D8 **confirmed 2026-12-22** (all as proposed; D8, one track A–I for 3.26) |
 | **Builds on** | LANG-1 (the ConLang suite: phonology, morphology, lexicon, Oracle, writing systems), LANG-2 (varieties, contact), LANG-3 (Tier-1 RBMT + translation memory), LANG-IMPROVE-1 (cached `LanguageModel`, multi-segment rules), LING-1 (the `inkhaven linguistic` companion, the Inner Linguist chat), TIMELINE (calendar, `linked_paragraphs`), RESRCH-ANSWER (`/anachronism` dating) |
 | **Theme** | The conlang suite is broad, with 104 `language` verbs, but it lives beside the manuscript, not in it. A conlang word in a chapter is checked only for phonotactics and only when the paragraph already contains a listed word. It cannot be glossed where it stands or typed in its script in the editor. It has no history the Timeline can check, and a passage cannot say which language it is in. The companion's chat says forms it never verifies. LANG-PROSE brings the language into the prose: the word under the cursor explains itself, an impossible inflection is flagged with the nearest real one, a passage carries its language through to the export, a scene dated before a sound change hears the older form, and the Inner Linguist checks what it says. Behind it, the engine itself deepens: rules in features, stress and tone as real phonology, an analyser that reads morphology instead of guessing it, and syntax and translation wide enough for the sentences a novel actually contains. |
 | **New runtime crates** | **none**. Everything reuses `conlang::{parse, oracle, model, features, phonology::rewrite, writing::input, diachronic, variety}`, the Timeline `Calendar` and the existing provider path. No network. The LLM is used only in LP-F, which is the companion chat already. |
@@ -72,6 +72,22 @@
 ## Phases
 
 ### LP-A — Rules that speak in features
+> **Built 2026-12-22** (`87d70b49`). `types/allophony.rs`: `PatternAtom::{Features, Set, Optional, Repeat,
+> Syllable, Morpheme}`, `RhsAtom::{Literal, Set, Features}`, `Direction`, `iterative`, a bracket-aware
+> tokenizer. `phonology/rewrite.rs`: `Env` (classes + the phonology), a backtracking context matcher,
+> `apply_marked` (morpheme boundaries carried out of band beside the form), `apply_one` / `fires` /
+> `variants`, `feature_change` / `lenient_features`. `conlang/rules.rs` (`analyse`, `render_text`);
+> `language rules [--chain]`, the companion's `/rules`; variants in `ipa` and `syllabify`;
+> `validate::check_mapping`. Deviations: (1) `p t k > b d g` already meant a **sequence** (LI-4), so the
+> position-by-position mapping is written `{p t k} > {b d g}` or between two equal-size classes
+> (`Vl > Vd`); (2) a feature change with no inventory target is a `language doctor` **warning** and the
+> segment stays as it was, not a load error — a rule like `[-voice] > [+voice]` is routinely partial
+> (no /z/ for /s/); (3) `( )`, `*`, `$` and `+` are context-only (the target takes segments, classes,
+> sets and feature matrices); (4) paradigm assembly now re-segments the surface from the carried
+> boundaries, so a cell whose allophony inserts or deletes a segment keeps its morpheme breakdown
+> (before, any length change emptied it); (5) the rule report's counter-feeding is the opacity test —
+> a rule whose conditions hold on the surface, blamed on the first later rule after which they began
+> to hold — and counter-bleeding is not reported.
 - **Feature atoms.** `[+voice -son]` and `[-cons +high]` match any phoneme whose
   `features.tsv` row agrees. A class name and a literal still work, and every existing rule
   string parses unchanged.

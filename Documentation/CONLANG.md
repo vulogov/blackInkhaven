@@ -58,7 +58,54 @@ replacement are sequences like the contexts: `a i > e / _ #` monophthongises,
 declared phoneme or class (`ai > e`, `t > ts`) is split against the inventory,
 so both spellings are the same rule; a declared `ai` phoneme stays one segment.
 
-Inspectors: `generate-word`, `syllabify --word`, `ipa --word` (surface),
+**Rules in features, sets and boundaries (3.26, LANG-PROSE LP-A).** The same
+notation now takes:
+
+| Atom | Where | Meaning |
+|---|---|---|
+| `[+voice -son]` | target, context, replacement | any segment whose row in the built-in feature table agrees; in the replacement, a **feature change** of the segment at the same place |
+| `{p, t, k}` | target, context, replacement | any one member; in the replacement, the member at the same position as the target's |
+| `Vl > Vd` | target + replacement | two declared classes of equal size map member by member |
+| `(C)`, `(C V)` | context | optional: the group or nothing |
+| `C*`, `(C V)*` | context | zero or more |
+| `$` | context | a syllable boundary (the word's edges count) |
+| `+` | context | a morpheme boundary — set by paradigm assembly between affixes and the stem |
+
+So `[-voice -son -cont] > [+voice] / V _ V` lenites every voiceless stop
+between vowels, `{p t k} > {b d g} / V _ V` does the same by listing, and
+`t > s / _ + i` palatalises only across a suffix boundary. The bare spelling
+`p t k > b d g` still means a **sequence** (LI-4) — write a set or a class to
+map. Feature names are `syllabic consonantal sonorant continuant voice nasal
+lateral labial coronal dorsal anterior strident high low back round`, or their
+short forms (`syl cons son cont voi nas lat lab cor dor ant strid hi lo bk
+rd`); the table reads ASCII `g` as `ɡ`, a two-letter affricate as tied, and a
+long or diacritic-marked segment by its base. A feature change picks the
+inventory segment whose whole row matches (keeping length marks where it
+can); a segment with no such target stays unchanged and `language doctor`
+says which.
+
+Two optional rule fields: `direction: "rtl"` scans right to left (spreading
+from the end of the word) and `iterative: true` re-applies the rule until
+nothing changes (bounded at 32 passes), so `e > o / o C* _` with
+`iterative: true` spreads rounding through every following `e`. A rule's
+contexts are still read off its input, so one pass is simultaneous.
+
+**Optional rules become variants.** A rule with `optional: true` is still
+skipped by the canonical surface form, but `ipa --word` lists what each
+optional rule (and all of them together) produces — `variants [sodoʔ]` — and
+`syllabify --word` prints each variant syllabified.
+
+**How the rules interact — `language rules <lang> [--chain allophony |
+diachronics | <variety>] [--json]`.** Runs the chain over every dictionary
+word (for `diachronics`, the proto's lexicon through this language's sound
+changes) and reports how many words each rule changes, which rules **feed**
+a later one (create its input), **bleed** it (destroy its input), or
+**counter-feed** it (create its input too late — the earlier rule's
+conditions hold on the surface, the classic opacity), and which never fire.
+Optional rules are counted where they would apply and kept out of the
+interactions. The companion has the same report as `/rules [chain]`.
+
+Inspectors: `generate-word`, `syllabify --word`, `ipa --word` (surface and variants), `rules`,
 `stress --word`, `romanize --text [--reverse] [--scheme]`, `tone --tones`.
 
 **Blocks are validated, not just parsed.** An unknown `constraints[].kind`
@@ -1091,6 +1138,7 @@ Every `inkhaven language` subcommand, one line each, generated from the CLI's ow
 - `tone` — Apply the language's tone-sandhi rules to a sequence of per-syllable tones · `--json`
 - `scan` — Scan a line (or several) of verse: syllabify each word, mark it stressed or unstressed, and name the metre (iambic tetrameter, trochaic trimeter, …) · `--json`
 - `trace` — The Consequence Tracer · `--json`
+- `rules` — How a rule chain's rules interact over the lexicon: how many words each rule changes, which rules feed, bleed or counter-feed one another, and which never fire · `--json`
 
 ### Morphology and syntax
 
