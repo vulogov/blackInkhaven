@@ -845,6 +845,44 @@ that replays when you reopen it. The full key table is in
   the chosen word in place of the trigger.
 - **`Ctrl+B Q` / `Ctrl+B Shift+Q`** (1.2.13) — translate a paragraph to / from
   an invented language.
+- **`Ctrl+B ;`** (3.26, LANG-PROSE LP-B) — **the word under the cursor explains
+  itself.** The gloss card resolves the word against every language book and
+  shows one page per language that knows it:
+
+  ```
+  ⟡ katan · Kel
+  form of     kata (noun) — stone
+  cell        PL
+  segments    kata-n
+  gloss       stone-PL
+  era         third_age
+  etymology   from *kat
+
+  ipa         /katan/  [ˈka.tan]
+  paradigm    2 cells · p shows them
+  ```
+
+  A listed word shows its entry. An inflected form shows the root, the cell and
+  the Leipzig gloss. The paradigms are tried first (every cell that produces
+  the form, not just the first); the parser follows for a form no single cell
+  lists (stacked affixes, marked `(parsed)`). Every card has the pronunciation,
+  `/underlying/ [surface]`, syllabified with `ˈ` on the stressed syllable. It
+  also lists the optional-rule variants (LP-A), the romanization when it
+  differs from the spelling, and the script form when the language has a
+  `font` block. An unlisted word gets the phonotactic verdict ("well-formed,
+  just not in the lexicon", or the constraints it breaks). It gets this only
+  when the paragraph already uses the language, so an ordinary English word is
+  never judged by a conlang. A word no language knows says so on the status
+  line. In the card, `Enter` opens the entry, `p` toggles the full paradigm
+  (the word's cell marked `◀`), `n` / `Tab` page languages, and `Esc` closes.
+
+  **On a selection of several words** the same chord glosses the passage. It
+  picks the language that recognises most of it, builds the aligned interlinear
+  (segmented surface, gloss line, an empty `''` free line) and posts it to the
+  Output pane. `Enter` or `i` on that row inserts it right after the paragraph
+  as a `para:igt` structural paragraph (`// igt: Kel` and a raw text block, so
+  the PDF keeps the columns). Punctuation is not a column; an unknown word
+  passes through as itself.
 
 ## Translation — Tier 1 RBMT (LANG-3 P0)
 

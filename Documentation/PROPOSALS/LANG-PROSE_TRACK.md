@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | **Proposed 2026-12-22 for 3.26.0** · phases LP-A … LP-I (LP-H and LP-I added 2026-12-22, which deepen the engine) (**LP-A built 2026-12-22**, `87d70b49`) · decisions D1–D8 **confirmed 2026-12-22** (all as proposed; D8, one track A–I for 3.26) |
+| **Status** | **Proposed 2026-12-22 for 3.26.0** · phases LP-A … LP-I (LP-H and LP-I added 2026-12-22, which deepen the engine) (**LP-A built 2026-12-22**, `87d70b49`; **LP-B built 2026-12-22**, `a1d94acb`) · decisions D1–D8 **confirmed 2026-12-22** (all as proposed; D8, one track A–I for 3.26) |
 | **Builds on** | LANG-1 (the ConLang suite: phonology, morphology, lexicon, Oracle, writing systems), LANG-2 (varieties, contact), LANG-3 (Tier-1 RBMT + translation memory), LANG-IMPROVE-1 (cached `LanguageModel`, multi-segment rules), LING-1 (the `inkhaven linguistic` companion, the Inner Linguist chat), TIMELINE (calendar, `linked_paragraphs`), RESRCH-ANSWER (`/anachronism` dating) |
 | **Theme** | The conlang suite is broad, with 104 `language` verbs, but it lives beside the manuscript, not in it. A conlang word in a chapter is checked only for phonotactics and only when the paragraph already contains a listed word. It cannot be glossed where it stands or typed in its script in the editor. It has no history the Timeline can check, and a passage cannot say which language it is in. The companion's chat says forms it never verifies. LANG-PROSE brings the language into the prose: the word under the cursor explains itself, an impossible inflection is flagged with the nearest real one, a passage carries its language through to the export, a scene dated before a sound change hears the older form, and the Inner Linguist checks what it says. Behind it, the engine itself deepens: rules in features, stress and tone as real phonology, an analyser that reads morphology instead of guessing it, and syntax and translation wide enough for the sentences a novel actually contains. |
 | **New runtime crates** | **none**. Everything reuses `conlang::{parse, oracle, model, features, phonology::rewrite, writing::input, diachronic, variety}`, the Timeline `Calendar` and the existing provider path. No network. The LLM is used only in LP-F, which is the companion chat already. |
@@ -129,6 +129,21 @@
 - **Disambiguation.** A word in two language books shows both. A word that is also a common
   word in the project's working language is shown only when the paragraph is a conlang context
   (LP-D tag, or the existing listed-word guard).
+
+> **Built 2026-12-22** (`a1d94acb`). `conlang/hover.rs`: `FormIndex` (every headword, `inflection`
+> form and paradigm cell, keeping every reading; cached on the `LanguageModel` as `forms()`),
+> `explain` → `WordCard` (readings from the forms, then the parser; pronunciation with stress and
+> the LP-A variants; romanization; script; phonotactic verdict; the paradigm), `gloss_passage`,
+> `igt_block`. `tui/app/gloss_card.rs`: `Ctrl+B ;` (`conlang.gloss`, editor scope, free in
+> `KEYBINDING.md` as D5 required), `Modal::GlossCard`, the `conlang_igt` Output kind, and the
+> `para:igt` structural subtype (`≋`). Probe: `tui::app::gloss_probe`. Deviations: (1) the
+> disambiguation guard applies to **unlisted** words only. A listed word is always shown, because
+> the chord is an explicit request, and the project has no working-language lexicon to test
+> "common word" against. (2) `para:igt` is a new structural subtype: `igt.rs` rendered text but
+> no block existed. Its body is a `// igt: <language>` comment plus a raw text block, so Typst
+> keeps the columns. (3) `p` is the paradigm, so the previous language is `←` / `Shift+Tab`; `n` /
+> `Tab` go forward. (4) The passage picks the language that recognises the most words and names
+> the others on the status line.
 
 ### LP-C — An impossible inflection is flagged
 - **Morphology on save.** `scan_prose_with` gains a second level. A word whose root resolves

@@ -14,7 +14,7 @@ Inner Editor prose-style observations, and inflate the word count. Structural
 subtypes fix that.
 
 A structural paragraph is an ordinary `.typ` paragraph carrying a **`para:*`
-tag**. The tag — not a content type — is what marks it. Seven subtypes:
+tag**. The tag — not a content type — is what marks it. The subtypes:
 
 | Tag | Subtype | Glyph | Companions | Word count |
 |---|---|---|---|---|
@@ -26,10 +26,18 @@ tag**. The tag — not a content type — is what marks it. Seven subtypes:
 | `para:math` | display math | `∫` | skip | excluded |
 | `para:procedure` | numbered steps | `≡` | **run** | excluded |
 | `para:table` | table | `⊞` | skip | excluded |
+| `para:igt` | interlinear gloss (3.26) | `≋` | skip | excluded |
 
 `para:procedure` is the exception: steps are prose the author writes, so the
 Inner Editor and Inner Socrates still run on them. They're excluded from the
 prose word count (step text isn't narrative), but otherwise treated as prose.
+
+`para:igt` (3.26, LANG-PROSE LP-B) is usually not made by hand: select a
+passage in a constructed language, press `Ctrl+B ;`, and `Enter` or `i` on the
+`conlang_igt` row in the Output pane inserts the aligned interlinear right after
+the paragraph. The body is a `// igt: <language>` comment and a raw text block,
+so Typst and the PDF keep the columns. The free-translation line (`''`) is left
+for you to fill.
 
 ### Create one — `i` in the Tree pane
 
