@@ -7783,6 +7783,79 @@ impl super::super::App {
         );
     }
 
+    /// 3.26 LANG-PROSE (LP-B) — the gloss card: the word's page for one
+    /// language (or its full paradigm), the language pager in the title.
+    pub(in crate::tui::app) fn draw_gloss_card_modal(&mut self, f: &mut ratatui::Frame, area: Rect) {
+        let (entry, index, n, scroll, show_paradigm) = match &self.modal {
+            Modal::GlossCard { entries, index, scroll, show_paradigm } => match entries.get(*index) {
+                Some(e) => (e.clone(), *index, entries.len(), *scroll, *show_paradigm),
+                None => return,
+            },
+            _ => return,
+        };
+        let body = super::super::gloss_card::gloss_card_lines(&entry.card, show_paradigm);
+        let width = area.width.saturating_sub(8).clamp(40, 96);
+        let height = ((body.len() as u16) + 3).clamp(8, area.height.saturating_sub(2).max(8));
+        let x = area.x + (area.width.saturating_sub(width)) / 2;
+        let y = area.y + (area.height.saturating_sub(height)) / 2;
+        let rect = Rect { x, y, width, height }.intersection(area);
+        f.render_widget(ratatui::widgets::Clear, rect);
+
+        let pager = if n > 1 { format!(" {}/{n}", index + 1) } else { String::new() };
+        let known = entry.card.is_known();
+        let header = format!(" ⟡ {} · {}{pager} ", entry.card.word, entry.language);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .title(header)
+            .border_style(
+                Style::default()
+                    .fg(if known { Color::Magenta } else { Color::Yellow })
+                    .add_modifier(Modifier::BOLD),
+            )
+            .style(Style::default().bg(self.theme.modal_bg).fg(self.theme.modal_fg));
+        let inner = block.inner(rect);
+        f.render_widget(block, rect);
+
+        let dim = Style::default().add_modifier(Modifier::DIM);
+        let lines: Vec<Line<'static>> = body
+            .iter()
+            .map(|(label, text)| {
+                if label.is_empty() {
+                    Line::from(Span::raw(format!("            {text}")))
+                } else {
+                    let style = match *label {
+                        "gloss" | "entry" | "form of" => Style::default().add_modifier(Modifier::BOLD),
+                        "unlisted" => Style::default().fg(Color::Yellow),
+                        _ => Style::default(),
+                    };
+                    Line::from(vec![
+                        Span::styled(format!("{label:<11} "), dim),
+                        Span::styled(text.clone(), style),
+                    ])
+                }
+            })
+            .collect();
+        let body_h = inner.height.saturating_sub(1) as usize;
+        let total = lines.len();
+        let scroll = scroll.min(total.saturating_sub(1));
+        let visible: Vec<Line<'static>> = lines.into_iter().skip(scroll).take(body_h).collect();
+        let body_rect = Rect { x: inner.x, y: inner.y, width: inner.width, height: inner.height.saturating_sub(1) };
+        f.render_widget(Paragraph::new(visible).wrap(Wrap { trim: false }), body_rect);
+
+        let footer_rect = Rect { x: inner.x, y: inner.y + inner.height.saturating_sub(1), width: inner.width, height: 1 };
+        let more = if scroll + body_h < total { " · more below" } else { "" };
+        let para = if entry.card.paradigm.is_empty() {
+            ""
+        } else if show_paradigm {
+            "p entry · "
+        } else {
+            "p paradigm · "
+        };
+        let open = if entry.entry_node.is_some() { "Enter open entry · " } else { "" };
+        let hint = format!(" {open}{para}{}↑↓ scroll · Esc close{more} ", if n > 1 { "n next language · " } else { "" });
+        f.render_widget(Paragraph::new(Line::from(Span::styled(hint, dim))), footer_rect);
+    }
+
     pub(in crate::tui::app) fn draw_progress_modal(&mut self, f: &mut ratatui::Frame, area: Rect) {
         let scroll = match &self.modal {
             Modal::Progress { scroll } => *scroll,

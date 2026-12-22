@@ -222,6 +222,16 @@ pub(super) fn visible_event_entries<'a>(
     }
 }
 
+/// 3.26 LANG-PROSE (LP-B) — one language's page of the gloss card.
+#[derive(Debug, Clone)]
+pub(super) struct GlossCardEntry {
+    /// The language book's title.
+    pub language: String,
+    /// The root's Dictionary paragraph, for `Enter`.
+    pub entry_node: Option<Uuid>,
+    pub card: crate::conlang::hover::WordCard,
+}
+
 /// One cited fact as the fact card shows it (3.24 RESRCH-ANSWER, ANSWER-A).
 #[derive(Debug, Clone)]
 pub(super) struct FactCardEntry {
@@ -335,6 +345,15 @@ pub(super) enum Modal {
         scroll: usize,
         /// `u` was pressed once; the next `u` uncites.
         confirm_uncite: bool,
+    },
+    /// 3.26 LANG-PROSE (LP-B) — `Ctrl+B ;` on a word: what it is in each
+    /// project language that knows it. `Enter` opens the entry, `p` toggles
+    /// the full paradigm, `n`/`Tab` pages languages, `Esc` closes.
+    GlossCard {
+        entries: Vec<GlossCardEntry>,
+        index: usize,
+        scroll: usize,
+        show_paradigm: bool,
     },
     /// Ctrl+V T — set / clear the per-paragraph word-count goal.
     /// Empty or `0` clears the target. Lives in the same input-

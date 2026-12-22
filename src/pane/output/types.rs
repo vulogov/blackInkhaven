@@ -18,6 +18,10 @@ pub mod kinds {
     pub const BUND_PRINT: &str = "bund_print";
     pub const BUND_LOG: &str = "bund_log";
     pub const TRANSLATION_RESULT: &str = "translation_result";
+    /// LANG-PROSE (3.26, LP-B) — `Ctrl+B ;` on a selection: the passage's
+    /// interlinear. `metadata.block` is the `para:igt` body; Enter / `i`
+    /// inserts it after `metadata.paragraph`.
+    pub const CONLANG_IGT: &str = "conlang_igt";
     pub const TRANSLATION_MEMORY_LISTING: &str = "translation_memory_listing";
     pub const TRANSLATION_CORPUS_PROGRESS: &str = "translation_corpus_progress";
     pub const TRANSLATION_EVAL_RESULT: &str = "translation_eval_result";

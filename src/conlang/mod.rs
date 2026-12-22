@@ -36,6 +36,7 @@ pub mod link;
 pub mod corpus;
 pub mod harmony;
 pub mod hypothesis;
+pub mod hover;
 pub mod igt;
 pub mod interchange;
 pub mod lexicon;

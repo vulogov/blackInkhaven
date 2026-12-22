@@ -2770,6 +2770,7 @@ mod threads_impl;
 mod timeline_impl;
 mod tree_impl;
 mod fact_card;
+mod gloss_card;
 #[cfg(test)]
 mod modal_probe;
 #[cfg(test)]
@@ -2798,6 +2799,8 @@ mod undo_probe;
 mod snippet_probe;
 #[cfg(test)]
 mod answer_probe;
+#[cfg(test)]
+mod gloss_probe;
 #[cfg(test)]
 mod comments_probe;
 
@@ -2894,6 +2897,14 @@ const SEED_PROCEDURE: &str = r#"+ Step one.
 + Step three.
 "#;
 
+const SEED_IGT: &str = r#"// igt: <language>
+```text
+kata-n    sino
+stone-PL  river
+''
+```
+"#;
+
 const SEED_TABLE: &str = r#"#table(
   columns: (auto, 1fr, 1fr),
   table.header(
@@ -2917,6 +2928,9 @@ const STRUCTURAL_TYPES: &[(&str, &str, &str, &str)] = &[
     ("para:math", "∫ ", "math", SEED_MATH),
     ("para:procedure", "≡ ", "procedure", SEED_PROCEDURE),
     ("para:table", "⊞ ", "table", SEED_TABLE),
+    // 3.26 LANG-PROSE (LP-B) — an interlinear gloss (`Ctrl+B ;` on a
+    // selection, then Enter / i on the Output row).
+    ("para:igt", "≋ ", "interlinear gloss", SEED_IGT),
 ];
 
 /// The tree glyph for a paragraph's `para:*` structural subtype, if it carries
@@ -10625,6 +10639,8 @@ impl App {
             // INNER_SOCRATES-1 — per-finding outcomes on a socratic_inquiry message:
             // `i` record-as-intent, `m` make-note, `x` mark addressed.
             // INNER_EDITOR-1 — `i` also records intent on an inner_editor row.
+            // LP-B — `i` on an interlinear inserts it under the paragraph.
+            KeyCode::Char('i') if plain && self.insert_output_igt() => {}
             KeyCode::Char('i') if plain => {
                 let editor_row = crate::pane::output::active()
                     .and_then(|s| s.active().ok())
@@ -10808,6 +10824,8 @@ impl App {
         };
         if m.kind == kinds::TRANSLATION_RESULT {
             self.insert_output_translation();
+        } else if m.kind == kinds::CONLANG_IGT {
+            self.insert_output_igt();
         } else if m.kind == kinds::LEXICON_PROPOSAL {
             self.promote_output_message();
         } else if m.kind == kinds::AI_TASK_COMPLETE {
@@ -14398,6 +14416,7 @@ impl App {
             A::TranslateToInvented => self.start_translate_to_invented(),
             A::TranslateFromInvented => self.start_translate_from_invented(),
             A::TranslateLang3 => self.translate_lang3_to_output(),
+            A::ConlangGloss => self.conlang_gloss(),
 
             // ── View prefix ───────────────────────────────────
             A::ViewExportMarkdownBuffer => self.view_export_markdown(ViewMdScope::Buffer),
@@ -29907,6 +29926,7 @@ impl App {
         let is_thesaurus = matches!(self.modal, Modal::Thesaurus { .. });
         let is_progress = matches!(self.modal, Modal::Progress { .. });
         let is_fact_card = matches!(self.modal, Modal::FactCard { .. });
+        let is_gloss_card = matches!(self.modal, Modal::GlossCard { .. });
         let is_goals_editor = matches!(self.modal, Modal::GoalsEditor { .. });
         let is_paragraph_target = matches!(self.modal, Modal::ParagraphTarget { .. });
         let is_save_markdown = matches!(self.modal, Modal::SaveMarkdown { .. });
@@ -30292,6 +30312,11 @@ impl App {
 
         if is_fact_card {
             self.fact_card_handle_key(key);
+            return Ok(false);
+        }
+
+        if is_gloss_card {
+            self.gloss_card_handle_key(key);
             return Ok(false);
         }
 
@@ -37507,7 +37532,7 @@ mod tests_structural {
             assert!(glyph.ends_with(' '), "glyph for {tag} needs trailing space");
             assert!(!label.is_empty() && !seed.is_empty(), "{tag}");
         }
-        assert_eq!(STRUCTURAL_TYPES.len(), 8);
+        assert_eq!(STRUCTURAL_TYPES.len(), 9);
     }
 }
 

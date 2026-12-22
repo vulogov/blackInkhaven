@@ -2182,6 +2182,14 @@ impl super::super::App {
                     }
                     None => lines.push(Line::from(vec![Span::raw("   "), Span::styled(text, text_style)])),
                 }
+            } else if m.kind == crate::pane::output::kinds::CONLANG_IGT {
+                // LP-B — the interlinear keeps its columns: one row per line.
+                lines.push(Line::from(vec![Span::raw("   "), Span::styled(text, text_style)]));
+                for il in m.metadata.get("igt_lines").and_then(|v| v.as_array()).into_iter().flatten() {
+                    if let Some(s) = il.as_str() {
+                        lines.push(Line::from(vec![Span::raw("     "), Span::styled(s.to_string(), Style::default().fg(Color::Cyan))]));
+                    }
+                }
             } else {
                 lines.push(Line::from(vec![Span::raw("   "), Span::styled(text, text_style)]));
             }

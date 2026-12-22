@@ -988,6 +988,12 @@ pub enum Action {
     /// jump-and-commit).
     #[serde(rename = "ai.translate_to_invented")]
     TranslateToInvented,
+    /// 3.26 LANG-PROSE (LP-B) — Ctrl+B ; in the editor. On a word: the
+    /// gloss card (entry, paradigm cell, Leipzig gloss, pronunciation,
+    /// script, or the phonotactic verdict) for every project language that
+    /// knows it. On a selection: the passage's interlinear, to Output.
+    #[serde(rename = "conlang.gloss")]
+    ConlangGloss,
     /// Ctrl+B Shift+Q.  Reverse
     /// direction: translate the open paragraph FROM an
     /// invented language back into the working language.
@@ -1202,6 +1208,7 @@ impl Action {
             Action::SearchFacts => "search facts".into(),
             Action::NextFactFinding => "next fact finding".into(),
             Action::TranslateToInvented => "translate →".into(),
+            Action::ConlangGloss => "gloss word / passage".into(),
             Action::TranslateFromInvented => "translate ←".into(),
             Action::TranslateLang3 => "translate → out".into(),
             Action::ViewRenderParagraph => "render ¶".into(),
@@ -1585,6 +1592,8 @@ impl Action {
                 "Open the Facts semantic-search modal (1.2.21+, Ctrl+B Shift+X's sibling, Ctrl+B Shift+S). Two-phase: type a query (multi-word OK) and Enter runs a semantic search over the Facts book (the same vector index as Ctrl+V S similar-paragraphs, post-filtered to the Facts subtree); then ↑↓ navigate the ranked matches, Space marks several (multi-select), Enter sends the marked facts — or the cursor's row — to a targeted Facts chat that's grounded in just those facts (reuses the F9 Facts-scope seed + fact-analysis system prompt). Any printable / Backspace in the results drops back to refine the query; Esc closes. The scalable path for a large Facts book: ground in the relevant handful instead of loading the whole book. Mnemonic: S for Search facts.".into(),
             Action::NextFactFinding =>
                 "Jump to the next fact-check finding (1.2.21+, Ctrl+B Shift+J). After a fact-check (Ctrl+B Shift+X) flags contradictions, this cycles through them: each press moves the editor cursor to the next flagged claim in the open paragraph (best-effort — the model's quoted phrase may be paraphrased) and shows the violated fact + explanation on the status bar. Wraps around. Findings are tied to the paragraph that was checked — switch paragraphs and it asks you to re-run the check. Mnemonic: J for Jump.".into(),
+            Action::ConlangGloss =>
+                "Explain the conlang word under the cursor (3.26 LANG-PROSE LP-B, Ctrl+B ;). Resolves the word against every language book: a listed word shows its entry (gloss, part of speech, era, etymology, register, example); an inflected form shows its root, the paradigm cell (3SG.PST), the morpheme segmentation and the Leipzig gloss — from the paradigms, or from the parser when no single cell produces it; every card shows the pronunciation (/underlying/ [surface] with stress), the optional-rule variants, the romanization and the script form. An unlisted word in a conlang paragraph gets the phonotactic verdict. Enter opens the entry in the Language book, p shows the full paradigm, n / Tab pages between languages, Esc closes. With a selection of several words it builds the passage's interlinear (surface, segmentation, gloss, an empty free line) in the language that recognises most of it and posts it to the Output pane; Enter or i on that row inserts it after the paragraph as a para:igt paragraph.".into(),
             Action::TranslateToInvented =>
                 "AI-driven translation of the open paragraph from the project's working language INTO an invented language defined under the Language system book (1.2.13+, Ctrl+B Q). Composes a prompt envelope from the language's Dictionary (RAG-filtered to words present in the source), Grammar (all rules), Phonology (all rules), and Sample-text chapters, then streams the response into the AI pane. With zero Language sub-books the chord errors out; with exactly one it translates directly; with two or more it pops a picker — ↑↓ + Enter, or type the first letter to jump-and-commit (the proposal's Ctrl+B Q Q for Quenya sub-letter pattern, unbundled). The translation block is wrapped between <<<TRANSLATION>>> / <<<END>>> markers so the I apply chord in the AI pane lifts only the target-language prose, no gloss table or commentary.".into(),
             Action::TranslateFromInvented =>
@@ -1866,6 +1875,9 @@ impl KeyBindings {
                 // an invented language defined under
                 // the Language system book.
                 entry("q", Action::TranslateToInvented, Scope::Editor),
+                // 3.26 LANG-PROSE (LP-B, D5) — Ctrl+B ; — the gloss
+                // card on a word, the interlinear on a selection.
+                entry(";", Action::ConlangGloss, Scope::Editor),
                 // 1.2.13+ Phase C.2 — Ctrl+B Shift+Q.
                 // Reverse direction: translate FROM
                 // invented back to the working
