@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | **Proposed 2026-12-22 for 3.26.0** · phases LP-A … LP-I (LP-H and LP-I added 2026-12-22, which deepen the engine) · decisions D1–D8 open |
+| **Status** | **Proposed 2026-12-22 for 3.26.0** · phases LP-A … LP-I (LP-H and LP-I added 2026-12-22, which deepen the engine) · decisions D1–D8 **confirmed 2026-12-22** (all as proposed; D8, one track A–I for 3.26) |
 | **Builds on** | LANG-1 (the ConLang suite: phonology, morphology, lexicon, Oracle, writing systems), LANG-2 (varieties, contact), LANG-3 (Tier-1 RBMT + translation memory), LANG-IMPROVE-1 (cached `LanguageModel`, multi-segment rules), LING-1 (the `inkhaven linguistic` companion, the Inner Linguist chat), TIMELINE (calendar, `linked_paragraphs`), RESRCH-ANSWER (`/anachronism` dating) |
 | **Theme** | The conlang suite is broad, with 104 `language` verbs, but it lives beside the manuscript, not in it. A conlang word in a chapter is checked only for phonotactics and only when the paragraph already contains a listed word. It cannot be glossed where it stands or typed in its script in the editor. It has no history the Timeline can check, and a passage cannot say which language it is in. The companion's chat says forms it never verifies. LANG-PROSE brings the language into the prose: the word under the cursor explains itself, an impossible inflection is flagged with the nearest real one, a passage carries its language through to the export, a scene dated before a sound change hears the older form, and the Inner Linguist checks what it says. Behind it, the engine itself deepens: rules in features, stress and tone as real phonology, an analyser that reads morphology instead of guessing it, and syntax and translation wide enough for the sentences a novel actually contains. |
 | **New runtime crates** | **none**. Everything reuses `conlang::{parse, oracle, model, features, phonology::rewrite, writing::input, diachronic, variety}`, the Timeline `Calendar` and the existing provider path. No network. The LLM is used only in LP-F, which is the companion chat already. |
@@ -300,35 +300,35 @@ LP-H and LP-I make this a large track, nine phases against six in RESRCH-READ. I
 stay at RESRCH-READ's size, the natural cut is **A–G in 3.26** and **H–I as the next track**,
 since nothing in A–G depends on them.
 
-## Decisions — open
-- **D1 — span markup.** Proposed: `#lang("kel")[…]` as a Typst function the export pipeline
+## Decisions — confirmed 2026-12-22 (all eight as proposed)
+- **D1 ✓ — span markup.** Decided: `#lang("kel")[…]` as a Typst function the export pipeline
   defines (so Typst/PDF render it natively), shown in the editor with a faint language badge.
   Alternative: a lightweight inline form `⟦kel: …⟧` converted on export. It is easier to type,
   but it is a new syntax for every exporter and for the Typst checker.
-- **D2 — how dates are written.** Proposed: years in the project's Timeline calendar, plus
+- **D2 ✓ — how dates are written.** Decided: years in the project's Timeline calendar, plus
   named eras that map to year ranges in the language's Meta block, so the existing
   `era: third_age` entries gain meaning without edits. Alternative: years only, and `era`
   stays a free label.
-- **D3 — strictness of the morphology check.** Proposed: flag only a word whose **root is
+- **D3 ✓ — strictness of the morphology check.** Decided: flag only a word whose **root is
   listed** and whose form no paradigm produces. An unknown root stays phonotactics-only, which
   keeps false alarms near zero. Alternative: also flag unknown roots that look inflected
   (affix-shaped edges). It catches more but is noisier.
-- **D4 — what the Inner Linguist does with a failing form.** Proposed: mark it inline and send
+- **D4 ✓ — what the Inner Linguist does with a failing form.** Decided: mark it inline and send
   **one** automatic repair turn with the findings, counted in the session cost. Alternative:
   mark only, with no extra call.
-- **D5 — chords.** `Ctrl+V` letters are all taken (RESRCH-LOOP D3), so the hover gloss needs a
-  new home. Proposed: `Ctrl+B ;` for the card and passage gloss, and `Ctrl+B '` for script
+- **D5 ✓ — chords.** `Ctrl+V` letters are all taken (RESRCH-LOOP D3), so the hover gloss needs a
+  new home. Decided: `Ctrl+B ;` for the card and passage gloss, and `Ctrl+B '` for script
   input and the display toggle inside a span. Both are to be confirmed against
   `KEYBINDING.md` at build time.
-- **D6 — rule syntax.** Proposed: feature brackets, `( )`, `*`, `$`, `+` and `{ , }` inside
+- **D6 ✓ — rule syntax.** Decided: feature brackets, `( )`, `*`, `$`, `+` and `{ , }` inside
   the existing SPE string, with a load-time error for anything ambiguous. Alternative: a
   structured HJSON form for complex rules, keeping the string for simple ones.
 
-- **D7 — source languages for translation.** Proposed: all four project languages
+- **D7 ✓ — source languages for translation.** Decided: all four project languages
   (ru/de/fr/es) beside English, at English's present reach, in LP-I. Alternative: Russian only
   first (the most inflected, so the hardest test of the `Clause` mapping), and the rest
   later.
-- **D8 — track size.** Proposed: one track A–I for 3.26. Alternative: A–G in 3.26, and LP-H +
+- **D8 ✓ — track size.** Decided: one track A–I for 3.26. Alternative: A–G in 3.26, and LP-H +
   LP-I as a follow-on track (LANG-DEPTH) in 3.27.
 
 ## Relationship to the other tracks
