@@ -152,6 +152,10 @@ async fn fetch_openalex_list(q: &[(&str, String)]) -> Result<Vec<Paper>> {
         .send()
         .await
         .map_err(|e| anyhow!("openalex request: {e}"))?
+        // A 429 (throttled) or a 400 (a DOI with a `,` breaks the filter)
+        // says so, instead of surfacing as a decode error.
+        .error_for_status()
+        .map_err(|e| anyhow!("openalex: {e}"))?
         .json()
         .await
         .map_err(|e| anyhow!("openalex decode: {e}"))?;

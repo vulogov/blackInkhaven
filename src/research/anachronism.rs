@@ -464,6 +464,9 @@ pub(crate) struct Plan {
     pub quiet_paras: Vec<Candidate>,
     /// The allowlist the plan was built under (`--deep` terms honour it too).
     pub allow: AllowList,
+    /// `(paragraph, key)` pairs the noun pass already counted as allowed, so
+    /// a `--deep` term that names the same word is not counted twice.
+    pub allowed_seen: BTreeSet<(Uuid, String)>,
     /// 3.25 READ-E — what the `--deep` pass did, when it ran.
     pub deep: Option<super::anachronism_deep::Summary>,
 }
@@ -585,6 +588,9 @@ pub(crate) fn plan(
             let text = ms::paragraph_text(store, layout, node).unwrap_or_default();
             let mut terms = vocab.terms_in(&text);
             let before = terms.len();
+            for t in terms.iter().filter(|t| allow.allows(&t.key)) {
+                out.allowed_seen.insert((id, t.key.clone()));
+            }
             terms.retain(|t| !allow.allows(&t.key));
             out.allowed += before - terms.len();
             let chapter = chapter_of(h, node).or(node.parent_id);
@@ -952,7 +958,7 @@ pub(crate) fn anachronism_cli(
                     "paragraphs": plan.candidates.len(),
                     "quiet": plan.quiet,
                     "terms": plan.term_count(),
-                    "lookups": pending.min(MAX_LOOKUPS),
+                    "lookups": if enabled { pending.min(MAX_LOOKUPS) } else { 0 },
                     "deep_calls": calls,
                     "deep_cached": run.as_ref().map(|r| r.summary.cached).unwrap_or(0),
                     "deep_deferred": run.as_ref().map(|r| r.summary.deferred).unwrap_or(0),
@@ -970,9 +976,24 @@ pub(crate) fn anachronism_cli(
     }
     if let Some(mut r) = run.take() {
         eprint!("{}", r.render_plan());
-        if r.calls() > 0 {
-            let ai = crate::ai::AiClient::from_config(&cfg.llm).map_err(|e| anyhow!("no LLM provider: {e}"))?;
-            let (model, _env) = ai.resolve_provider(&cfg.llm, None).map_err(|e| anyhow!("provider: {e}"))?;
+        // No provider is a stop like a failed call: the deterministic report
+        // still runs and the exit code is 2, not an error with no report.
+        let provider = if r.calls() > 0 {
+            crate::ai::AiClient::from_config(&cfg.llm)
+                .map_err(|e| format!("no LLM provider: {e}"))
+                .and_then(|ai| {
+                    let (model, _env) = ai.resolve_provider(&cfg.llm, None).map_err(|e| format!("provider: {e}"))?;
+                    let model = model.to_string();
+                    Ok((ai, model))
+                })
+                .map(Some)
+        } else {
+            Ok(None)
+        };
+        if let Err(why) = &provider {
+            r.stop(why.clone());
+        }
+        if let Ok(Some((ai, model))) = provider {
             let (lang, _note) = crate::prose::resolve_prose_language(None, &cfg.language);
             let language = super::extract::language_name(&lang);
             while let Some(i) = r.next() {

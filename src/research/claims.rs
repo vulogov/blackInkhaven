@@ -212,12 +212,21 @@ pub(crate) fn plan_sections(chunks: &[Chunk], filter: Option<&str>) -> Vec<Secti
         let mut parts: Vec<Vec<&Chunk>> = vec![Vec::new()];
         let mut size = 0usize;
         for c in members {
-            if size > 0 && size + c.text.len() > MAX_SECTION_CHARS {
+            // Characters, not bytes: a Cyrillic or CJK paper would otherwise
+            // be cut into half-size parts and spend twice the calls.
+            let len = c.text.chars().count();
+            if size > 0 && size + len > MAX_SECTION_CHARS {
                 parts.push(Vec::new());
                 size = 0;
             }
-            size += c.text.len();
+            size += len;
             parts.last_mut().unwrap().push(c);
+        }
+        // A tail too short to read alone joins the part before it, instead of
+        // being dropped under a label that says `(2/2)`.
+        if parts.len() > 1 && parts.last().unwrap().iter().map(|c| c.text.chars().count()).sum::<usize>() < MIN_SECTION_CHARS {
+            let tail = parts.pop().unwrap();
+            parts.last_mut().unwrap().extend(tail);
         }
         let n = parts.len();
         for (i, part) in parts.into_iter().enumerate() {
@@ -290,9 +299,39 @@ pub(crate) struct Claim {
     pub locus: String,
 }
 
+/// `p. 4 | claim`, `[pp. 3–4] claim`, `Page 12: claim`, `**p. 12** | claim`,
+/// `12 | claim` (a bare number needs the `|`, so `3.5 million…` or
+/// `2017 – the year…` stay text), after an optional bullet or list number.
 static LINE: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(r"^(?:[-*•]\s*|\d{1,2}[.)]\s+)?\[?pp?\.\s*(\d{1,5})(?:\s*[–-]\s*(\d{1,5}))?\]?\s*[|:—–-]\s*(.+)$").unwrap()
+    regex::Regex::new(concat!(
+        r"(?i)^(?:[-*•]\s*|\d{1,2}[.)]\s+)?\**",
+        r"(?:\[(?:pp?\.|pages?\.?)\s*(\d{1,5})(?:\s*[–-]\s*(\d{1,5}))?\]\**\s*[|:—–-]?",
+        r"|(?:pp?\.|pages?\.?)\s*(\d{1,5})(?:\s*[–-]\s*(\d{1,5}))?\**\s*[|:—–-]",
+        r"|(\d{1,5})(?:\s*[–-]\s*(\d{1,5}))?\**\s*\|)",
+        r"\s*(.+)$"
+    ))
+    .unwrap()
 });
+
+/// A list number (`3. `, `2) `) — only with a space after, so `3.5 million`
+/// keeps its figure.
+static LIST_NUMBER: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^\d{1,2}[.)]\s+").unwrap());
+
+/// A reply line that says there is nothing to report, in any wording the
+/// models use: `NONE — the section only describes the method.`, `There are no
+/// checkable claims…`, `Note: …`.
+fn is_refusal(line: &str) -> bool {
+    let l = line.trim_start_matches(['-', '*', '•', ' ']).trim_matches('*').trim().to_lowercase();
+    let starts_word = |w: &str| l.strip_prefix(w).is_some_and(|r| !r.starts_with(|c: char| c.is_alphanumeric()));
+    starts_word("none")
+        || starts_word("n/a")
+        || starts_word("note")
+        || l.starts_with("there are no ")
+        || l.starts_with("there is no ")
+        || l.starts_with("this section does not ")
+        || l.starts_with("this section contains no ")
+        || l.contains("no checkable claim")
+}
 
 /// Parse a reply into claims: `p. 4 | claim` lines (bullets, numbering and
 /// `[p. 4]` tolerated); a line without a page keeps the section's pages;
@@ -302,26 +341,27 @@ pub(crate) fn parse_claims(reply: &str, s: &Section) -> Vec<Claim> {
     let mut out: Vec<Claim> = Vec::new();
     for raw in reply.lines() {
         let line = raw.trim().trim_matches('`').trim();
-        if line.is_empty() || line.eq_ignore_ascii_case("none") || line.ends_with(':') {
+        if line.is_empty() || line.ends_with(':') || is_refusal(line) {
             continue;
         }
         let (text, locus) = match LINE.captures(line) {
             Some(c) => {
-                let a: u32 = c[1].parse().unwrap_or(0);
-                let b: u32 = c.get(2).and_then(|m| m.as_str().parse().ok()).unwrap_or(a);
+                let num = |i: usize| c.get(i).and_then(|m| m.as_str().parse::<u32>().ok());
+                let a: u32 = num(1).or(num(3)).or(num(5)).unwrap_or(0);
+                let b: u32 = num(2).or(num(4)).or(num(6)).unwrap_or(a);
                 let locus = if s.spans.is_empty() || !s.holds_page(a, b.max(a)) {
                     s.locus()
                 } else {
                     super::pages::page_locus(&[(a, b.max(a))]).unwrap_or_default()
                 };
-                (c[3].trim().to_string(), locus)
+                (c[7].trim().to_string(), locus)
             }
             None => {
                 let t = line.trim_start_matches(['-', '*', '•']).trim();
-                let t = t.split_once(|c: char| c == '.' || c == ')')
-                    .filter(|(n, _)| !n.is_empty() && n.len() <= 2 && n.chars().all(|c| c.is_ascii_digit()))
-                    .map(|(_, r)| r.trim())
-                    .unwrap_or(t);
+                let t = match LIST_NUMBER.find(t) {
+                    Some(m) => t[m.end()..].trim(),
+                    None => t,
+                };
                 (t.to_string(), s.locus())
             }
         };
@@ -555,7 +595,10 @@ pub(crate) fn render_report(p: &Plan, rows: &[Row], stopped: Option<&str>) -> St
         s.push_str(&render_row(r));
     }
     if let Some(why) = stopped {
-        s.push_str(&format!("Stopped early: {why}. Run again to continue — claims already in Facts are skipped.\n"));
+        s.push_str(&format!(
+            "Stopped early: {why}. A new run starts again at the first section (claims already in Facts are \
+             skipped, but the sections are read and paid for again) — use --section to read only what is left.\n"
+        ));
     } else if t.not_reached > 0 {
         s.push_str(&format!("{} section(s) beyond --max were not read — raise --max or name one with --section.\n", t.not_reached));
     }
@@ -569,27 +612,40 @@ pub(crate) fn json_report(p: &Plan, rows: &[Row], stopped: Option<&str>) -> serd
     serde_json::json!({ "paper": p.paper, "sections": rows, "tally": tally(p, rows), "stopped": stopped })
 }
 
-/// Parse `/claims [source] [--section S] [--max N] [--dry-run]`.
-pub(crate) fn parse_args(rest: &str) -> (String, Option<String>, Option<usize>, bool) {
+/// Parse `/claims [source] [--section S] [--max N] [--dry-run]`. A flag
+/// without its value, a `--max` that is not a positive number, or an unknown
+/// `--flag` is a usage error (never folded into the source name).
+pub(crate) fn parse_args(rest: &str) -> Result<(String, Option<String>, Option<usize>, bool), String> {
     let toks: Vec<&str> = rest.split_whitespace().collect();
     let (mut source, mut section, mut max, mut dry) = (Vec::new(), None, None, false);
     let mut i = 0;
     while i < toks.len() {
         match toks[i] {
             "--dry-run" => dry = true,
-            "--section" if i + 1 < toks.len() => {
-                section = Some(toks[i + 1].to_string());
+            "--section" => {
+                let v = toks.get(i + 1).filter(|v| !v.starts_with("--")).ok_or("--section needs a section (`3`, `Methods`)")?;
+                section = Some(v.to_string());
                 i += 1;
             }
-            "--max" if i + 1 < toks.len() => {
-                max = toks[i + 1].parse().ok();
+            "--max" => {
+                max = Some(parse_max(toks.get(i + 1).copied())?);
                 i += 1;
             }
+            t if t.starts_with("--") => return Err(format!("unknown flag `{t}`")),
             t => source.push(t),
         }
         i += 1;
     }
-    (source.join(" "), section, max, dry)
+    Ok((source.join(" "), section, max, dry))
+}
+
+/// `--max N`: a whole number of at least 1.
+pub(crate) fn parse_max(v: Option<&str>) -> Result<usize, String> {
+    match v.map(str::parse::<usize>) {
+        Some(Ok(n)) if n >= 1 => Ok(n),
+        Some(_) => Err(format!("--max takes a whole number of at least 1 (got `{}`)", v.unwrap_or(""))),
+        None => Err("--max needs a number".to_string()),
+    }
 }
 
 /// `inkhaven research --claims <SOURCE> [--section S] [--max N] [--dry-run] [--json]`.
@@ -710,6 +766,32 @@ mod tests {
             ]
         );
         assert!(parse_claims("NONE", &section()).is_empty());
+        // Stability pass — a decimal keeps its figure; refusals in other
+        // words are not claims; more page shapes are read.
+        let reply = "3.5 million tonnes of grain passed through the harbour each year.\n\
+            2) The breakwater was rebuilt twice in the century.\n\
+            NONE — the section only describes the method used.\n\
+            **None.**\n\
+            There are no checkable claims in this section of the paper.\n\
+            Note: most of this section cites prior work on harbours.\n\
+            5 | The pilots' guild set the winter tariff in 1846.\n\
+            Page 6: The customs house recorded every hull by tonnage.";
+        let got = parse_claims(reply, &section());
+        let pairs: Vec<(&str, &str)> = got.iter().map(|c| (c.locus.as_str(), c.text.as_str())).collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("pp. 4–6", "3.5 million tonnes of grain passed through the harbour each year."),
+                ("pp. 4–6", "The breakwater was rebuilt twice in the century."),
+                ("p. 5", "The pilots' guild set the winter tariff in 1846."),
+                ("p. 6", "The customs house recorded every hull by tonnage."),
+            ]
+        );
+        let got = parse_claims("**p. 4** | The quay was extended by forty metres in 1839.\n[pp. 5-6] Ice cutting began each February at the outer mole.\n2017 – the year the archive was digitised is not a page.", &section());
+        let pairs: Vec<(&str, String)> = got.iter().map(|c| (c.locus.as_str(), c.text.chars().take(12).collect())).collect();
+        let want: Vec<(&str, String)> =
+            vec![("p. 4", "The quay was".into()), ("pp. 5–6", "Ice cutting ".into()), ("pp. 4–6", "2017 – the y".into())];
+        assert_eq!(pairs, want);
         let many: String = (1..=10).map(|i| format!("p. 4 | Claim number {i} about the harbour ice.\n")).collect();
         assert_eq!(parse_claims(&many, &section()).len(), CLAIMS_PER_CALL);
     }
@@ -725,8 +807,12 @@ mod tests {
 
     #[test]
     fn args_parse() {
-        assert_eq!(parse_args("attention --section 3.2 --max 2 --dry-run"), ("attention".into(), Some("3.2".into()), Some(2), true));
-        assert_eq!(parse_args("Roman Harbours (zotero:K1)"), ("Roman Harbours (zotero:K1)".into(), None, None, false));
+        assert_eq!(parse_args("attention --section 3.2 --max 2 --dry-run"), Ok(("attention".into(), Some("3.2".into()), Some(2), true)));
+        assert_eq!(parse_args("Roman Harbours (zotero:K1)"), Ok(("Roman Harbours (zotero:K1)".into(), None, None, false)));
+        // Stability pass — bad flags are usage errors, not part of the name.
+        for bad in ["attention --max abc", "attention --max", "attention --max 0", "attention --section", "attention --sectoin 3"] {
+            assert!(parse_args(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

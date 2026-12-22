@@ -79,7 +79,7 @@ pub(super) fn open_readonly(path: &Path) -> Result<Connection> {
 }
 
 /// One PDF attachment of an item.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct Attachment {
     pub key: String,
     /// The raw `itemAttachments.path` (`storage:x.pdf`, an absolute path, …).
@@ -110,7 +110,11 @@ fn table_exists(conn: &Connection, name: &str) -> bool {
 /// preferences, which the database does not hold — unresolved.
 pub(super) fn resolve_attachment(data_dir: &Path, key: &str, link_mode: i64, raw: &str) -> Option<PathBuf> {
     if let Some(f) = raw.strip_prefix("storage:") {
-        return (!f.is_empty()).then(|| data_dir.join("storage").join(key).join(f));
+        // A stored file is a bare name under its own folder; `..` or an
+        // absolute path would read outside `storage/<key>/`.
+        let rel = Path::new(f);
+        let inside = rel.components().all(|c| matches!(c, std::path::Component::Normal(_)));
+        return (!f.is_empty() && inside).then(|| data_dir.join("storage").join(key).join(f));
     }
     if link_mode == 2 && !raw.starts_with("attachments:") {
         let p = PathBuf::from(raw);
@@ -130,6 +134,14 @@ pub(super) fn read_library(conn: &Connection, data_dir: &Path, collection: Optio
     } else {
         BTreeSet::new()
     };
+    // RSS feed entries live in `items` too (in libraries of type `feed`,
+    // listed in `feedItems`); they are not the author's library.
+    let feeds: BTreeSet<i64> = if table_exists(conn, "feedItems") {
+        let mut st = conn.prepare("SELECT itemID FROM feedItems")?;
+        st.query_map([], |r| r.get(0))?.filter_map(|r| r.ok()).collect()
+    } else {
+        BTreeSet::new()
+    };
     let scope: Option<BTreeSet<i64>> = match collection.map(str::trim).filter(|s| !s.is_empty()) {
         None => None,
         Some(name) => Some(collection_items(conn, name)?),
@@ -144,7 +156,7 @@ pub(super) fn read_library(conn: &Connection, data_dir: &Path, collection: Optio
         let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?;
         for row in rows {
             let (id, key, ty) = row?;
-            if SKIP_TYPES.contains(&ty.as_str()) || trashed.contains(&id) {
+            if SKIP_TYPES.contains(&ty.as_str()) || trashed.contains(&id) || feeds.contains(&id) {
                 continue;
             }
             if scope.as_ref().is_some_and(|s| !s.contains(&id)) {
@@ -285,9 +297,14 @@ impl Item {
 
     /// The DOI, bare (a `https://doi.org/` or `doi:` prefix removed).
     pub(super) fn doi(&self) -> Option<String> {
-        let d = self.field("DOI")?;
-        let d = d.trim_start_matches("https://doi.org/").trim_start_matches("http://dx.doi.org/");
-        let d = d.strip_prefix("doi:").unwrap_or(d).trim();
+        let raw = self.field("DOI")?;
+        let mut d = raw.trim();
+        // `https://doi.org/…`, `http://dx.doi.org/…`, `DOI: …` — any case.
+        for prefix in ["https://doi.org/", "http://doi.org/", "https://dx.doi.org/", "http://dx.doi.org/", "doi:"] {
+            if d.len() >= prefix.len() && d.is_char_boundary(prefix.len()) && d[..prefix.len()].eq_ignore_ascii_case(prefix) {
+                d = d[prefix.len()..].trim();
+            }
+        }
         (!d.is_empty()).then(|| d.to_string())
     }
 
@@ -297,14 +314,17 @@ impl Item {
 
     /// An explicit cite key: Zotero 7's `citationKey` field, else a
     /// `Citation Key: …` line in Extra (Better BibTeX's convention).
+    /// A key that is not a valid Sources key (`smith.2020`, `2020x`) is
+    /// ignored — the Sources book could not hold it — and a key is generated.
     pub(super) fn explicit_key(&self) -> Option<String> {
-        if let Some(k) = self.field("citationKey") {
-            return Some(k);
-        }
-        self.field("extra")?.lines().find_map(|l| {
-            let (k, v) = l.split_once(':')?;
-            (k.trim().eq_ignore_ascii_case("citation key") && !v.trim().is_empty()).then(|| v.trim().to_string())
-        })
+        let k = match self.field("citationKey") {
+            Some(k) => Some(k.trim().to_string()),
+            None => self.field("extra")?.lines().find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                (k.trim().eq_ignore_ascii_case("citation key") && !v.trim().is_empty()).then(|| v.trim().to_string())
+            }),
+        };
+        k.filter(|k| crate::sources::is_valid_key(k))
     }
 
     /// `surname` + `year`, lowercase alphanumerics (as `Paper::cite_key`).
@@ -321,7 +341,9 @@ impl Item {
             .filter(|c| c.is_ascii_alphanumeric())
             .collect::<String>()
             .to_lowercase();
-        if base.is_empty() { format!("zotero-{}", self.key.to_lowercase()) } else { base }
+        // A key must start with a letter: no surname (or a non-Latin one,
+        // filtered to nothing) leaves the year alone, which is not a key.
+        if crate::sources::is_valid_key(&base) { base } else { format!("zotero-{}", self.key.to_lowercase()) }
     }
 
     /// The provenance detail a fact from this item records: `doi:…`, else
@@ -390,6 +412,9 @@ pub(super) struct SourcesIndex {
     by_doi: HashMap<String, String>,
     by_key: HashMap<String, String>,
     ids: HashMap<String, (Option<String>, Option<String>)>,
+    /// `zotero <item key>` (lowercase) → cite key: the entry an earlier
+    /// import made from this item, whatever its title or key became since.
+    by_zotero: HashMap<String, String>,
 }
 
 impl SourcesIndex {
@@ -424,6 +449,9 @@ impl SourcesIndex {
         self.by_key.insert(e.key.trim().to_lowercase(), e.title.trim().to_lowercase());
         let clean = |v: &Option<String>| v.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
         self.ids.insert(e.key.trim().to_lowercase(), (clean(&e.doi), clean(&e.note)));
+        if let Some(n) = clean(&e.note).map(|n| n.to_lowercase()).filter(|n| n.starts_with("zotero ")) {
+            self.by_zotero.entry(n).or_insert_with(|| e.key.clone());
+        }
     }
 }
 
@@ -434,16 +462,17 @@ impl SourcesIndex {
 /// (`arxiv 1706.03762` → `arxiv:1706.03762`); else `zotero:<item key>`,
 /// which the new entry's `note` carries.
 pub(super) fn detail_for(item: &Item, placement: &Placement, ix: &SourcesIndex) -> String {
-    if item.doi().is_some() {
-        return item.detail();
-    }
+    // Merged into an existing entry: record an identifier *that entry*
+    // carries — its DOI, else its arXiv / OpenAlex / Zotero note — so the fact
+    // resolves to it. (A DOI added in Zotero after the first import is not on
+    // the entry yet; the item's `zotero` note still is.)
     if let Placement::DuplicateKey(k) = placement {
         if let Some((doi, note)) = ix.ids.get(&k.to_lowercase()) {
             if let Some(d) = doi {
                 return format!("doi:{d}");
             }
             if let Some((src, id)) = note.as_deref().and_then(|n| n.split_once(' ')) {
-                if matches!(src, "arxiv" | "openalex") && !id.trim().is_empty() {
+                if matches!(src, "arxiv" | "openalex" | "zotero") && !id.trim().is_empty() {
                     return format!("{src}:{}", id.trim());
                 }
             }
@@ -494,6 +523,11 @@ pub(super) fn place(item: &Item, ix: &mut SourcesIndex) -> Placement {
             return Placement::DuplicateDoi(k.clone());
         }
     }
+    // The entry an earlier import made from this very item: the same work
+    // even if its title, cite key or DOI changed in Zotero since.
+    if let Some(k) = ix.by_zotero.get(&format!("zotero {}", item.key.to_lowercase())) {
+        return Placement::DuplicateKey(k.clone());
+    }
     let title_lc = item.title().to_lowercase();
     let key = match item.explicit_key() {
         Some(k) if ix.by_key.contains_key(&k.to_lowercase()) => return Placement::DuplicateKey(k),
@@ -510,7 +544,11 @@ pub(super) fn place(item: &Item, ix: &mut SourcesIndex) -> Placement {
                         key = format!("{base}{}", suffix as char);
                         suffix += 1;
                     }
-                    Some(_) => break,
+                    // Past `z`: the item key makes it unique.
+                    Some(_) => {
+                        key = format!("{base}-{}", item.key.to_lowercase());
+                        break;
+                    }
                 }
             }
             key
@@ -532,6 +570,23 @@ pub(super) fn source_name(item: &Item, n: usize) -> String {
     if n > 1 { format!("{base} #{n}") } else { base }
 }
 
+/// The sidecar sources an earlier import made from this item that its
+/// current PDFs no longer name: the title changed (the name carries it), or
+/// the item has fewer PDFs now. Their chunks would otherwise stay beside the
+/// new ones and every passage be retrieved twice.
+pub(super) fn stale_source_names<'a>(item: &Item, names: impl Iterator<Item = &'a String>) -> Vec<String> {
+    let tag = format!("(zotero:{})", item.key);
+    let current: BTreeSet<String> = (1..=item.attachments.len()).map(|n| source_name(item, n)).collect();
+    names
+        .filter(|name| {
+            let ours = name.ends_with(&tag)
+                || name.rsplit_once(" #").is_some_and(|(head, n)| head.ends_with(&tag) && n.chars().all(|c| c.is_ascii_digit()));
+            ours && !current.contains(*name)
+        })
+        .cloned()
+        .collect()
+}
+
 /// What a run did (or, with `--dry-run`, would do).
 #[derive(Debug, Default)]
 pub(super) struct Report {
@@ -542,6 +597,9 @@ pub(super) struct Report {
     pub added: Vec<String>,
     pub duplicate_doi: usize,
     pub duplicate_key: usize,
+    /// Sources of an earlier import that the item no longer names (renamed,
+    /// or fewer PDFs) — dropped with their chunks.
+    pub retired: usize,
     /// Attachments read and embedded (or, dry run, that would be).
     pub read: Vec<String>,
     pub unchanged: usize,
@@ -583,14 +641,25 @@ pub(super) fn import(
     let sidecar = imports::Imports::load(layout);
     let max = cfg.research.import_chunk_chars.max(200);
     for item in &items {
+        let stale = stale_source_names(item, sidecar.sources.keys());
+        if !stale.is_empty() {
+            if dry_run {
+                rep.retired += stale.len();
+            } else {
+                rep.retired += imports::retire_sources(layout, store, &stale)?;
+            }
+        }
         let placement = place(item, &mut ix);
         let detail = detail_for(item, &placement, &ix);
         match placement {
             Placement::New(key) => {
-                if !dry_run {
-                    super::app::add_bibentry(store, cfg, &item.to_bibentry(&key))?;
+                // `add_bibentry` declines an entry it cannot or need not write
+                // (a key already in the Research chapter): not an addition.
+                if dry_run || super::app::add_bibentry(store, cfg, &item.to_bibentry(&key))? {
+                    rep.added.push(key);
+                } else {
+                    rep.duplicate_key += 1;
                 }
-                rep.added.push(key);
             }
             Placement::DuplicateDoi(_) => rep.duplicate_doi += 1,
             Placement::DuplicateKey(_) => rep.duplicate_key += 1,
@@ -709,6 +778,13 @@ pub(super) fn render(r: &Report) -> String {
         r.failed.len(),
         r.items_without_pdf
     ));
+    if r.retired > 0 {
+        out.push_str(&format!(
+            "  {} earlier source(s) {} (the item was renamed or has fewer PDFs)\n",
+            r.retired,
+            if r.dry_run { "would be replaced" } else { "replaced" }
+        ));
+    }
     for (n, why) in &r.missing {
         out.push_str(&format!("  missing  {n} — {why}\n"));
     }
@@ -746,7 +822,7 @@ pub(super) fn json_report(r: &Report) -> serde_json::Value {
         "db": r.db, "collection": r.collection, "dry_run": r.dry_run, "items": r.items,
         "added": r.added, "duplicate_doi": r.duplicate_doi, "duplicate_key": r.duplicate_key,
         "read": r.read, "unchanged": r.unchanged, "missing": pairs(&r.missing), "failed": pairs(&r.failed),
-        "chunks": r.chunks, "items_without_pdf": r.items_without_pdf,
+        "chunks": r.chunks, "items_without_pdf": r.items_without_pdf, "retired": r.retired,
     })
 }
 
@@ -952,6 +1028,76 @@ mod tests {
         let p = place(&it, &mut ix);
         assert_eq!(detail_for(&it, &p, &ix), "zotero:ATTN0001");
         assert_eq!(identity_meta("zotero:ATTN0001", &it)["zotero"], "ATTN0001");
+    }
+
+    /// Stability pass — keys the Sources book can hold, the item's own note
+    /// beats a renamed title or a new DOI, feeds are not the library, DOI
+    /// prefixes in any case, no `storage:` escape, renamed sources retired.
+    #[test]
+    fn keys_identity_feeds_and_renames() {
+        let item = |key: &str, fields: &[(&str, &str)], creators: &[&str]| Item {
+            key: key.into(),
+            fields: fields.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            creators: creators.iter().map(|c| ("author".to_string(), c.to_string())).collect(),
+            ..Default::default()
+        };
+        // A year alone, or a non-Latin surname filtered to nothing, is no key.
+        let mut ix = SourcesIndex::default();
+        assert_eq!(place(&item("Q1W2E3R4", &[("date", "2020")], &[]), &mut ix), Placement::New("zotero-q1w2e3r4".into()));
+        assert_eq!(place(&item("Z9", &[("date", "2020")], &["李, 明"]), &mut ix), Placement::New("zotero-z9".into()));
+        // An explicit key the Sources book cannot hold falls back to a generated one.
+        let dotted = item("D1", &[("citationKey", "smith.2020"), ("date", "2020")], &["Smith, Ada"]);
+        assert_eq!(dotted.explicit_key(), None);
+        assert_eq!(place(&dotted, &mut ix), Placement::New("smith2020".into()));
+        // Re-import after the title changed and a DOI was added: the entry the
+        // first import made (note `zotero AAAA1111`) is the same work, and the
+        // fact records the identifier that entry carries.
+        let mut ix = SourcesIndex::default();
+        ix.insert(&BibEntry { key: "smith2012".into(), title: "Roman harbors".into(), note: Some("zotero AAAA1111".into()), ..Default::default() });
+        let renamed = item("AAAA1111", &[("title", "Roman Harbours, revised"), ("date", "2012"), ("DOI", "10.1/new")], &["Smith, Ada"]);
+        let p = place(&renamed, &mut ix);
+        assert_eq!(p, Placement::DuplicateKey("smith2012".into()));
+        assert_eq!(detail_for(&renamed, &p, &ix), "zotero:AAAA1111");
+        assert_eq!(
+            crate::research::manuscript::source_matchers(&detail_for(&renamed, &p, &ix)),
+            Some((None, Some("zotero aaaa1111".into())))
+        );
+        // DOI prefixes, any case.
+        for raw in ["https://doi.org/10.1/X", "HTTP://DX.DOI.ORG/10.1/X", "DOI: 10.1/X", "http://doi.org/10.1/X", "10.1/X"] {
+            assert_eq!(item("K", &[("DOI", raw)], &[]).doi().as_deref(), Some("10.1/X"), "{raw}");
+        }
+        // `storage:` never leaves its folder.
+        let d = Path::new("/data");
+        assert_eq!(resolve_attachment(d, "K", 0, "storage:../../etc/x.pdf"), None);
+        assert_eq!(resolve_attachment(d, "K", 0, "storage:/etc/x.pdf"), None);
+        // Renamed, or fewer PDFs: the earlier names are retired; others' stay.
+        let mut it = item("K1", &[("title", "New title")], &[]);
+        it.attachments = vec![Attachment::default()];
+        let names: Vec<String> = ["Old title (zotero:K1)", "Old title (zotero:K1) #2", "New title (zotero:K1)", "Other (zotero:K10)", "Else (zotero:K2)"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(stale_source_names(&it, names.iter()), vec!["Old title (zotero:K1)", "Old title (zotero:K1) #2"]);
+    }
+
+    #[test]
+    fn feed_items_are_not_the_library() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = fixture(tmp.path());
+        {
+            let c = Connection::open(&db).unwrap();
+            c.execute_batch(
+                "CREATE TABLE feedItems (itemID INTEGER PRIMARY KEY, guid TEXT);
+                 INSERT INTO items VALUES (7,1,'FEED0001',2);
+                 INSERT INTO itemDataValues VALUES (20,'Unread feed entry');
+                 INSERT INTO itemData VALUES (7,1,20);
+                 INSERT INTO feedItems VALUES (7,'urn:x');",
+            )
+            .unwrap();
+        }
+        let conn = open_readonly(&db).unwrap();
+        let keys: Vec<String> = read_library(&conn, tmp.path(), None).unwrap().into_iter().map(|i| i.key).collect();
+        assert_eq!(keys, vec!["AAAA1111", "BBBB2222"]);
     }
 
     #[test]

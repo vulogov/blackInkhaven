@@ -34,20 +34,28 @@ pub(super) enum ReadMark {
     Failed(String),
     /// Open access, but past `--max`.
     Deferred,
+    /// Already a research source (read by an earlier run or `--fulltext`):
+    /// not read again and not counted against `--max`.
+    Already,
 }
 
+/// The papers of one `read_queue` split.
+type Split<'a> = (Vec<&'a Paper>, Vec<&'a Paper>, Vec<&'a Paper>);
+
 /// READ-F — the open-access neighbours in report order (references, then
-/// citers), each id once, split at `max` into those to read and those deferred.
-fn read_queue<'a>(backward: &'a [Paper], forward: &'a [Paper], max: usize) -> (Vec<&'a Paper>, Vec<&'a Paper>) {
+/// citers), each id once: those already read (`already`), then the rest split
+/// at `max` into those to read and those deferred — so a re-run moves on to
+/// the next ones instead of re-reading the first `max`.
+fn read_queue<'a>(backward: &'a [Paper], forward: &'a [Paper], max: usize, already: impl Fn(&Paper) -> bool) -> Split<'a> {
     let mut seen = std::collections::BTreeSet::new();
-    let open: Vec<&Paper> = backward
+    let (done, open): (Vec<&Paper>, Vec<&Paper>) = backward
         .iter()
         .chain(forward.iter())
         .filter(|p| !p.id.is_empty() && super::fulltext::oa_copy(p).is_some())
         .filter(|p| seen.insert(p.id.clone()))
-        .collect();
+        .partition(|p| already(p));
     let cut = max.min(open.len());
-    (open[..cut].to_vec(), open[cut..].to_vec())
+    (open[..cut].to_vec(), open[cut..].to_vec(), done)
 }
 
 /// Run a snowball pass from `seed_query`. `out` is the report path (stdout when
@@ -100,8 +108,13 @@ pub(crate) fn run(
     // reported on its row and never stops the pass.
     let mut marks: BTreeMap<String, ReadMark> = BTreeMap::new();
     if let Some(max) = read {
-        let (queue, deferred) = read_queue(&backward, &forward, max);
-        if queue.is_empty() && deferred.is_empty() {
+        let sources = super::imports::Imports::load(layout);
+        let (queue, deferred, done) =
+            read_queue(&backward, &forward, max, |p| sources.sources.contains_key(&super::fulltext::source_name(p)));
+        for p in done {
+            marks.insert(p.id.clone(), ReadMark::Already);
+        }
+        if queue.is_empty() && deferred.is_empty() && marks.is_empty() {
             eprintln!("· fulltext: no neighbour has an open-access copy — nothing to read");
         }
         for (i, p) in queue.iter().enumerate() {
@@ -170,7 +183,11 @@ fn read_summary(marks: &BTreeMap<String, ReadMark>) -> String {
     let read = marks.values().filter(|m| matches!(m, ReadMark::Read { .. })).count();
     let failed = marks.values().filter(|m| matches!(m, ReadMark::Failed(_))).count();
     let deferred = marks.values().filter(|m| **m == ReadMark::Deferred).count();
+    let already = marks.values().filter(|m| **m == ReadMark::Already).count();
     let mut extra: Vec<String> = Vec::new();
+    if already > 0 {
+        extra.push(format!("{already} already a source"));
+    }
     if failed > 0 {
         extra.push(format!("{failed} failed"));
     }
@@ -201,6 +218,7 @@ fn render(seed: &Paper, backward: &[Paper], forward: &[Paper], marks: &BTreeMap<
             Some(ReadMark::Read { chunks, pages: None }) => format!(" · **read** ({chunks} chunks)"),
             Some(ReadMark::Failed(why)) => format!(" · not read: {}", why.lines().next().unwrap_or(why)),
             Some(ReadMark::Deferred) => " · not read (past --max)".to_string(),
+            Some(ReadMark::Already) => " · already a source".to_string(),
             None => String::new(),
         };
         format!("- {}{who}{yr}  `openalex:{}`{oa}{mark}\n", p.title, p.id)
@@ -360,14 +378,18 @@ mod tests {
     fn read_queue_takes_open_neighbours_up_to_max() {
         let backward = vec![open("W1"), paper("openalex", "W2", "Closed"), open("W3")];
         let forward = vec![open("W3"), open("W4"), open("")];
-        let (q, d) = read_queue(&backward, &forward, 2);
+        let none = |_: &Paper| false;
+        let (q, d, _) = read_queue(&backward, &forward, 2, none);
         let ids = |v: &[&Paper]| v.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
         assert_eq!(ids(&q), vec!["W1", "W3"]);
         assert_eq!(ids(&d), vec!["W4"]);
-        let (q, d) = read_queue(&backward, &forward, DEFAULT_READ_MAX);
+        let (q, d, _) = read_queue(&backward, &forward, DEFAULT_READ_MAX, none);
         assert_eq!((q.len(), d.len()), (3, 0));
-        let (q, d) = read_queue(&backward, &forward, 0);
+        let (q, d, _) = read_queue(&backward, &forward, 0, none);
         assert_eq!((q.len(), d.len()), (0, 3));
+        // Stability pass — a re-run skips what an earlier run read and moves on.
+        let (q, d, done) = read_queue(&backward, &forward, 2, |p| p.id == "W1");
+        assert_eq!((ids(&q), ids(&d), ids(&done)), (vec!["W3".to_string(), "W4".to_string()], vec![], vec!["W1".to_string()]));
     }
 
     /// READ-F — the report marks read, failed and deferred rows and sums them up.

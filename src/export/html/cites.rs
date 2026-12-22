@@ -62,15 +62,47 @@ impl CiteLinker {
     /// placeholder. The boundary rule is the Markdown converter's: a cite
     /// starts at the beginning, after whitespace or after an opening
     /// bracket or quote, so `a@b` is never a cite.
+    /// Raw code is left as written: a `` `…` `` span, a line with a
+    /// `#raw(` call, and the lines of a multi-line `#raw(` block.
     pub fn stash(&mut self, typst: &str) -> String {
         if self.entries.is_empty() || !typst.contains('@') {
             return typst.to_string();
         }
-        let chars: Vec<char> = typst.chars().collect();
         let mut out = String::with_capacity(typst.len());
+        let mut in_raw_block = false;
+        for line in typst.split_inclusive('\n') {
+            let t = line.trim();
+            if in_raw_block {
+                if t == ")" {
+                    in_raw_block = false;
+                }
+                out.push_str(line);
+                continue;
+            }
+            if t.contains("#raw(") {
+                in_raw_block = t.starts_with("#raw(") && paren_depth(t) > 0;
+                out.push_str(line);
+                continue;
+            }
+            self.stash_line(line, &mut out);
+        }
+        out
+    }
+
+    fn stash_line(&mut self, line: &str, out: &mut String) {
+        let chars: Vec<char> = line.chars().collect();
+        let mut in_tick = false;
         let mut i = 0;
         while i < chars.len() {
             let c = chars[i];
+            if c == '`' {
+                in_tick = !in_tick;
+            }
+            if in_tick {
+                out.push(c);
+                i += 1;
+                continue;
+            }
             let boundary = i == 0 || matches!(chars[i - 1], ' ' | '\t' | '\n' | '(' | '[' | '"' | '\u{201c}' | '\u{ab}');
             if c == '@' && boundary && chars.get(i + 1).is_some_and(|d| d.is_alphabetic()) {
                 let mut j = i + 1;
@@ -82,11 +114,30 @@ impl CiteLinker {
                     let mut end = j;
                     let mut locus = None;
                     if chars.get(j) == Some(&'[') {
-                        if let Some(close) = chars[j + 1..].iter().position(|&d| d == ']') {
-                            let l: String = chars[j + 1..j + 1 + close].iter().collect();
+                        // The locus is Typst-escaped (`§ 2\_1`, `a\]b`): skip an
+                        // escaped `]` and drop the backslashes.
+                        let mut k = j + 1;
+                        let mut l = String::new();
+                        let mut closed = false;
+                        while k < chars.len() {
+                            match chars[k] {
+                                '\\' if k + 1 < chars.len() => {
+                                    l.push(chars[k + 1]);
+                                    k += 2;
+                                    continue;
+                                }
+                                ']' => {
+                                    closed = true;
+                                    break;
+                                }
+                                d => l.push(d),
+                            }
+                            k += 1;
+                        }
+                        if closed {
                             let l = l.trim().to_string();
                             locus = (!l.is_empty()).then_some(l);
-                            end = j + 1 + close + 1;
+                            end = k + 1;
                         }
                     }
                     out.push(OPEN);
@@ -100,7 +151,6 @@ impl CiteLinker {
             out.push(c);
             i += 1;
         }
-        out
     }
 
     /// The keys cited so far, in bibliography order.
@@ -127,11 +177,31 @@ impl CiteLinker {
                 continue;
             };
             out.push_str(&rest[..start]);
-            out.push_str(&self.link(key, locus.as_deref(), numbers.get(key.as_str()).copied().unwrap_or(0)));
+            let number = numbers.get(key.as_str()).copied().unwrap_or(0);
+            // Inside a tag — a figure caption copied into `alt="…"` — a link
+            // would close the attribute: the plain label goes there instead.
+            let at = html.len() - rest.len() + start;
+            let before = &html[..at];
+            let in_tag = before.rfind('<').is_some_and(|lt| before.rfind('>').is_none_or(|gt| lt > gt));
+            if in_tag {
+                out.push_str(&escape_html(&self.text(key, locus.as_deref(), number)));
+            } else {
+                out.push_str(&self.link(key, locus.as_deref(), number));
+            }
             rest = &after[end + CLOSE.len_utf8()..];
         }
         out.push_str(rest);
         out
+    }
+
+    /// The cite as plain text: `(Quill 1848, p. 12)` / `[2, p. 12]`.
+    fn text(&self, key: &str, locus: Option<&str>, number: usize) -> String {
+        let tail = locus.map(|l| format!(", {l}")).unwrap_or_default();
+        if self.numeric {
+            format!("[{number}{tail}]")
+        } else {
+            format!("({}{tail})", self.entries.get(key).map(label).unwrap_or_else(|| key.to_string()))
+        }
     }
 
     fn link(&self, key: &str, locus: Option<&str>, number: usize) -> String {
@@ -165,6 +235,15 @@ impl CiteLinker {
     }
 }
 
+/// Unclosed `(` on a line (a multi-line `#raw(` opener).
+fn paren_depth(line: &str) -> i64 {
+    line.chars().fold(0, |d, c| match c {
+        '(' => d + 1,
+        ')' => d - 1,
+        _ => d,
+    })
+}
+
 fn is_key_char(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '-' | '_' | ':')
 }
@@ -172,17 +251,22 @@ fn is_key_char(c: char) -> bool {
 /// *Smith 2020*, *Smith and Jones 2020*, *Smith et al. 2020*; the title when
 /// the entry names no author; *n.d.* for no year.
 pub fn label(e: &BibEntry) -> String {
-    let authors: Vec<String> = e
+    let mut authors: Vec<String> = e
         .author
         .split(" and ")
         .map(str::trim)
         .filter(|a| !a.is_empty())
         .map(family_name)
         .collect();
-    let who = match authors.len() {
-        0 => e.title.trim().to_string(),
-        1 => authors[0].clone(),
-        2 => format!("{} and {}", authors[0], authors[1]),
+    // BibTeX's `and others` is an et al. of its own.
+    let others = authors.last().is_some_and(|a| a.eq_ignore_ascii_case("others"));
+    if others {
+        authors.pop();
+    }
+    let who = match (authors.len(), others) {
+        (0, _) => e.title.trim().to_string(),
+        (1, false) => authors[0].clone(),
+        (2, false) => format!("{} and {}", authors[0], authors[1]),
         _ => format!("{} et al.", authors[0]),
     };
     let year = if e.year.trim().is_empty() { "n.d." } else { e.year.trim() };
@@ -266,6 +350,27 @@ mod tests {
         let page = l.bibliography_page("Bibliography").unwrap();
         assert!(page.contains("<div class=\"bibliography numeric\">"), "{page}");
         assert!(page.contains("<span class=\"ref-num\">[1]</span> <span class=\"ref-author\">Ada Ash and Ben Birch"), "{page}");
+    }
+
+    /// Stability pass — no link inside an attribute, raw code untouched, a
+    /// Typst-escaped locus read whole, `and others`, anchors without the
+    /// placeholder number.
+    #[test]
+    fn attributes_code_escapes_and_anchors() {
+        let mut l = linker("author-year");
+        let fig = "#figure(image(\"map.png\"), caption: [The harbour after @quill1848])\n";
+        let stashed = l.stash(fig);
+        let html = l.restore(&super::super::render::render_body(&[], &stashed, &Default::default()));
+        assert!(!html.contains("alt=\"The harbour after (<a"), "no tag inside alt: {html}");
+        assert!(html.contains("alt=\"The harbour after (Quill 1848)\""), "{html}");
+        let code = "Mail `@quill1848` and\n#raw(\n@quill1848 stays\n)\nbut @quill1848 links.\n";
+        let stashed = l.stash(code);
+        assert_eq!(stashed.matches('\u{E002}').count(), 1, "{stashed:?}");
+        let loc = l.stash("See @quill1848[§ 2\\_1] and @quill1848[a\\]b] there.");
+        let out = l.restore(&loc);
+        assert!(out.contains(">Quill 1848, § 2_1</a>)") && out.contains(">Quill 1848, a]b</a>) there."), "{out}");
+        assert_eq!(label(&entry("k", "Smith, J. and others", "2020")), "Smith et al. 2020");
+        assert_eq!(super::super::markdown_html::slugify(&l.stash("Views of @quill1848")), "views-of");
     }
 
     #[test]

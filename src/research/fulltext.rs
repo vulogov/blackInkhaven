@@ -56,9 +56,10 @@ pub(super) fn parse_target(raw: &str) -> Target {
     if lower.starts_with("10.") && t.contains('/') && !t.contains(char::is_whitespace) {
         return Target::Doi(t.to_string());
     }
-    for prefix in ["https://openalex.org/", "http://openalex.org/"] {
+    for prefix in ["https://openalex.org/works/", "http://openalex.org/works/", "https://openalex.org/", "http://openalex.org/"] {
         if lower.starts_with(prefix) {
-            return Target::OpenAlex(t[prefix.len()..].to_ascii_uppercase());
+            let id = t[prefix.len()..].split(['?', '#']).next().unwrap_or("").trim_end_matches('/');
+            return Target::OpenAlex(id.to_ascii_uppercase());
         }
     }
     if is_openalex_id(t) {
@@ -66,8 +67,8 @@ pub(super) fn parse_target(raw: &str) -> Target {
     }
     for prefix in ["https://arxiv.org/abs/", "http://arxiv.org/abs/", "https://arxiv.org/pdf/", "arxiv:"] {
         if lower.starts_with(prefix) {
-            let id = t[prefix.len()..].trim().trim_end_matches(".pdf");
-            return Target::Arxiv(id.to_string());
+            let id = t[prefix.len()..].split(['?', '#']).next().unwrap_or("").trim().trim_end_matches('/');
+            return Target::Arxiv(id.trim_end_matches(".pdf").to_string());
         }
     }
     if is_arxiv_id(t) {
@@ -169,15 +170,29 @@ pub(super) fn cache_dir(root: &Path) -> PathBuf {
 
 /// The cache file stem: the slug of the paper's identifier (`doi-10-…`,
 /// `arxiv-2101-01234`), not its cite key — two papers can share `smith2020`,
-/// two identifiers cannot.
+/// two identifiers cannot — plus a short hash of the identifier itself, since
+/// the slug folds `.`, `_`, `/` and `-` together (`10.1/a.b` and `10.1/a_b`)
+/// and is cut at 120 characters.
 pub(super) fn cache_stem(p: &Paper) -> String {
+    let s = legacy_stem(p);
+    format!("{s}-{:08x}", fnv1a(p.cite_detail().to_lowercase().as_bytes()))
+}
+
+/// The stem 3.25's first builds used; a file cached under it is still read.
+fn legacy_stem(p: &Paper) -> String {
     let s = slug::slugify(p.cite_detail());
     let s: String = s.chars().take(120).collect();
     if s.is_empty() { "paper".to_string() } else { s }
 }
 
+fn fnv1a(bytes: &[u8]) -> u32 {
+    bytes.iter().fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(*b)).wrapping_mul(0x0100_0193))
+}
+
 fn cache_path(root: &Path, p: &Paper, f: Format) -> PathBuf {
-    cache_dir(root).join(format!("{}.{}", cache_stem(p), f.ext()))
+    let path = cache_dir(root).join(format!("{}.{}", cache_stem(p), f.ext()));
+    let legacy = cache_dir(root).join(format!("{}.{}", legacy_stem(p), f.ext()));
+    if !path.exists() && legacy.exists() { legacy } else { path }
 }
 
 /// The research-source name an ingest is recorded under (stable per paper, so
@@ -236,11 +251,16 @@ pub(super) async fn acquire(cfg: ScholarlyConfig, root: PathBuf, target: String)
 /// READ-F — [`acquire`] for a paper already resolved (a snowball neighbour):
 /// choose the OA copy, download it (or reuse the cache) and extract its text.
 pub(super) async fn acquire_paper(root: PathBuf, paper: Paper) -> Result<Acquired, String> {
-    let Some(copy) = oa_copy(&paper) else {
+    let Some(mut copy) = oa_copy(&paper) else {
         return Ok(Acquired::Closed(paper));
     };
-    let cache = cache_path(&root, &paper, copy.format);
-    let cached = std::fs::metadata(&cache).map(|m| m.len() > 0).unwrap_or(false);
+    let has = |p: &Path| std::fs::metadata(p).map(|m| m.len() > 0).unwrap_or(false);
+    // A landing page that turned out to serve the PDF itself was cached as one.
+    if copy.format == Format::Html && has(&cache_path(&root, &paper, Format::Pdf)) {
+        copy.format = Format::Pdf;
+    }
+    let mut cache = cache_path(&root, &paper, copy.format);
+    let cached = has(&cache);
     if !cached {
         let bytes = match copy.format {
             Format::Pdf => {
@@ -254,9 +274,19 @@ pub(super) async fn acquire_paper(root: PathBuf, paper: Paper) -> Result<Acquire
                 b
             }
             Format::Html => {
-                let b = download(&copy.url, MAX_HTML_BYTES).await?;
-                let html = crate::research::web::decode_text_body(&b, None);
-                super::web::html_to_text(&html).into_bytes()
+                // OpenAlex's `oa_url` (used when there is no best location)
+                // is often the PDF itself: sniff before reading it as a page.
+                let b = download(&copy.url, imports::MAX_PDF_BYTES).await?;
+                if is_pdf(&b) {
+                    copy.format = Format::Pdf;
+                    cache = cache_path(&root, &paper, Format::Pdf);
+                    b
+                } else if b.len() as u64 > MAX_HTML_BYTES {
+                    return Err(too_large(&copy.url, MAX_HTML_BYTES));
+                } else {
+                    let html = crate::research::web::decode_text_body(&b, None);
+                    super::web::html_to_text(&html).into_bytes()
+                }
             }
         };
         std::fs::create_dir_all(cache_dir(&root)).map_err(|e| format!("create cache: {e}"))?;
@@ -617,10 +647,30 @@ pub(crate) mod tests {
     #[test]
     fn cache_stem_and_name_are_keyed_by_identifier() {
         let p = paper("openalex", "W1", "10.1000/XYZ.12", None);
-        assert_eq!(cache_stem(&p), "doi-10-1000-xyz-12");
+        assert!(cache_stem(&p).starts_with("doi-10-1000-xyz-12-"), "{}", cache_stem(&p));
         assert_eq!(source_name(&p), "Roman Aqueducts (doi:10.1000/XYZ.12)");
         let q = paper("arxiv", "1706.03762", "", None);
-        assert_eq!(cache_stem(&q), "arxiv-1706-03762");
+        assert!(cache_stem(&q).starts_with("arxiv-1706-03762-"));
+        // Stability pass — identifiers the slug folds together get their own files;
+        // a DOI's case does not split one paper in two.
+        let a = paper("openalex", "W1", "10.1000/a.b", None);
+        let b = paper("openalex", "W2", "10.1000/a_b", None);
+        assert_ne!(cache_stem(&a), cache_stem(&b));
+        assert_eq!(cache_stem(&a), cache_stem(&paper("openalex", "W1", "10.1000/A.B", None)));
+        // A file cached under the earlier stem is still found.
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(cache_dir(tmp.path())).unwrap();
+        let legacy = cache_dir(tmp.path()).join("doi-10-1000-xyz-12.pdf");
+        std::fs::write(&legacy, b"%PDF-1.4").unwrap();
+        assert_eq!(cache_path(tmp.path(), &p, Format::Pdf), legacy);
+    }
+
+    #[test]
+    fn url_targets_drop_paths_and_queries() {
+        assert_eq!(parse_target("https://openalex.org/works/W2741809807"), Target::OpenAlex("W2741809807".into()));
+        assert_eq!(parse_target("https://openalex.org/W123?x=1"), Target::OpenAlex("W123".into()));
+        assert_eq!(parse_target("https://arxiv.org/abs/1706.03762v7?context=cs"), Target::Arxiv("1706.03762v7".into()));
+        assert_eq!(parse_target("https://arxiv.org/pdf/1706.03762.pdf#page=3"), Target::Arxiv("1706.03762".into()));
     }
 
     #[tokio::test]

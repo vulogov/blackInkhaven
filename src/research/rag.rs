@@ -211,7 +211,10 @@ fn retrieve_sources(
         if !names.contains(&name) {
             names.push(name);
         }
-        if names.len() >= want {
+        // Stop at `want` sources — or at `2 × want` passages, so a corpus of
+        // one paper does not put its whole retrieved window (`4 × want + 8`)
+        // into the context and every one of those pages into the locus.
+        if names.len() >= want || used.len() >= want * 2 {
             break;
         }
     }

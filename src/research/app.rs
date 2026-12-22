@@ -1789,7 +1789,14 @@ impl ResearchApp {
             self.status_message = Some("anachronism: a run is still in progress".to_string());
             return;
         }
-        let (scope, deep, max, dry_run) = deep_pass::parse_args(arg.unwrap_or(""));
+        let (scope, deep, max, dry_run) = match deep_pass::parse_args(arg.unwrap_or("")) {
+            Ok(v) => v,
+            Err(why) => {
+                self.status_message =
+                    Some(format!("{why} — usage: /anachronism [book|book/chapter|all] [--deep [--max N]] [--dry-run]"));
+                return;
+            }
+        };
         let prompt = format!("/anachronism {scope}{}", if deep { " --deep" } else { "" });
         if deep && !dry_run && self.answer_in_flight() {
             self.status_message = Some("a response is already in flight".to_string());
@@ -1864,8 +1871,10 @@ impl ResearchApp {
         let n = pending.len().min(anachronism::MAX_LOOKUPS);
         let preview_idx = match preview_idx.filter(|i| *i < self.chat_history.len()) {
             Some(i) => {
+                // The `--deep` preview already shows the plan (with 0 lookups):
+                // replace it with the plan as it now stands, not a second copy.
                 let t = &mut self.chat_history[i];
-                t.response.push_str(&anachronism::render_plan(&plan, n));
+                t.response = anachronism::render_plan(&plan, n);
                 t.streaming = true;
                 i
             }
@@ -2024,7 +2033,7 @@ impl ResearchApp {
             self.status_message = Some("drift: a run is still in progress (y / n to finish the review)".to_string());
             return;
         }
-        if self.stream_rx.is_some() || self.upgrade.is_some() || self.upgrade_all.is_some() {
+        if self.answer_in_flight() {
             self.status_message = Some("a response is already in flight".to_string());
             return;
         }
@@ -2255,7 +2264,7 @@ impl ResearchApp {
     /// and, when corroborated, **raise its provenance tier**. The fact text is
     /// never changed — only the provenance. Bare targets the selected fact.
     fn start_upgrade(&mut self, path: Option<&str>) {
-        if self.upgrade.is_some() || self.stream_rx.is_some() {
+        if self.answer_in_flight() {
             self.status_message = Some("a response is already in flight".to_string());
             return;
         }
@@ -2326,7 +2335,7 @@ impl ResearchApp {
     /// when the session passes `research.session_budget_warn`. Prints the plan
     /// first (and only the plan with `--dry-run`), then a table.
     fn start_upgrade_all(&mut self, path: Option<&str>, max: Option<usize>, dry_run: bool) {
-        if self.upgrade.is_some() || self.upgrade_all.is_some() || self.stream_rx.is_some() {
+        if self.answer_in_flight() {
             self.status_message = Some("a response is already in flight".to_string());
             return;
         }
@@ -3054,7 +3063,7 @@ impl ResearchApp {
         };
         let source_url = format!("https://www.gutenberg.org/ebooks/{}", book.id);
         let chunks = imports::chunk_text(text, chunk_chars);
-        let (chunks_n, _saved) = imports::ingest_chunks(
+        let (chunks_n, saved) = imports::ingest_chunks(
             &self.layout,
             &self.store,
             &imports::IngestSpec { name: &name, source: &source_url, thread: &self.thread.name, imported_at: &now },
@@ -3090,6 +3099,10 @@ impl ResearchApp {
         self.chat_history.push(ChatTurn::with_response(format!("/gutenberg {query}"), body));
         self.chat_scroll = 0;
         self.status_message = Some(format!("✓ Project Gutenberg: {chunks_n} chunk(s) from `{}`", book.title));
+        if let Err(e) = &saved {
+            // The embed failed: nothing was added and the earlier copy stands.
+            self.status_message = Some(format!("⚠ {e:#}"));
+        }
     }
 
     /// RESRCH-ARCHIVE — `/archive <query>`: search the Internet Archive for a
@@ -3167,7 +3180,7 @@ impl ResearchApp {
         let name = format!("{} (IA:{})", item.title, item.identifier);
         let source_url = format!("https://archive.org/details/{}", item.identifier);
         let chunks = imports::chunk_text(text, chunk_chars);
-        let (chunks_n, _saved) = imports::ingest_chunks(
+        let (chunks_n, saved) = imports::ingest_chunks(
             &self.layout,
             &self.store,
             &imports::IngestSpec { name: &name, source: &source_url, thread: &self.thread.name, imported_at: &now },
@@ -3203,6 +3216,10 @@ impl ResearchApp {
         self.chat_history.push(ChatTurn::with_response(format!("/archive {query}"), body));
         self.chat_scroll = 0;
         self.status_message = Some(format!("✓ Internet Archive: {chunks_n} chunk(s) from `{}`", item.title));
+        if let Err(e) = &saved {
+            // The embed failed: nothing was added and the earlier copy stands.
+            self.status_message = Some(format!("⚠ {e:#}"));
+        }
     }
 
     /// RESRCH-WIKISOURCE — `/wikisource <query>`: search `{lang}.wikisource.org`
@@ -3280,7 +3297,7 @@ impl ResearchApp {
         let name = format!("{} (WS:{})", page.title, page.lang);
         let source_url = page.url();
         let chunks = imports::chunk_text(text, chunk_chars);
-        let (chunks_n, _saved) = imports::ingest_chunks(
+        let (chunks_n, saved) = imports::ingest_chunks(
             &self.layout,
             &self.store,
             &imports::IngestSpec { name: &name, source: &source_url, thread: &self.thread.name, imported_at: &now },
@@ -3312,6 +3329,10 @@ impl ResearchApp {
         self.chat_history.push(ChatTurn::with_response(format!("/wikisource {query}"), body));
         self.chat_scroll = 0;
         self.status_message = Some(format!("✓ Wikisource: {chunks_n} chunk(s) from `{}`", page.title));
+        if let Err(e) = &saved {
+            // The embed failed: nothing was added and the earlier copy stands.
+            self.status_message = Some(format!("⚠ {e:#}"));
+        }
     }
 
     /// RESRCH-SCRIPTURE — `/bible` / `/quran` / `/bookofmormon`: fetch a
@@ -3390,7 +3411,7 @@ impl ResearchApp {
         let name = passage.source_name();
         let source_url = passage.source_url.clone();
         let chunks = imports::chunk_text(&body, chunk_chars);
-        let (chunks_n, _saved) = imports::ingest_chunks(
+        let (chunks_n, saved) = imports::ingest_chunks(
             &self.layout,
             &self.store,
             &imports::IngestSpec { name: &name, source: &source_url, thread: &self.thread.name, imported_at: &now },
@@ -3423,6 +3444,10 @@ impl ResearchApp {
         self.chat_scroll = 0;
         self.status_message =
             Some(format!("✓ {}: {chunks_n} chunk(s) from `{}`", passage.work.id(), passage.reference));
+        if let Err(e) = &saved {
+            // The embed failed: nothing was added and the earlier copy stands.
+            self.status_message = Some(format!("⚠ {e:#}"));
+        }
     }
 
     /// Drain the in-flight Wikidata fetch; on success, show the structured entity.
@@ -3681,7 +3706,14 @@ impl ResearchApp {
             self.status_message = Some("a response is already in flight".to_string());
             return;
         }
-        let (mut source, section, max, dry_run) = super::claims::parse_args(arg);
+        let (mut source, section, max, dry_run) = match super::claims::parse_args(arg) {
+            Ok(v) => v,
+            Err(why) => {
+                self.status_message =
+                    Some(format!("{why} — usage: /claims <source | doi | arXiv id> [--section S] [--max N] [--dry-run]"));
+                return;
+            }
+        };
         if source.is_empty() {
             for t in self.chat_history.iter().rev() {
                 if let Some(h) = t.grounding.first().filter(|h| matches!(h.origin.as_str(), "fulltext" | "library")) {
@@ -3815,10 +3847,17 @@ impl ResearchApp {
         let found = super::claims::parse_claims(&call.buf, &sec);
         let row = super::claims::insert_claims(&self.layout, &self.cfg, &self.store, &st.plan, &sec, &found, &mut st.seen);
         let line = super::claims::render_row(&row);
+        let inserted = !row.inserted.is_empty();
         st.rows.push(row);
         let idx = st.preview_idx;
         if let Some(t) = self.chat_history.get_mut(idx) {
             t.response.push_str(&line);
+        }
+        // The facts are in the store now: a `/fact` confirmed or a `/review`
+        // opened before the run ends must see them (and the paper's chapter).
+        if inserted {
+            self.reload_hierarchy();
+            self.fact_provenance = super::provenance::Provenance::load(&self.layout);
         }
         self.advance_claims(None);
     }
@@ -3836,10 +3875,10 @@ impl ResearchApp {
             None => self.chat_history.push(ChatTurn::with_response(format!("/claims {}", st.plan.paper.name), report)),
         }
         self.chat_scroll = 0;
-        if t.inserted > 0 {
-            self.reload_hierarchy();
-            self.fact_provenance = super::provenance::Provenance::load(&self.layout);
-        }
+        // Always: the paper's chapter may have been created even when every
+        // paragraph insert failed.
+        self.reload_hierarchy();
+        self.fact_provenance = super::provenance::Provenance::load(&self.layout);
         self.status_message = Some(match stopped {
             Some(why) => format!("claims: {} new, {} already in Facts — stopped: {why}", t.inserted, t.duplicates),
             None => format!("✓ claims: {} new fact(s), {} already in Facts — /review them", t.inserted, t.duplicates),

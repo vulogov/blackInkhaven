@@ -176,8 +176,19 @@ pub(super) fn ingest_chunks_with(
                 }
             }
         }
-        if let Ok(id) = store.raw().add_document(meta, chunk.as_bytes()) {
-            doc_ids.push(id.to_string());
+        match store.raw().add_document(meta, chunk.as_bytes()) {
+            Ok(id) => doc_ids.push(id.to_string()),
+            Err(e) => {
+                // All or nothing: a failed embed (the model missing, the store
+                // full) must not replace a good earlier copy with a partial or
+                // empty one. Drop what this run added and keep the old record.
+                for id in &doc_ids {
+                    if let Ok(u) = uuid::Uuid::parse_str(id) {
+                        let _ = store.raw().delete_document(u);
+                    }
+                }
+                return (0, Err(anyhow::anyhow!("embedding chunk {} of `{}` failed: {e}", i + 1, spec.name)));
+            }
         }
     }
     let mut imports_store = Imports::load(layout);
@@ -203,6 +214,31 @@ pub(super) fn ingest_chunks_with(
         },
     );
     (chunks_n, imports_store.save(layout))
+}
+
+/// Drop sources from the sidecar and their chunks from the vector store
+/// (a Zotero item renamed or with fewer PDFs since the last import).
+/// Returns how many were dropped.
+pub(super) fn retire_sources(layout: &ProjectLayout, store: &crate::store::Store, names: &[String]) -> Result<usize> {
+    if names.is_empty() {
+        return Ok(0);
+    }
+    let mut s = Imports::load(layout);
+    let mut n = 0;
+    for name in names {
+        if let Some(old) = s.sources.remove(name) {
+            for id in &old.doc_ids {
+                if let Ok(u) = uuid::Uuid::parse_str(id) {
+                    let _ = store.raw().delete_document(u);
+                }
+            }
+            n += 1;
+        }
+    }
+    if n > 0 {
+        s.save(layout)?;
+    }
+    Ok(n)
 }
 
 /// READ-D — record the file mtime and provenance identity a source was read at.

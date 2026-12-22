@@ -1441,7 +1441,7 @@ pub enum Command {
         /// `--claims`: read at most N sections (default 8); with `--anachronism
         /// --deep`: at most N provider calls (default 12); with `--snowball
         /// --fulltext`: read at most N open-access neighbours (default 5).
-        #[arg(long, requires = "max_modes", value_name = "N")]
+        #[arg(long, requires = "max_modes", value_name = "N", value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
         max: Option<usize>,
         /// 3.23 RESRCH-LOOP — write a `--batch` questions file from the manuscript:
         /// one `Is it true that "<sentence>"?` per claim-bearing sentence under a
@@ -8120,6 +8120,9 @@ mod research_mode_tests {
         assert!(Cli::try_parse_from(["inkhaven", "research", "--section", "3"]).is_err());
         assert!(Cli::try_parse_from(["inkhaven", "research", "--max", "3"]).is_err());
         assert!(Cli::try_parse_from(["inkhaven", "research", "--upgrade", "--max", "3"]).is_ok());
+        // Stability pass — `--max 0` is a usage error for every mode.
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--upgrade", "--max", "0"]).is_err());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--claims", "x", "--max", "0"]).is_err());
         assert!(Cli::try_parse_from(["inkhaven", "research", "--claims", "x", "--zotero"]).is_err());
     }
 }

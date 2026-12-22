@@ -411,6 +411,9 @@ pub fn note_chapter_of(h: &Hierarchy, node: &Node) -> NoteChapter {
     anc.iter()
         .find(|a| a.kind == NodeKind::Chapter)
         .or_else(|| anc.iter().find(|a| a.kind == NodeKind::Book))
+        // An untitled chapter has no heading to separate its notes, so it
+        // joins the unnamed section rather than restarting at 1 unmarked.
+        .filter(|n| !n.title.trim().is_empty())
         .map(|n| NoteChapter { id: n.id.to_string(), title: n.title.clone() })
         .unwrap_or_default()
 }

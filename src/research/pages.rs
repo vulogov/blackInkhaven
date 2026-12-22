@@ -30,6 +30,28 @@ pub(super) struct Heading {
     pub references: bool,
     /// An appendix starts here (prose resumes after the references).
     pub appendix: bool,
+    /// The title is one of the section names papers use (`Methods`,
+    /// `Acknowledgements`, …), numbered or not. Such a heading also ends a
+    /// reference list — Nature-style papers put Methods after References —
+    /// while a numbered *entry* (`12. Smith J`) never carries one.
+    pub known: bool,
+}
+
+/// Words a heading does not end on; a wrapped prose line does
+/// (`15 British ships sank in the`).
+const TRAILING_STOPWORDS: &[&str] = &[
+    "a", "an", "the", "of", "in", "on", "at", "to", "for", "from", "by", "with", "and", "or", "but", "as", "that",
+    "which", "is", "are", "was", "were", "be", "been", "its", "their", "this", "these", "than", "into", "over",
+];
+
+/// A title that reads as a heading, not as a wrapped prose line or a table
+/// row: it does not end on a function word and holds no bare number.
+fn heading_shaped(title: &str) -> bool {
+    let words: Vec<&str> = title.split_whitespace().collect();
+    let Some(last) = words.last() else { return false };
+    let last = last.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+    !TRAILING_STOPWORDS.contains(&last.as_str())
+        && !words.iter().skip(1).any(|w| w.chars().all(|c| c.is_ascii_digit() || c == ',' || c == '.'))
 }
 
 /// The unnumbered headings papers use, compared case-insensitively.
@@ -91,22 +113,28 @@ pub(super) fn detect_heading(line: &str) -> Option<Heading> {
         let first: u32 = num.split('.').next().and_then(|p| p.parse().ok()).unwrap_or(99);
         // `12 Monkeys` is not a heading in a methods section, but `12 Discussion`
         // is: accept low numbers, short titles, and never a sentence.
-        if first <= 20 && (1..=10).contains(&words) && !title.ends_with(',') {
-            let tl = title.to_lowercase();
+        let tl = title.to_lowercase();
+        let known = NAMED.contains(&tl.trim_end_matches(':').trim());
+        if first <= 20 && (1..=10).contains(&words) && !title.ends_with(',') && (known || heading_shaped(title)) {
             return Some(Heading {
                 label: num,
                 references: REFERENCE_TITLES.contains(&tl.as_str()),
                 appendix: tl.starts_with("appendix"),
+                known,
             });
         }
     }
-    if APPENDIX.is_match(bare) && bare.split_whitespace().count() <= 8 {
-        return Some(Heading { label: title_case(bare), references: false, appendix: true });
+    // `Appendix`, `Appendix A`, `Appendix B: Tables` — but not a sentence
+    // that starts with the word (`Appendix B lists the stations used in`).
+    let bare_appendix = APPENDIX.find(bare).is_some_and(|m| bare[m.end()..].trim().trim_start_matches([':', '.']).is_empty());
+    if APPENDIX.is_match(bare) && bare.split_whitespace().count() <= 6 && (bare_appendix || heading_shaped(bare)) {
+        return Some(Heading { label: title_case(bare), references: false, appendix: true, known: true });
     }
     named_title.map(|n| Heading {
         label: title_case(n),
         references: REFERENCE_TITLES.contains(&n),
         appendix: n.starts_with("appendix") || n.starts_with("supplementary"),
+        known: true,
     })
 }
 
@@ -160,7 +188,9 @@ pub(super) fn printed_page_offset(pages: &[String]) -> i64 {
     votes
         .into_iter()
         .filter(|(_, c)| *c >= need)
-        .max_by_key(|(off, c)| (*c, -off.abs()))
+        // Most votes, then the smaller shift, then the positive one — a
+        // HashMap's order must not pick between `+k` and `-k`.
+        .max_by_key(|(off, c)| (*c, -off.abs(), *off))
         .map(|(off, _)| off)
         .unwrap_or(0)
 }
@@ -190,7 +220,9 @@ pub(super) fn chunk_pages(pages: &[String], max_chars: usize) -> (Vec<PageChunk>
     };
 
     for (i, page) in pages.iter().enumerate() {
-        let printed = (i as i64 + 1 + offset).max(1) as u32;
+        // Front matter before printed page 1 (roman-numbered) has no arabic
+        // page: 0, which carries no locus, rather than every page being "p. 1".
+        let printed = (i as i64 + 1 + offset).max(0) as u32;
         let page = page.replace("\r\n", "\n").replace('\r', "\n");
         for para in split_paragraphs(&page) {
             // A paragraph's first line may be a heading glued to its prose.
@@ -202,8 +234,9 @@ pub(super) fn chunk_pages(pages: &[String], max_chars: usize) -> (Vec<PageChunk>
                 flush(&mut out, &mut cur, &mut cur_start, cur_end, &section);
                 if h.references {
                     in_refs = true;
-                } else if h.appendix {
-                    // Only an appendix ends the list: numbered entries
+                } else if h.appendix || h.known {
+                    // An appendix or a known section (`Methods`,
+                    // `Acknowledgements`) ends the list; numbered entries
                     // (`12. Smith J`) look like headings and must not.
                     in_refs = false;
                 }
@@ -283,7 +316,8 @@ fn split_long(s: &str, max: usize) -> Vec<String> {
 /// The locus of a set of page spans: `p. 12`, `pp. 12–13`, or a compressed
 /// list `pp. 3–4, 12`. `None` when there are no pages.
 pub(super) fn page_locus(spans: &[(u32, u32)]) -> Option<String> {
-    let mut pages: Vec<u32> = spans.iter().flat_map(|(a, b)| *a.min(b)..=*a.max(b)).collect();
+    // Page 0 is front matter with no arabic number: never cited.
+    let mut pages: Vec<u32> = spans.iter().flat_map(|(a, b)| *a.min(b)..=*a.max(b)).filter(|p| *p > 0).collect();
     pages.sort_unstable();
     pages.dedup();
     let (&first, &last) = (pages.first()?, pages.last()?);
@@ -374,6 +408,44 @@ mod tests {
         let (chunks, dropped) = chunk_pages(&pages, 2000);
         assert!(chunks.is_empty(), "{chunks:?}");
         assert!(dropped >= 1);
+    }
+
+    /// Stability pass — a known section after the list ends it (Nature-style
+    /// Methods), wrapped prose and table rows are not headings, front matter
+    /// carries no page.
+    #[test]
+    fn known_sections_end_the_list_and_prose_lines_stay_prose() {
+        let pages = vec!["References\n[1] X. 2001.\n\nMethods\nWe counted hulls at dawn.\n\nAcknowledgements\nThe archive.".to_string()];
+        let (chunks, dropped) = chunk_pages(&pages, 2000);
+        assert_eq!(dropped, 1);
+        let all: String = chunks.iter().map(|c| c.text.as_str()).collect::<Vec<_>>().join(" | ");
+        assert!(all.contains("We counted hulls") && all.contains("The archive"), "{all}");
+        assert!(detect_heading("5 Methods").unwrap().known);
+        // A wrapped prose line, a table row, an appendix sentence.
+        assert!(detect_heading("15 British ships sank in the").is_none());
+        assert!(detect_heading("3 Rome 1847 23").is_none());
+        assert!(detect_heading("Appendix B lists the stations used in").is_none());
+        let wrapped = vec!["1 Results\nA total of\n15 British ships sank in the\nwinter of 1847.".to_string()];
+        let (chunks, _) = chunk_pages(&wrapped, 2000);
+        assert_eq!(chunks.len(), 1);
+        assert!(chunks[0].text.contains("15 British ships sank"), "{chunks:?}");
+        assert_eq!(chunks[0].section, "1");
+        // Roman-numbered front matter: arabic p. 1 is PDF page 3.
+        let long = |w: &str| format!("{w} {}", "and the harbour master wrote it down again ".repeat(5));
+        let pages: Vec<String> = vec![
+            format!("{}\nii", long("Preface")),
+            format!("{}\niii", long("Contents")),
+            format!("{}\nMore.\n1", long("Body one")),
+            format!("{}\nMore.\n2", long("Body two")),
+            format!("{}\nMore.\n3", long("Body three")),
+        ];
+        assert_eq!(printed_page_offset(&pages), -2);
+        let (chunks, _) = chunk_pages(&pages, 200);
+        let pre = chunks.iter().find(|c| c.text.contains("Preface")).unwrap();
+        assert_eq!(pre.page_start, 0);
+        assert_eq!(page_locus(&[(pre.page_start, pre.page_end)]), None, "front matter is not cited");
+        assert_eq!(chunks.iter().find(|c| c.text.contains("Body two")).unwrap().page_start, 2);
+        assert_eq!(page_locus(&[(0, 2)]).as_deref(), Some("pp. 1–2"));
     }
 
     #[test]

@@ -133,7 +133,9 @@ pub(crate) fn jobs(plan: &Plan) -> Vec<Job> {
             if truncated {
                 text = text.chars().take(MAX_CHAPTER_CHARS).collect();
             }
-            let fingerprint = fingerprint(&text);
+            // The scene years are part of the prompt (`set in …`, `before …`):
+            // a Timeline edit that moves the chapter asks again.
+            let fingerprint = fingerprint(&format!("{}\u{1f}{text}", years(&span)));
             Some(Job { chapter: ch, path: list[0].chapter_path.clone(), span, paragraphs: list.len(), text, truncated, fingerprint })
         })
         .collect()
@@ -176,7 +178,7 @@ pub(crate) fn parse_terms(reply: &str, text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in reply.lines() {
         let mut t = line.trim();
-        if t.is_empty() || t.ends_with(':') || t.eq_ignore_ascii_case("none") || t.starts_with("---") {
+        if t.is_empty() || t.ends_with(':') || t.starts_with("---") {
             continue;
         }
         t = t.trim_start_matches(['-', '*', '•', '·', ' ']);
@@ -195,7 +197,8 @@ pub(crate) fn parse_terms(reply: &str, text: &str) -> Vec<String> {
             .trim_end_matches(['.', ',', ';'])
             .trim();
         let words = t.split_whitespace().count();
-        if !(1..=4).contains(&words) || t.chars().count() < 3 {
+        // `NONE`, `**None.**`, `- none` — checked after the decoration is gone.
+        if !(1..=4).contains(&words) || t.chars().count() < 3 || t.eq_ignore_ascii_case("none") {
             continue;
         }
         let key = t.to_lowercase();
@@ -231,6 +234,7 @@ pub(crate) struct Summary {
 pub(crate) fn apply(plan: &mut Plan, terms: &BTreeMap<Uuid, Vec<String>>) -> usize {
     let mut added = 0;
     let mut allowed = 0;
+    let seen = std::mem::take(&mut plan.allowed_seen);
     let mut add = |c: &mut Candidate, allow: &super::anachronism::AllowList| {
         let Some(list) = c.chapter.and_then(|ch| terms.get(&ch)) else { return };
         let hay = c.text.to_lowercase();
@@ -240,7 +244,10 @@ pub(crate) fn apply(plan: &mut Plan, terms: &BTreeMap<Uuid, Vec<String>>) -> usi
                 continue;
             }
             if allow.allows(&key) {
-                allowed += 1;
+                // The noun pass may already have counted this very mention.
+                if !seen.contains(&(c.paragraph, key.clone())) {
+                    allowed += 1;
+                }
                 continue;
             }
             c.terms.push(Term { text: t.clone(), key, source: TermSource::Deep, year: None });
@@ -263,6 +270,7 @@ pub(crate) fn apply(plan: &mut Plan, terms: &BTreeMap<Uuid, Vec<String>>) -> usi
     plan.quiet = still_quiet.len();
     plan.quiet_paras = still_quiet;
     plan.allowed += allowed;
+    plan.allowed_seen = seen;
     added
 }
 
@@ -275,6 +283,8 @@ pub(crate) struct Run {
     queue: VecDeque<usize>,
     cache: DeepCache,
     terms: BTreeMap<Uuid, Vec<String>>,
+    /// The job handed out by `next` and not yet recorded (a call in flight).
+    current: Option<usize>,
     pub summary: Summary,
 }
 
@@ -295,7 +305,7 @@ impl Run {
                 None => summary.deferred += 1,
             }
         }
-        Run { jobs, queue, cache, terms, summary }
+        Run { jobs, queue, cache, terms, current: None, summary }
     }
 
     /// Provider calls still to make.
@@ -304,7 +314,8 @@ impl Run {
     }
 
     pub(crate) fn next(&mut self) -> Option<usize> {
-        self.queue.pop_front()
+        self.current = self.queue.pop_front();
+        self.current
     }
 
     /// File one reply: parse it, cache it (saved at once, so a stopped run
@@ -322,12 +333,14 @@ impl Run {
         let n = got.len();
         self.terms.insert(j.chapter, got);
         self.summary.read += 1;
+        self.current = None;
         n
     }
 
     /// End early: the remaining calls are deferred to the next run.
     pub(crate) fn stop(&mut self, why: String) {
-        self.summary.deferred += self.queue.len();
+        // The chapter whose call failed is deferred too (`next` popped it).
+        self.summary.deferred += self.queue.len() + usize::from(self.current.take().is_some());
         self.queue.clear();
         self.summary.stopped = Some(why);
     }
@@ -388,7 +401,7 @@ pub(crate) fn render_summary(s: &Summary) -> String {
 }
 
 /// `/anachronism [scope] [--deep] [--max N] [--dry-run]` → (scope, deep, max, dry run).
-pub(crate) fn parse_args(arg: &str) -> (String, bool, Option<usize>, bool) {
+pub(crate) fn parse_args(arg: &str) -> Result<(String, bool, Option<usize>, bool), String> {
     let mut scope: Vec<&str> = Vec::new();
     let (mut deep, mut max, mut dry) = (false, None, false);
     let mut it = arg.split_whitespace().peekable();
@@ -396,13 +409,17 @@ pub(crate) fn parse_args(arg: &str) -> (String, bool, Option<usize>, bool) {
         match w {
             "--deep" => deep = true,
             "--dry-run" | "--dry" => dry = true,
-            "--max" => max = it.next().and_then(|n| n.parse().ok()),
-            w if w.starts_with("--max=") => max = w["--max=".len()..].parse().ok(),
+            "--max" => max = Some(super::claims::parse_max(it.next())?),
+            w if w.starts_with("--max=") => max = Some(super::claims::parse_max(Some(&w["--max=".len()..]))?),
+            w if w.starts_with("--") => return Err(format!("unknown flag `{w}`")),
             w => scope.push(w),
         }
     }
+    if max.is_some() && !deep {
+        return Err("--max applies to --deep (the provider calls)".to_string());
+    }
     let scope = if scope.is_empty() { "all".to_string() } else { scope.join(" ") };
-    (scope, deep, max, dry)
+    Ok((scope, deep, max, dry))
 }
 
 #[cfg(test)]
@@ -528,9 +545,12 @@ mod tests {
 
     #[test]
     fn args_split_scope_and_flags() {
-        assert_eq!(parse_args(""), ("all".into(), false, None, false));
-        assert_eq!(parse_args("harbor --deep --max 3"), ("harbor".into(), true, Some(3), false));
-        assert_eq!(parse_args("--deep --dry-run Harbor Lights/arrival"), ("Harbor Lights/arrival".into(), true, None, true));
-        assert_eq!(parse_args("--max=2 --deep"), ("all".into(), true, Some(2), false));
+        assert_eq!(parse_args(""), Ok(("all".into(), false, None, false)));
+        assert_eq!(parse_args("harbor --deep --max 3"), Ok(("harbor".into(), true, Some(3), false)));
+        assert_eq!(parse_args("--deep --dry-run Harbor Lights/arrival"), Ok(("Harbor Lights/arrival".into(), true, None, true)));
+        assert_eq!(parse_args("--max=2 --deep"), Ok(("all".into(), true, Some(2), false)));
+        for bad in ["--deep --max 0", "--deep --max x", "--max 3", "harbor --deeep"] {
+            assert!(parse_args(bad).is_err(), "{bad}");
+        }
     }
 }
