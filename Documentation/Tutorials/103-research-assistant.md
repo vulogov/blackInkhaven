@@ -436,6 +436,8 @@ once — through the same fetch, cache and page-aware ingest as `--fulltext`. Th
 row it touched: *· **read** (14 chunks, pp. 3–17)*, *· not read: <why>* (a host that serves a page
 instead of the PDF, a scanned PDF with no text layer) or *· not read (past --max)*, and sums it up
 (*read 3 of 5 open-access neighbour(s) (1 failed, 1 past --max)*). A failure never stops the pass.
+A work already ingested (by an earlier run or `--fulltext`) is marked *already a source* and does not
+count against `--max`, so running the same snowball again reads the next ones.
 Closed works are never fetched. Here `--fulltext` takes no value — the seed names the papers;
 `--fulltext <paper>` on its own still reads one paper.
 
