@@ -377,6 +377,130 @@ the trust ladder. Both are **keyless**:
 (deduped by cite key). The metadata is authoritative, so the fact-check gate is skipped; you still review
 the extracted claim in the confirmation overlay as always. Disable with `research.scholarly.auto_cite`.
 
+### Reading the paper — `/fulltext` (3.25)
+
+`/openalex` and `/arxiv` bring a paper's *metadata* — the abstract is all the corpus sees. **`/fulltext`**
+reads the paper itself, when a legal open-access copy exists:
+
+```
+/fulltext 10.1371/journal.pone.0000000      a DOI (also doi:… or https://doi.org/…)
+/fulltext W2741809807                       an OpenAlex work id
+/fulltext 1706.03762                        an arXiv id (also arxiv:… or the abs/pdf URL)
+/fulltext attention is all you need         a title — OpenAlex's top match
+/fulltext                                   bare: the last /openalex or /arxiv paper shown
+```
+
+- **Open access only.** The copy is arXiv's PDF, OpenAlex's `best_oa_location` PDF, or — when the only
+  open version is a web page — that page read as text (sections, no page numbers). A work with **no**
+  open-access copy is reported with its landing page and **nothing is fetched**: there is no proxy, no
+  paywall workaround, and no setting to add one. If you hold a copy, `/import` the file.
+- **Fetched safely.** Every request and redirect (at most 5) must reach a public address; a download
+  larger than the import cap (100 MiB) is refused, and a "PDF" that is really a publisher's HTML page is
+  rejected by its missing `%PDF` header.
+- **Cached.** The file lands in `.inkhaven/fulltext/` under the paper's identifier
+  (`doi-10-1371-….pdf`, `arxiv-1706-03762.pdf`); a re-run reads the cache instead of downloading again.
+  Delete the file to fetch it fresh.
+- **Ingested like `/import`.** The text is chunked and embedded as a research source named
+  *Title (doi:…)*, `origin: fulltext`, carrying the DOI / OpenAlex id / arXiv id, licence and version.
+  A re-run replaces the earlier chunks of the same paper. Questions are then grounded on the paper's
+  passages and cited `[source: Title (doi:…)]`.
+- **Auto-cited.** With `research.scholarly.auto_cite` (on by default) the paper is added to the Sources
+  book's Research chapter (deduped by cite key), so `/bibliography` and the export see it.
+
+**The fact remembers the page (3.25).** A PDF is chunked **page by page and by section**: headings such
+as `3.2 Training Data`, `Methods` or `IV. RESULTS` start a new chunk, the **reference list is left out**
+(it only confuses retrieval), and an appendix after it is kept. Pages are the **printed** numbers when the
+PDF carries running page numbers (an article that starts at p. 436 cites p. 437, not p. 2), else the
+PDF's own page order. The passages an answer is grounded on are headed `[source: Title (doi:…) · p. 12 ·
+§ 3.2]`, so the model can say where.
+
+When **every** passage behind an answer came from **one** paper's full text, a `/fact` taken from it
+records `origin: fulltext`, the paper's `doi:` (or `arxiv:`) and the **pages** those passages span —
+`p. 12`, `pp. 12–13`, or `pp. 3–4, 12` — plus their section when they share one. The confirm overlay
+shows it (*will record: fulltext · doi:… · p. 12 · § 3.2*), the fact card reads *full text · doi:… · p. 12
+· § 3.2*, and the export cites **`@key[p. 12]`** in footnotes, endnotes and `keys` mode (a fact with a
+section but no page — an HTML version — cites `@key[§ 3.2]`). An answer grounded on several papers, or on
+a paper plus another import, keeps the old `document` provenance: no page is guessed. Full-text facts go
+through the fact-check gate like other document facts; the gate's verdict no longer hides the DOI from the
+Sources lookup. Papers read with 3.25's first `/fulltext` are re-chunked by page the next time you run
+`/fulltext` on them (from the cache — no download).
+
+Headless: **`inkhaven research --fulltext <doi | W-id | arXiv id | title> [--json]`** does the same and
+exits — 0 when the paper was read *or* has no open-access copy (the JSON's `open_access` / `fetched`
+say which), non-zero on an error. A `--snowball` report marks each work that has an open-access copy
+(*· open access*), so you can pick what to read whole.
+
+**Reading the neighbourhood (3.25).** `inkhaven research --snowball <seed> --fulltext [--max N]` reads
+the open-access neighbours as well — at most *N* (default 5), references first, then citers, each work
+once — through the same fetch, cache and page-aware ingest as `--fulltext`. The report marks every
+row it touched: *· **read** (14 chunks, pp. 3–17)*, *· not read: <why>* (a host that serves a page
+instead of the PDF, a scanned PDF with no text layer) or *· not read (past --max)*, and sums it up
+(*read 3 of 5 open-access neighbour(s) (1 failed, 1 past --max)*). A failure never stops the pass.
+A work already ingested (by an earlier run or `--fulltext`) is marked *already a source* and does not
+count against `--max`, so running the same snowball again reads the next ones.
+Closed works are never fetched. Here `--fulltext` takes no value — the seed names the papers;
+`--fulltext <paper>` on its own still reads one paper.
+
+### From paper to facts — `/claims` (3.25)
+
+**`/claims [paper] [--section S] [--max N] [--dry-run]`** reads a paper you have already brought in with
+`/fulltext` or `/import zotero` and proposes its **checkable claims** as facts. Name the paper by its
+source name (any unique part of it, e.g. `/claims attention`) or by its DOI or arXiv id. On its own,
+`/claims` takes the paper the last answer was grounded on, or else the last `/fulltext`.
+
+- **One provider call per section.** Sub-sections are read together with their section (`3`, `3.1` and
+  `3.2` are one call), and a long section is read in parts. The plan is printed first: the sections,
+  their pages and the number of calls. `--max` caps the calls (default 8), and `--section 3.2` or
+  `--section Methods` reads just one section. `--dry-run` prints the plan and stops.
+- **Each claim carries its page.** The model is shown the page markers and must give a page for each
+  claim; a page that lies outside the section falls back to the section's pages. Claims are written in
+  the project language, as standalone sentences.
+- **They land as untrusted facts.** Each claim goes into the Facts book under a chapter named for the
+  paper, recording the paper (`doi:…`), the page, the section and `thread: claims` — so the export cites
+  `@key[p. 4]`. **`/review`** steps through them alongside the agentic facts: keep, delete or mark
+  undisputed.
+- **Nothing is added twice.** A claim the Facts book already holds is skipped and counted, so a re-run
+  of the same paper only adds what is new. "Already holds" means the `/fact` near-duplicate score **and
+  the same figures**: *28.4 BLEU on English–German* and *41.8 BLEU on English–French* read alike to the
+  embedding but are two facts. The model may word a claim differently on a re-run, so a reworded claim
+  can come in again — `/review` is where you catch it.
+- **The session budget stops the run**, as for `/upgrade all`; a provider failure stops it too, and the
+  report lists what was read.
+
+Headless: **`inkhaven research --claims <paper> [--section S] [--max N] [--dry-run] [--json]`** — exits 2
+when a provider failure stopped the run.
+
+### Your own library — `/import zotero` (3.25)
+
+**`/import zotero [path]`** reads your **Zotero** library directly — no export step. The path is your
+`zotero.sqlite` or the Zotero data directory holding it; bare, it is `~/Zotero/zotero.sqlite`. The
+database is opened **read-only and immutable**, so Zotero can stay open while you import, and nothing is
+ever written back to it.
+
+- **Items → Sources.** Every regular item (notes, annotations and the trash are skipped) becomes an entry in
+  the Sources book's Research chapter: type, title, authors and editors, year, journal or book title,
+  volume, issue, pages, publisher, DOI, URL, ISBN, abstract. The cite key is Zotero's own *Citation Key*
+  (or a Better BibTeX `Citation Key:` line in *Extra*), else `surname` + `year`. An item already in Sources
+  **by DOI**, or by the same cite key, is not added twice; a generated key that collides with a different
+  work takes a suffix (`smith2020b`).
+- **PDFs → the corpus, by page.** Each item's PDF attachments — stored files (`storage/<key>/…`) and linked
+  files with an absolute path — are read **from disk** and chunked by page and section like `/fulltext`,
+  with `origin: library`. A paywalled paper you own is read from your copy; nothing is downloaded. A
+  `/fact` taken from an answer grounded on one of them alone records *library copy · doi:… · p. 12*, and
+  the export cites `@key[p. 12]` as for full text. An item without a DOI that matched an entry already in
+  Sources (say, a preprint `/fulltext` read from arXiv) borrows that entry's identifier, so the fact cites
+  the existing key; an item new to Sources is recorded as `zotero:<item key>`, which the export resolves
+  through the entry's `note`.
+- **Missing files are reported, not fatal** — a linked file that moved, or an `attachments:` path that
+  only Zotero's base-directory setting resolves.
+- **Re-runs are cheap.** A re-run adds only new items and re-reads only the PDFs whose file changed
+  (by modification time) or whose identifier changed (a DOI you added in Zotero) — the same source is
+  re-tagged, never duplicated.
+- **`--collection NAME`** imports one collection and its sub-collections (the name may contain spaces);
+  **`--dry-run`** reports what would be added and read, and writes nothing.
+
+Headless: **`inkhaven research --zotero [path] [--collection NAME] [--dry-run] [--json]`**.
+
 ## 6.9. Triangulation — `/triangulate` (1.5.5)
 
 Once you have **several independent sources**, a claim can be checked against *all* of them — a far
@@ -561,7 +685,11 @@ A knowledge base decays; these tend it.
   `--aging-days`, default 180), **dead sources** (from the last `--deadsources` or `--check --probe`
   sweep's cache, `.inkhaven/deadsources-cache.json`; `--probe` sweeps now), **open contradictions**
   (`contradicts` / `in_tension` edges), and **anachronism hits** (curated terms and the Wikidata
-  cache, never a lookup). Six lines and a verdict, or `--json`; exit **1** when any
+  cache, never a lookup). Since 3.25 a seventh, informational line counts the **doi facts without a
+  page** — facts whose source is a `doi:` but which record no page (a section-only locus is still no
+  page), out of every fact citing a DOI: how much of the corpus a `/fulltext` read could still pin to
+  a page. It has no threshold and never fails the gate (`doi_facts_without_page` / `doi_facts` in
+  `--json`). Seven lines and a verdict, or `--json`; exit **1** when any
   `--max-unsupported`, `--max-stale`, `--max-dead`, `--max-contradictions` is exceeded — unset
   never fails, so a bare `--check` is a report. `inkhaven doctor` names it. A pre-push hook:
 
@@ -816,11 +944,20 @@ research assistant.
 - **Endnotes on export — the evidence leaves with the prose.** `inkhaven export <format>
   --citations footnotes|endnotes|keys` (or `export.citations` in `inkhaven.hjson`, default `off`)
   attaches each paragraph's cited facts: one `#footnote[…]` per fact, or superscript markers and a
-  *Notes* section numbered per chapter, or only the Sources `@key`. A note is the `@key` when the
+  *Notes* section numbered per chapter, or only the Sources `@key`. Since 3.25 a Notes section
+  belongs to the chapter itself, not to its title: two chapters both called *Interlude* get two
+  sections, each numbered from 1. A note is the `@key` when the
   fact's provenance resolves to a Sources entry, otherwise the fact's first sentence and its
   provenance line; `--strict-citations` keeps only keyed notes and marks a stale link `(stale)`.
   A keyed Typst/PDF export written with `-o` gets `sources.bib` beside it. `/bibliography` reminds
   you of the flag. Tutorial 15 has the full story.
+- **Cites on the HTML site (3.25).** `inkhaven export html` renders a `@key` or `@key[p. 12]` the
+  Sources book knows — typed in the prose or put there by `--citations` — as *(Quill 1848, p. 12)*
+  (*Smith and Jones*, *Smith et al.*, *n.d.* for no year), or as `[3, p. 12]` under
+  `docs.html.citation_style: numeric`, linked to its entry on a generated **`bibliography.html`**
+  that lists the works the site cites, in author order (numbered in that order under `numeric`). A
+  key the Sources book does not know stays visible as `[@key]`, so a typo is never hidden; code and
+  math paragraphs are left as written.
 - **`/anachronism [book|book/chapter|all]` — the Timeline meets the world.** Deterministic, no
   provider call, Wikidata only. Each paragraph in the scope is **dated** from the Timeline: the
   events whose linked paragraphs include it give its years; a paragraph with no event of its own
@@ -834,9 +971,12 @@ research assistant.
   technology list shipped with the binary (`telephone` 1876, `railway` 1803, `aspirin` 1899, …;
   `inkhaven anachronism-list` prints it). Curated terms carry their year; everything else is dated
   by Wikidata's inception / invention / earliest-record claims — only an entity whose label
-  **equals** the term is accepted, so a fuzzy best match is never used; a namesake with the same
-  label still can be (a glossary term `Victoria` meets the Australian state), which is what the
-  allowlist is for — and the
+  **equals** the term is accepted, so a fuzzy best match is never used, and since 3.25 a
+  **namesake** is passed over: a hit that is a person, a fictional entity, a creative work (a
+  novel, a film, a song), a name or a Wikimedia page is skipped for the next exact hit, and a
+  Places or World term must land on a *located* entity (coordinates, an administrative parent, a
+  continent or a terrain feature) — `Victoria` the queen never dates `Victoria` the town. A rare
+  thing outside those classes can still slip through; the allowlist stays the last word — and the
   answer, hit or miss, is cached in `.inkhaven/anachronism-cache.json` for 90 days (at most 60
   lookups per run; the rest are reported as pending). A term whose earliest year is later than
   the scene is a **hit** — `harbor/arrival/quay  "telephone" — first in 1876 (curated), scene
@@ -846,6 +986,21 @@ research assistant.
   curated list — quote the strings, one per line) or by tagging a paragraph `#anachronism-ok`.
   From the shell: **`inkhaven research --anachronism [scope]`** (`--json` for scripts), exit code 1
   on a hit. With `research.wikidata.enabled: false` only the curated terms are dated.
+- **`/anachronism … --deep` — the words no list knows (3.25).** The noun pass cannot see a
+  *crinoline*, a *postal order* or *the cold shoulder* unless you listed them. `--deep` asks the
+  provider, **once per chapter**, for the period-sensitive words of that chapter's dated
+  paragraphs — objects, materials, foods, clothing, institutions, professions, units, idioms —
+  copied exactly as written. A proposed word that does not occur in the text is dropped, so
+  nothing is invented; the rest join the paragraphs they appear in as `deep` terms and are dated
+  like everything else (Wikidata, the 90-day cache, the namesake filter, the allowlist). A reply
+  is cached per chapter in `.inkhaven/anachronism-deep.json`, keyed by a fingerprint of the text
+  sent: an unchanged chapter is never asked twice, an edited one is asked again. The plan comes
+  first — each chapter marked `cached`, `call` or `deferred` — and `--max N` caps the calls
+  (default 12; the rest wait for the next run), `--dry-run` stops at the plan, and the TUI stops
+  at the session budget like `/claims`. A chapter over 16 000 characters is cut there (the plan
+  says `(cut)`). From the shell: `inkhaven research --anachronism [scope] --deep [--max N]
+  [--dry-run] [--json]`; exit 1 on a hit, 2 when a provider call failed (what was gathered is
+  still reported). Deep terms need Wikidata to be dated — with it disabled they stay pending.
 
 ---
 

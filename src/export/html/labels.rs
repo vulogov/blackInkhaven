@@ -14,6 +14,8 @@ pub struct Labels {
     pub built_with: &'static str,
     /// 3.24 ANSWER-B — heading of a page's cited-facts notes.
     pub notes: &'static str,
+    /// 3.25 READ-F — title of the generated page of cited works.
+    pub bibliography: &'static str,
 }
 
 impl Labels {
@@ -26,6 +28,7 @@ impl Labels {
                 skip: "Перейти к содержимому",
                 built_with: "Сделано с помощью",
                 notes: "Примечания",
+                bibliography: "Библиография",
             },
             "fr" | "french" | "français" | "francais" => Labels {
                 contents: "Sommaire",
@@ -34,6 +37,7 @@ impl Labels {
                 skip: "Aller au contenu",
                 built_with: "Réalisé avec",
                 notes: "Notes",
+                bibliography: "Bibliographie",
             },
             "de" | "german" | "deutsch" => Labels {
                 contents: "Inhalt",
@@ -42,6 +46,7 @@ impl Labels {
                 skip: "Zum Inhalt springen",
                 built_with: "Erstellt mit",
                 notes: "Anmerkungen",
+                bibliography: "Literaturverzeichnis",
             },
             "es" | "spanish" | "español" | "espanol" => Labels {
                 contents: "Contenido",
@@ -50,6 +55,7 @@ impl Labels {
                 skip: "Ir al contenido",
                 built_with: "Hecho con",
                 notes: "Notas",
+                bibliography: "Bibliografía",
             },
             _ => Labels {
                 contents: "Contents",
@@ -58,6 +64,7 @@ impl Labels {
                 skip: "Skip to content",
                 built_with: "Built with",
                 notes: "Notes",
+                bibliography: "Bibliography",
             },
         }
     }

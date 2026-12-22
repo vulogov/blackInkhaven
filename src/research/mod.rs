@@ -50,6 +50,10 @@ mod agentic;
 pub(crate) mod graph_link;
 mod batch;
 mod snowball;
+pub(crate) mod claims;
+pub(crate) mod fulltext;
+pub(crate) mod zotero;
+mod pages;
 mod geonames;
 mod gutenberg;
 mod archive;
@@ -67,6 +71,7 @@ pub(crate) mod manuscript;
 pub(crate) mod drift;
 pub(crate) mod upgrade;
 pub(crate) mod anachronism;
+pub(crate) mod anachronism_deep;
 pub(crate) mod check;
 mod scholar_report;
 mod socrates;
@@ -163,6 +168,17 @@ pub(crate) struct ResearchInvocation {
     /// (backward references + forward citers) on OpenAlex and report the
     /// neighborhood.
     pub snowball: Option<String>,
+    /// 3.25 READ-A — `--fulltext <doi|W-id|arXiv|title>`: fetch and ingest a
+    /// paper's open-access text. READ-F — bare (`Some("")`) with `--snowball`:
+    /// read the neighbours too.
+    pub fulltext: Option<String>,
+    /// 3.25 READ-D — `--zotero [path]` (+ `--collection`, `--dry-run`,
+    /// `--json`): read the Zotero library read-only into Sources and the corpus.
+    pub zotero: Option<String>,
+    pub collection: Option<String>,
+    /// 3.25 READ-C — `--claims <source>` (+ `--section`, `--max`, `--dry-run`, `--json`).
+    pub claims: Option<String>,
+    pub section: Option<String>,
     /// R2-F — `--auto-confirm`: insert facts clearing the confidence threshold.
     pub auto_confirm: bool,
     /// R2-F — `--confidence <0..1>`: the auto-insert threshold (default 0.7).
@@ -227,6 +243,8 @@ pub(crate) struct ResearchInvocation {
     pub dry_run: bool,
     /// 3.24 RESRCH-ANSWER-D — `--anachronism [scope]`: the headless `/anachronism`.
     pub anachronism: Option<String>,
+    /// 3.25 READ-E — `--deep` with `--anachronism`: the per-chapter provider pass.
+    pub deep: bool,
     /// 3.24 RESRCH-ANSWER-F — `--check`: the health gate and its knobs.
     pub check: bool,
     pub probe: bool,
@@ -254,6 +272,27 @@ pub(crate) fn run(project: &Path, inv: ResearchInvocation) -> Result<()> {
     if let Some(folder) = inv.sync.as_deref() {
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
         return sync_cli(&layout, &cfg, &store, folder);
+    }
+    if let Some(target) = inv.fulltext.as_deref().filter(|_| inv.snowball.is_none()) {
+        if target.trim().is_empty() {
+            anyhow::bail!(
+                "--fulltext needs a paper (a DOI, OpenAlex W-id, arXiv id or title), \
+                 or --snowball <seed> to read the seed's open-access neighbours"
+            );
+        }
+        if inv.max.is_some() {
+            anyhow::bail!("--max with --fulltext applies to --snowball <seed> --fulltext only");
+        }
+        let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
+        return fulltext::fulltext_cli(&layout, &cfg, &store, target, inv.json);
+    }
+    if let Some(source) = inv.claims.as_deref() {
+        let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
+        return claims::claims_cli(&layout, &cfg, &store, source, inv.section.as_deref(), inv.max, inv.dry_run, inv.json);
+    }
+    if let Some(path) = inv.zotero.as_deref() {
+        let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
+        return zotero::zotero_cli(&layout, &cfg, &store, path, inv.collection.as_deref(), inv.dry_run, inv.json);
     }
     if let Some(query) = inv.gutenberg.as_deref() {
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
@@ -333,7 +372,7 @@ pub(crate) fn run(project: &Path, inv: ResearchInvocation) -> Result<()> {
     }
     if let Some(scope) = inv.anachronism.as_deref() {
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
-        return anachronism::anachronism_cli(&layout, &cfg, &store, scope, inv.json);
+        return anachronism::anachronism_cli(&layout, &cfg, &store, scope, inv.deep, inv.max, inv.dry_run, inv.json);
     }
     if let Some(target) = inv.upgrade.as_deref() {
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
@@ -399,8 +438,17 @@ pub(crate) fn run(project: &Path, inv: ResearchInvocation) -> Result<()> {
     }
     // RESRCH-6 (snowball) — `--snowball <seed>`: follow a paper's citations.
     if let Some(seed) = inv.snowball.as_deref() {
+        // READ-F — `--fulltext` here is a bare switch: the seed is the paper.
+        let read = match inv.fulltext.as_deref() {
+            None => None,
+            Some(t) if t.trim().is_empty() => Some(inv.max.unwrap_or(snowball::DEFAULT_READ_MAX)),
+            Some(t) => anyhow::bail!(
+                "with --snowball, --fulltext takes no value (got `{t}`): it reads the seed's open-access \
+                 neighbours — run `--fulltext {t}` on its own to read one paper"
+            ),
+        };
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
-        return snowball::run(&cfg, &store, seed, inv.out.as_deref());
+        return snowball::run(&layout, &cfg, &store, seed, inv.out.as_deref(), read);
     }
     if inv.list_threads {
         return app::list_threads_cli(&layout, inv.format.as_deref());

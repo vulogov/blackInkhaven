@@ -25,6 +25,28 @@ use std::path::Path;
 use std::sync::Arc;
 use uuid::Uuid;
 
+// ── offline configuration ───────────────────────────────────────────
+
+/// The DuckDB extensions inkhaven's SQL needs, all compiled into the binary
+/// (`core_functions` always; `json` through the crate feature). Nothing else
+/// may be loaded. (Read by the test that holds the build to it.)
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const LINKED_EXTENSIONS: &[&str] = &["core_functions", "json"];
+
+/// Every DuckDB database inkhaven opens is opened with this: no extension is
+/// ever auto-installed (downloaded from extensions.duckdb.org) or auto-loaded
+/// (from `~/.duckdb/extensions`), and no community extension is allowed. The
+/// extensions the stores need are statically linked ([`LINKED_EXTENSIONS`]);
+/// a query that needed any other one fails at once with an error instead of
+/// reaching for the network.
+pub(crate) fn offline_config() -> Result<duckdb::Config> {
+    duckdb::Config::default()
+        .enable_autoload_extension(false)
+        .and_then(|c| c.with("autoinstall_known_extensions", "false"))
+        .and_then(|c| c.with("allow_community_extensions", "false"))
+        .map_err(|e| anyhow!("DuckDB offline configuration: {e}"))
+}
+
 // ── StorageEngine ────────────────────────────────────────────────────
 
 /// Thin wrapper over an r2d2-pooled DuckDB connection. Cloneable; all
@@ -38,7 +60,7 @@ impl StorageEngine {
     /// to set up the schema, and return a connection pool of `pool_size`
     /// connections.
     pub fn new<P: AsRef<Path>>(path: P, init_sql: &str, pool_size: u32) -> Result<Self> {
-        let manager = DuckdbConnectionManager::file(path)
+        let manager = DuckdbConnectionManager::file_with_flags(path, offline_config()?)
             .map_err(|e| anyhow!("failed to create connection manager: {e}"))?;
 
         let pool = Pool::builder()
@@ -664,6 +686,45 @@ mod tests {
     use super::*;
     use serde_json::json;
     use tempfile::TempDir;
+
+    /// Offline DuckDB: the JSON column type works with no download, `json` is
+    /// statically linked, auto-install / auto-load are off, and a query that
+    /// would need an unlinked extension fails at once instead of fetching it.
+    #[test]
+    fn duckdb_is_embedded_and_never_fetches_extensions() {
+        let dir = TempDir::new().unwrap();
+        let e = StorageEngine::new(
+            dir.path().join("offline.db"),
+            "CREATE TABLE IF NOT EXISTS d (id INTEGER, doc JSON NOT NULL);",
+            2,
+        )
+        .unwrap();
+        e.transaction(|c| {
+            c.execute("INSERT INTO d VALUES (1, CAST(? AS JSON))", ["{\"to\": \"done\"}"])?;
+            let to: String = c.query_row("SELECT json_extract_string(doc, '$.to') FROM d", [], |r| r.get(0))?;
+            assert_eq!(to, "done");
+            for ext in LINKED_EXTENSIONS {
+                let (loaded, mode): (bool, String) = c.query_row(
+                    "SELECT loaded, coalesce(install_mode, '') FROM duckdb_extensions() WHERE extension_name = ?",
+                    [ext],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                assert!(loaded, "{ext} must be loaded");
+                assert_eq!(mode, "STATICALLY_LINKED", "{ext} must be compiled in, not installed");
+            }
+            for setting in ["autoinstall_known_extensions", "autoload_known_extensions", "allow_community_extensions"] {
+                let v: bool = c.query_row(&format!("SELECT current_setting('{setting}')"), [], |r| r.get(0))?;
+                assert!(!v, "{setting} must be off");
+            }
+            Ok(())
+        })
+        .unwrap();
+        // parquet is not linked: the query must fail, not download it.
+        let started = std::time::Instant::now();
+        let err = e.select_all_with("SELECT * FROM read_parquet('nope.parquet')", &[]).unwrap_err().to_string();
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "no network wait: {err}");
+        assert!(!err.to_lowercase().contains("http"), "{err}");
+    }
 
     // 1.8.23 hardening — `transaction` commits on Ok and rolls back on Err, so a
     // DELETE-then-INSERT sequence that fails partway leaves no half-state.

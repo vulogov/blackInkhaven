@@ -196,7 +196,7 @@ pub(crate) fn process_one_tagged(
     target: Option<uuid::Uuid>,
 ) -> Outcome {
     // 1. Research the answer, grounded on the Facts corpus (RAG).
-    let (rag, _sources) =
+    let (rag, _sources, _grounding) =
         super::rag::build_context(store, cfg, hierarchy, facts_book, &[], RagMode::FactsPlusFull, question);
     let system = super::llm::system_prompt(RagMode::FactsPlusFull, rag.as_deref());
     let answer = match collect_blocking(ai.client.clone(), model.to_string(), Some(system), question.to_string()) {

@@ -123,6 +123,11 @@ pub(super) enum Command {
     OpenAlex(String),
     /// `/arxiv <query>` — fetch the top arXiv paper (R3-B).
     Arxiv(String),
+    /// 3.25 READ-A — `/fulltext [doi | W-id | arXiv id | title]`: fetch a
+    /// paper's open-access text and ingest it. Bare → the last paper shown.
+    FullText(String),
+    /// 3.25 READ-C — `/claims [source] [--section S] [--max N] [--dry-run]`.
+    Claims(String),
     /// `/triangulate [claim]` — cross-check a claim across the structured sources
     /// (Wikidata + OpenAlex + arXiv) and report agreement (R3-E). Bare → the last
     /// response.
@@ -169,7 +174,7 @@ pub(super) const SPECS: &[CommandSpec] = &[
     CommandSpec { name: "upgrade", summary: "re-ground a model fact on a structured source", usage: "/upgrade [facts/path] | all [facts/path] [--max N] [--dry-run]" },
     CommandSpec { name: "stale", summary: "list aging model/web facts", usage: "/stale [days]" },
     CommandSpec { name: "drift", summary: "re-judge citations whose paragraph changed", usage: "/drift [book|book/chapter|all]" },
-    CommandSpec { name: "anachronism", summary: "terms younger than their Timeline-dated scene", usage: "/anachronism [book|book/chapter|all]" },
+    CommandSpec { name: "anachronism", summary: "terms younger than their Timeline-dated scene", usage: "/anachronism [book|book/chapter|all] [--deep] [--max N] [--dry-run]" },
     CommandSpec { name: "used", summary: "which paragraphs rest on a fact", usage: "/used [facts/path]" },
     CommandSpec { name: "unsupported", summary: "claims in the manuscript that cite no fact", usage: "/unsupported [book|book/chapter|all]" },
     CommandSpec { name: "questions", summary: "write a --batch questions file from the manuscript", usage: "/questions [book|book/chapter|all]" },
@@ -178,7 +183,7 @@ pub(super) const SPECS: &[CommandSpec] = &[
     CommandSpec { name: "deadsources", summary: "check web/document sources for link rot", usage: "/deadsources" },
     CommandSpec { name: "whatswrong", summary: "explain a flagged fact (AI)", usage: "/whatswrong [facts/path]" },
     CommandSpec { name: "sources", summary: "list each fact's provenance", usage: "/sources" },
-    CommandSpec { name: "import", summary: "ingest a file / folder / .bib / .json", usage: "/import [path]" },
+    CommandSpec { name: "import", summary: "ingest a file / folder / .bib / .json / zotero", usage: "/import [path | zotero [path] [--collection NAME] [--dry-run]]" },
     CommandSpec { name: "forget", summary: "remove an imported source", usage: "/forget <name>" },
     CommandSpec { name: "web", summary: "web search & fetch", usage: "/web [--ingest|--chat] <query>" },
     CommandSpec { name: "wikidata", summary: "structured triples (Q-ID)", usage: "/wikidata <query>" },
@@ -196,6 +201,8 @@ pub(super) const SPECS: &[CommandSpec] = &[
     CommandSpec { name: "report", summary: "the persisted, topic-clustered SCHOLAR report", usage: "/report" },
     CommandSpec { name: "openalex", summary: "scholarly paper (DOI)", usage: "/openalex <query>" },
     CommandSpec { name: "arxiv", summary: "arXiv preprint", usage: "/arxiv <query>" },
+    CommandSpec { name: "claims", summary: "read a paper into candidate facts, one call per section", usage: "/claims [source|doi] [--section S] [--max N] [--dry-run]" },
+    CommandSpec { name: "fulltext", summary: "read a paper's open-access text into the corpus", usage: "/fulltext [doi|W-id|arXiv id|title]" },
     CommandSpec { name: "triangulate", summary: "cross-check a claim across sources", usage: "/triangulate [claim]" },
     CommandSpec { name: "calc", summary: "deterministic calc / units / world.get", usage: "/calc <expr>" },
     CommandSpec { name: "world", summary: "your World simulation facts", usage: "/world [layer]" },
@@ -390,6 +397,8 @@ pub(super) fn parse(input: &str) -> Option<Command> {
         "report" => Command::Report,
         "openalex" => Command::OpenAlex(rest.to_string()),
         "arxiv" => Command::Arxiv(rest.to_string()),
+        "fulltext" => Command::FullText(rest.to_string()),
+        "claims" => Command::Claims(rest.to_string()),
         "triangulate" | "tri" => Command::Triangulate(rest.to_string()),
         "whatswrong" => Command::WhatsWrong(if rest.is_empty() { None } else { Some(rest.to_string()) }),
         "promote" => {
@@ -518,6 +527,7 @@ mod tests {
         assert_eq!(parse("/drift harbor/arrival").unwrap(), Command::Drift(Some("harbor/arrival".into())));
         assert_eq!(parse("/anachronism").unwrap(), Command::Anachronism(None));
         assert_eq!(parse("/anachronism harbor").unwrap(), Command::Anachronism(Some("harbor".into())));
+        assert_eq!(parse("/anachronism harbor --deep --max 2").unwrap(), Command::Anachronism(Some("harbor --deep --max 2".into())));
         assert_eq!(parse("/sources").unwrap(), Command::Sources);
         assert_eq!(parse("/import /docs/rome.md").unwrap(), Command::Import(Some("/docs/rome.md".into())));
         assert_eq!(parse("/import").unwrap(), Command::Import(None));
@@ -548,6 +558,9 @@ mod tests {
         assert_eq!(parse("/ws война и мир").unwrap(), Command::Wikisource("война и мир".into()));
         assert_eq!(parse("/openalex aqueduct").unwrap(), Command::OpenAlex("aqueduct".into()));
         assert_eq!(parse("/arxiv attention").unwrap(), Command::Arxiv("attention".into()));
+        assert_eq!(parse("/fulltext 10.1/x").unwrap(), Command::FullText("10.1/x".into()));
+        assert_eq!(parse("/fulltext").unwrap(), Command::FullText(String::new()));
+        assert_eq!(parse("/claims attention --max 2").unwrap(), Command::Claims("attention --max 2".into()));
         assert_eq!(parse("/triangulate the sky is blue").unwrap(), Command::Triangulate("the sky is blue".into()));
         assert_eq!(parse("/tri x").unwrap(), Command::Triangulate("x".into()));
         assert_eq!(parse("/whatswrong").unwrap(), Command::WhatsWrong(None));

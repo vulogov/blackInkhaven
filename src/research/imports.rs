@@ -31,6 +31,14 @@ pub(super) struct ImportedSource {
     pub imported_at: String,
     #[serde(default)]
     pub chunks: usize,
+    /// READ-D — the source file's mtime (seconds) when it was read, so a
+    /// re-run of `/import zotero` re-reads only a changed attachment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mtime: Option<i64>,
+    /// READ-D — the provenance identity (`doi:…`, `arxiv:…`, `zotero:…`) the
+    /// chunks were tagged with; a change re-reads the source.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub identity: String,
 }
 
 /// The imported-sources sidecar: source name (slug) → record.
@@ -85,6 +93,9 @@ pub(super) fn source_name(path: &Path) -> String {
     if s.is_empty() { "source".to_string() } else { s }
 }
 
+/// The largest PDF `read_source` accepts (and the READ-A download cap).
+pub(super) const MAX_PDF_BYTES: u64 = 100 * 1024 * 1024; // 100 MiB
+
 /// Read a source file to plain text, dispatching on extension. Markdown / text
 /// are read directly (no crate); PDF goes through `pdf-extract`.
 pub(super) fn read_source(path: &Path) -> Result<String> {
@@ -96,7 +107,6 @@ pub(super) fn read_source(path: &Path) -> Result<String> {
         "pdf" => {
             // Reject an oversized file up front — a crafted PDF can also drive
             // `pdf-extract` into a huge allocation / unbounded loop.
-            const MAX_PDF_BYTES: u64 = 100 * 1024 * 1024; // 100 MiB
             if let Ok(meta) = std::fs::metadata(path) {
                 if meta.len() > MAX_PDF_BYTES {
                     return Err(anyhow!(
@@ -107,41 +117,192 @@ pub(super) fn read_source(path: &Path) -> Result<String> {
                     ));
                 }
             }
-            // `pdf-extract` byte-slices and can `panic!`/`unwrap`/index out of
-            // bounds on malformed PDFs (corrupt xref, broken font encodings),
-            // and has no internal time/allocation bound — a pathological file
-            // can hang or OOM, which `catch_unwind` cannot catch (abort / loop).
-            // Run it on a worker thread with a deadline: a panic is isolated (as
-            // the RTF importer does), and a runaway is abandoned so the
-            // single-threaded research TUI stays responsive.
-            const PDF_EXTRACT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-            let owned = path.to_path_buf();
-            let (tx, rx) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let guarded = crate::crash::suppress_panic_report(|| {
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        pdf_extract::extract_text(&owned)
-                    }))
-                });
-                let _ = tx.send(guarded);
-            });
-            match rx.recv_timeout(PDF_EXTRACT_TIMEOUT) {
-                Ok(Ok(Ok(text))) => Ok(text),
-                Ok(Ok(Err(e))) => {
-                    Err(anyhow!("PDF text extraction failed for {}: {e}", path.display()))
-                }
-                Ok(Err(_)) => Err(anyhow!(
-                    "PDF text extraction failed for {} (malformed or unsupported PDF)",
-                    path.display()
-                )),
-                Err(_) => Err(anyhow!(
-                    "PDF text extraction timed out for {} (> {}s — malformed or pathological PDF)",
-                    path.display(),
-                    PDF_EXTRACT_TIMEOUT.as_secs()
-                )),
-            }
+            guarded_pdf(path, |p| pdf_extract::extract_text(p))
         }
         other => Err(anyhow!("unsupported source format: .{other} (md / txt / pdf)")),
+    }
+}
+
+/// READ-A — where one ingest lands: the sidecar name, the source URL / path,
+/// the owning thread (empty = thread-global) and the import timestamp.
+pub(super) struct IngestSpec<'a> {
+    pub name: &'a str,
+    pub source: &'a str,
+    pub thread: &'a str,
+    pub imported_at: &'a str,
+}
+
+/// READ-A — the one embed path every remote adapter shares (Gutenberg, Internet
+/// Archive, Wikisource, scripture, full text): embed each chunk as a
+/// `research_source` document with the base metadata plus `extra` (an object —
+/// `origin`, `title`, …), then record the source in the sidecar, removing the
+/// chunks an earlier ingest under the same name left behind.
+///
+/// A failed chunk is skipped and the successes are still recorded (BUG-6), so a
+/// mid-loop failure never orphans vectors. Returns the embedded chunk count and
+/// the sidecar save result separately: the TUI reports the count either way,
+/// the CLI fails on an unsaved sidecar.
+pub(super) fn ingest_chunks(
+    layout: &ProjectLayout,
+    store: &crate::store::Store,
+    spec: &IngestSpec<'_>,
+    extra: serde_json::Value,
+    chunks: &[String],
+) -> (usize, Result<()>) {
+    let with: Vec<(String, serde_json::Value)> =
+        chunks.iter().map(|c| (c.clone(), serde_json::Value::Null)).collect();
+    ingest_chunks_with(layout, store, spec, extra, &with)
+}
+
+/// READ-B — [`ingest_chunks`] with per-chunk metadata (pages, section), merged
+/// over the shared `extra`.
+pub(super) fn ingest_chunks_with(
+    layout: &ProjectLayout,
+    store: &crate::store::Store,
+    spec: &IngestSpec<'_>,
+    extra: serde_json::Value,
+    chunks: &[(String, serde_json::Value)],
+) -> (usize, Result<()>) {
+    let mut doc_ids = Vec::new();
+    for (i, (chunk, own)) in chunks.iter().enumerate() {
+        let mut meta = serde_json::json!({
+            "kind": SOURCE_KIND, "source": spec.source, "name": spec.name,
+            "thread": spec.thread, "chunk": i, "imported_at": spec.imported_at,
+        });
+        if let Some(m) = meta.as_object_mut() {
+            for x in [&extra, own].into_iter().filter_map(|v| v.as_object()) {
+                for (k, v) in x {
+                    m.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        match store.raw().add_document(meta, chunk.as_bytes()) {
+            Ok(id) => doc_ids.push(id.to_string()),
+            Err(e) => {
+                // All or nothing: a failed embed (the model missing, the store
+                // full) must not replace a good earlier copy with a partial or
+                // empty one. Drop what this run added and keep the old record.
+                for id in &doc_ids {
+                    if let Ok(u) = uuid::Uuid::parse_str(id) {
+                        let _ = store.raw().delete_document(u);
+                    }
+                }
+                return (0, Err(anyhow::anyhow!("embedding chunk {} of `{}` failed: {e}", i + 1, spec.name)));
+            }
+        }
+    }
+    let mut imports_store = Imports::load(layout);
+    if let Some(old) = imports_store.sources.get(spec.name) {
+        for id in &old.doc_ids {
+            if let Ok(u) = uuid::Uuid::parse_str(id) {
+                let _ = store.raw().delete_document(u);
+            }
+        }
+    }
+    let chunks_n = doc_ids.len();
+    imports_store.sources.insert(
+        spec.name.to_string(),
+        ImportedSource {
+            name: spec.name.to_string(),
+            path: spec.source.to_string(),
+            doc_ids,
+            thread: spec.thread.to_string(),
+            imported_at: spec.imported_at.to_string(),
+            chunks: chunks_n,
+            mtime: None,
+            identity: String::new(),
+        },
+    );
+    (chunks_n, imports_store.save(layout))
+}
+
+/// Drop sources from the sidecar and their chunks from the vector store
+/// (a Zotero item renamed or with fewer PDFs since the last import).
+/// Returns how many were dropped.
+pub(super) fn retire_sources(layout: &ProjectLayout, store: &crate::store::Store, names: &[String]) -> Result<usize> {
+    if names.is_empty() {
+        return Ok(0);
+    }
+    let mut s = Imports::load(layout);
+    let mut n = 0;
+    for name in names {
+        if let Some(old) = s.sources.remove(name) {
+            for id in &old.doc_ids {
+                if let Ok(u) = uuid::Uuid::parse_str(id) {
+                    let _ = store.raw().delete_document(u);
+                }
+            }
+            n += 1;
+        }
+    }
+    if n > 0 {
+        s.save(layout)?;
+    }
+    Ok(n)
+}
+
+/// READ-D — record the file mtime and provenance identity a source was read at.
+pub(super) fn set_source_stamp(layout: &ProjectLayout, name: &str, mtime: Option<i64>, identity: &str) -> Result<()> {
+    let mut s = Imports::load(layout);
+    if let Some(rec) = s.sources.get_mut(name) {
+        rec.mtime = mtime;
+        rec.identity = identity.to_string();
+        s.save(layout)?;
+    }
+    Ok(())
+}
+
+/// READ-B — a PDF's text, one string per page, under the same guard as
+/// [`read_source`] (size cap, worker thread, deadline, panic isolation).
+pub(super) fn read_pdf_pages(path: &Path) -> Result<Vec<String>> {
+    if let Ok(meta) = std::fs::metadata(path) {
+        if meta.len() > MAX_PDF_BYTES {
+            return Err(anyhow!(
+                "PDF too large to import ({} MiB > {} MiB cap): {}",
+                meta.len() / (1024 * 1024),
+                MAX_PDF_BYTES / (1024 * 1024),
+                path.display()
+            ));
+        }
+    }
+    guarded_pdf(path, |p| pdf_extract::extract_text_by_pages(p))
+}
+
+/// Run a `pdf-extract` call on a worker thread with a deadline.
+///
+/// `pdf-extract` byte-slices and can `panic!`/`unwrap`/index out of bounds on
+/// malformed PDFs (corrupt xref, broken font encodings), and has no internal
+/// time/allocation bound — a pathological file can hang or OOM, which
+/// `catch_unwind` cannot catch (abort / loop). A panic is isolated (as the RTF
+/// importer does), and a runaway is abandoned so the single-threaded research
+/// TUI stays responsive.
+fn guarded_pdf<T, E, F>(path: &Path, extract: F) -> Result<T>
+where
+    T: Send + 'static,
+    E: std::fmt::Display + Send + 'static,
+    F: FnOnce(&Path) -> std::result::Result<T, E> + Send + 'static,
+{
+    const PDF_EXTRACT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+    let owned = path.to_path_buf();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let guarded = crate::crash::suppress_panic_report(|| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| extract(&owned)))
+        });
+        let _ = tx.send(guarded);
+    });
+    match rx.recv_timeout(PDF_EXTRACT_TIMEOUT) {
+        Ok(Ok(Ok(v))) => Ok(v),
+        Ok(Ok(Err(e))) => Err(anyhow!("PDF text extraction failed for {}: {e}", path.display())),
+        Ok(Err(_)) => Err(anyhow!(
+            "PDF text extraction failed for {} (malformed or unsupported PDF)",
+            path.display()
+        )),
+        Err(_) => Err(anyhow!(
+            "PDF text extraction timed out for {} (> {}s — malformed or pathological PDF)",
+            path.display(),
+            PDF_EXTRACT_TIMEOUT.as_secs()
+        )),
     }
 }
 

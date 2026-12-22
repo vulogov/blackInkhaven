@@ -112,9 +112,9 @@ fn provenance_tier_glyph(origin: &str) -> Option<(&'static str, Color)> {
         "computed" | "simulation" => Some(("≡", Color::Green)), // deterministic
         "wikidata" => Some(("◆", Color::Cyan)),                 // structured
         "geonames" => Some(("⊕", Color::Cyan)),                 // structured (places)
-        "openalex" | "arxiv" => Some(("§", Color::Magenta)),    // scholarly
+        "openalex" | "arxiv" | "fulltext" | "library" => Some(("§", Color::Magenta)), // scholarly
         "web" => Some(("◇", Color::Yellow)),                    // web prose
-        "document" | "library" => Some(("▪", Color::Blue)),     // imported
+        "document" => Some(("▪", Color::Blue)),                 // imported
         "promoted" => Some(("↑", Color::Blue)),
         "model" => Some(("·", Color::DarkGray)),                // closed-world
         _ => None,
@@ -378,6 +378,7 @@ fn render_help(frame: &mut Frame, app: &ResearchApp, area: Rect) {
         Line::from("    /upgrade [path]      re-ground a model fact → raise its tier (structured)"),
         Line::from("    /stale [days]        list aging model/web facts to re-verify"),
         Line::from("    /deadsources         check web/document sources for link rot"),
+        Line::from("    /anachronism [scope] [--deep]  terms younger than their dated scene (--deep: + a provider pass per chapter)"),
         Line::from("    /import [path]        ingest md/txt/pdf, a folder, or .bib/.json (bare: list)"),
         Line::from("    /forget <name>       remove an imported source"),
         Line::from("    /web [--ingest] q    web search & fetch (chat+factcheck, or ingest)"),
@@ -385,6 +386,9 @@ fn render_help(frame: &mut Frame, app: &ResearchApp, area: Rect) {
         Line::from("    /wikidata <query>    structured Wikidata triples (Q-ID cited, gate-skipped)"),
         Line::from("    /geonames <query>    real-world places (GeoNames; gate-skipped)"),
         Line::from("    /openalex /arxiv q   scholarly papers (DOI/ID; /fact auto-cites to Sources)"),
+        Line::from("    /fulltext [id|title] read a paper's open-access text (bare: the last paper)"),
+        Line::from("    /claims [paper]       read a paper into candidate facts by section (→ /review)"),
+        Line::from("    /import zotero [path]  read your Zotero library: items → Sources, PDFs by page (read-only)"),
         Line::from("    /triangulate [claim] cross-check a claim across the structured sources"),
         Line::from("    /calc <expr>         deterministic calc/units + world.get (→ /fact)"),
         Line::from("    /world [layer]       your World simulation facts (origin=simulation)"),
@@ -869,7 +873,13 @@ fn render_confirmation(frame: &mut Frame, app: &ResearchApp, area: Rect) {
     // UX-P4 — the exact provenance tier + citation that will be recorded.
     let prov = if c.book == super::extract::TargetBook::Facts && !c.prov.origin.is_empty() {
         let d = if c.prov.detail.is_empty() { String::new() } else { format!(" · {}", c.prov.detail) };
-        format!("   will record: {}{}", c.prov.origin, d)
+        // READ-B — the page and section a one-paper full-text fact will cite.
+        let w = [c.prov.locus.clone(), if c.prov.section.is_empty() { String::new() } else { format!("§ {}", c.prov.section) }]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .map(|s| format!(" · {s}"))
+            .collect::<String>();
+        format!("   will record: {}{}{w}", c.prov.origin, d)
     } else {
         String::new()
     };

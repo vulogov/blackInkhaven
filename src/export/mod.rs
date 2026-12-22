@@ -221,7 +221,7 @@ pub fn assemble_typst_source_cited(
         if citations.is_on() {
             let notes = citations.notes_for(node.id);
             if !notes.is_empty() {
-                let chapter = citations::chapter_title_of(hierarchy, node);
+                let chapter = citations::note_chapter_of(hierarchy, node);
                 body = citations::annotate_typst(&body, notes, citations.mode, &chapter, &mut endnotes);
             }
         }

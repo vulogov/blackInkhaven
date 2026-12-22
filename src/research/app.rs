@@ -53,6 +53,10 @@ pub(super) struct ProvMeta {
     pub origin: String, // model | manual | promoted
     pub query: String,  // the source research query (for `model`)
     pub detail: String, // the notes path (for `promoted`)
+    /// READ-B — the page(s) of a one-paper full-text answer (`p. 12`).
+    pub locus: String,
+    /// READ-B — the section those passages share (`3.2`).
+    pub section: String,
 }
 
 /// R-P10/R-P11 — an in-flight extraction stream feeding the confirmation overlay.
@@ -198,6 +202,12 @@ pub(super) struct ScriptureState {
     query: String,
 }
 
+/// 3.25 READ-A — an in-flight `/fulltext` fetch (resolve → download → extract).
+pub(super) struct FulltextState {
+    rx: mpsc::UnboundedReceiver<std::result::Result<super::fulltext::Acquired, String>>,
+    target: String,
+}
+
 /// R3-B — an in-flight `/openalex` or `/arxiv` fetch.
 pub(super) struct ScholarlyState {
     rx: mpsc::UnboundedReceiver<std::result::Result<super::scholarly::Paper, String>>,
@@ -242,6 +252,23 @@ pub(super) struct UpgradeAllState {
     max: usize,
     preview_idx: usize,
 }
+/// 3.25 READ-C — an in-flight `/claims`: the plan, the next section, the
+/// rows so far, and the one provider call under way.
+pub(super) struct ClaimsState {
+    plan: super::claims::Plan,
+    next: usize,
+    rows: Vec<super::claims::Row>,
+    seen: std::collections::HashSet<String>,
+    preview_idx: usize,
+    call: Option<ClaimsCall>,
+}
+pub(super) struct ClaimsCall {
+    rx: mpsc::UnboundedReceiver<StreamMsg>,
+    buf: String,
+    model: String,
+    user: String,
+    section: usize,
+}
 /// 3.24 RESRCH-ANSWER (ANSWER-C) — `/drift` in flight: the changed paragraphs
 /// still to judge, the call under way, and what the judge has said so far.
 /// 3.24 ANSWER-D — an in-flight `/anachronism`: the plan is built at once;
@@ -250,6 +277,21 @@ pub(super) struct AnachronismState {
     plan: anachronism::Plan,
     rx: mpsc::UnboundedReceiver<(anachronism::Cache, usize, Vec<String>)>,
     preview_idx: usize,
+}
+/// 3.25 READ-E — `/anachronism --deep` before its lookups: the plan, the
+/// per-chapter run, and the one provider call under way.
+pub(super) struct AnachronismDeepState {
+    plan: anachronism::Plan,
+    run: super::anachronism_deep::Run,
+    preview_idx: usize,
+    call: Option<AnachronismDeepCall>,
+}
+pub(super) struct AnachronismDeepCall {
+    rx: mpsc::UnboundedReceiver<StreamMsg>,
+    buf: String,
+    model: String,
+    user: String,
+    job: usize,
 }
 
 pub(super) struct DriftState {
@@ -541,12 +583,16 @@ pub(crate) struct ResearchApp {
     wikisource_state: Option<WikisourceState>,
     scripture_state: Option<ScriptureState>,
     scholarly_state: Option<ScholarlyState>,
+    fulltext_state: Option<FulltextState>,
+    /// 3.25 READ-C — `/claims` in flight.
+    claims: Option<ClaimsState>,
     triangulate: Option<TriangulateState>,
     tri_gate: Option<TriGate>,
     upgrade: Option<UpgradeState>,
     upgrade_all: Option<UpgradeAllState>,
     drift: Option<DriftState>,
     anachronism: Option<AnachronismState>,
+    anachronism_deep: Option<AnachronismDeepState>,
     drift_review: Option<DriftReview>,
     /// R3-B — a pending SOURCES-1 citation to write when the current `/fact` from
     /// a paper is confirmed (set at extraction, consumed on insert).
@@ -706,6 +752,8 @@ impl ResearchApp {
             wikisource_state: None,
             scripture_state: None,
             scholarly_state: None,
+            fulltext_state: None,
+            claims: None,
             triangulate: None,
             tri_gate: None,
             upgrade: None,
@@ -714,6 +762,7 @@ impl ResearchApp {
             fc_confirm: None,
             drift: None,
             anachronism: None,
+            anachronism_deep: None,
             drift_review: None,
             refute_confirm: None,
             confirmation: None,
@@ -760,6 +809,8 @@ impl ResearchApp {
             || self.scripture_state.is_some()
             || self.deadlinks_state.is_some()
             || self.scholarly_state.is_some()
+            || self.fulltext_state.is_some()
+            || self.claims.is_some()
             || self.triangulate.is_some()
             || self.tri_gate.is_some()
             || self.upgrade.is_some()
@@ -767,6 +818,7 @@ impl ResearchApp {
             || self.drift.is_some()
             || self.drift_review.is_some()
             || self.anachronism.is_some()
+            || self.anachronism_deep.is_some()
             || self.fc_confirm.is_some()
             || self.refute_confirm.is_some()
     }
@@ -784,6 +836,8 @@ impl ResearchApp {
             || self.drift.is_some()
             || self.upgrade.is_some()
             || self.upgrade_all.is_some()
+            || self.claims.is_some()
+            || self.anachronism_deep.is_some()
     }
 
     /// 3.23 — a `/web` or `/triangulate` gather finished while another answer
@@ -827,11 +881,14 @@ impl ResearchApp {
         self.poll_wikisource();
         self.poll_scripture();
         self.poll_scholarly();
+        self.poll_fulltext();
+        self.poll_claims();
         self.poll_triangulate();
         self.poll_tri_gate();
         self.poll_upgrade();
         self.poll_drift();
         self.poll_anachronism();
+        self.poll_anachronism_deep();
         self.poll_fc_confirm();
         self.poll_refute();
     }
@@ -1299,6 +1356,8 @@ impl ResearchApp {
                 self.start_scripture(super::scripture::Work::BookOfMormon, query)
             }
             Command::OpenAlex(query) => self.start_scholarly("openalex", query),
+            Command::FullText(target) => self.start_fulltext(target),
+            Command::Claims(arg) => self.start_claims(&arg),
             Command::Arxiv(query) => self.start_scholarly("arxiv", query),
             Command::Triangulate(claim) => self.start_triangulate(claim),
             Command::WhatsWrong(path) => self.run_whatswrong(path.as_deref()),
@@ -1720,22 +1779,76 @@ impl ResearchApp {
     /// 3.24 RESRCH-ANSWER (ANSWER-D) — `/anachronism [book|book/chapter|all]`:
     /// date every scope paragraph from the Timeline, gather its nouns, date
     /// them (curated list, then Wikidata through the 90-day cache) and report
-    /// the terms younger than their scene. Deterministic; no provider call.
+    /// the terms younger than their scene. 3.25 READ-E — `--deep` first asks
+    /// the provider, once per uncached chapter, for the period-sensitive words
+    /// the noun pass cannot know (`--max N` calls, the session budget);
+    /// `--dry-run` shows the plan and stops.
     fn run_anachronism(&mut self, arg: Option<&str>) {
-        if self.anachronism.is_some() {
+        use super::anachronism_deep as deep_pass;
+        if self.anachronism.is_some() || self.anachronism_deep.is_some() {
             self.status_message = Some("anachronism: a run is still in progress".to_string());
             return;
         }
-        let scope = arg.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("all").to_string();
-        let plan = match anachronism::plan(&self.store, &self.layout, &self.hierarchy, &self.cfg, &scope) {
+        let (scope, deep, max, dry_run) = match deep_pass::parse_args(arg.unwrap_or("")) {
+            Ok(v) => v,
+            Err(why) => {
+                self.status_message =
+                    Some(format!("{why} — usage: /anachronism [book|book/chapter|all] [--deep [--max N]] [--dry-run]"));
+                return;
+            }
+        };
+        let prompt = format!("/anachronism {scope}{}", if deep { " --deep" } else { "" });
+        if deep && !dry_run && self.answer_in_flight() {
+            self.status_message = Some("a response is already in flight".to_string());
+            return;
+        }
+        let mut plan = match anachronism::plan(&self.store, &self.layout, &self.hierarchy, &self.cfg, &scope) {
             Ok(p) => p,
             Err(e) => {
-                self.chat_history.push(ChatTurn::with_response(format!("/anachronism {scope}"), format!("anachronism: {e}")));
+                self.chat_history.push(ChatTurn::with_response(prompt, format!("anachronism: {e}")));
                 self.chat_scroll = 0;
                 self.status_message = Some("anachronism: skipped".to_string());
                 return;
             }
         };
+        let run = deep.then(|| deep_pass::Run::new(&self.layout, &plan, max.unwrap_or(deep_pass::DEFAULT_MAX)));
+        if dry_run {
+            let cache = anachronism::Cache::load(&self.layout);
+            let enabled = super::wikidata::available(&self.cfg.research.wikidata);
+            let pending = if enabled { plan.pending(&cache, chrono::Utc::now()).len().min(anachronism::MAX_LOOKUPS) } else { 0 };
+            let mut body = anachronism::render_plan(&plan, pending);
+            let calls = run.as_ref().map(|r| r.calls()).unwrap_or(0);
+            if let Some(r) = &run {
+                body.push_str(&r.render_plan());
+            }
+            body.push_str("\nDry run — no provider call, no lookup, nothing changed.\n");
+            self.chat_history.push(ChatTurn::with_response(format!("{prompt} --dry-run"), body));
+            self.chat_scroll = 0;
+            self.status_message = Some(format!("dry run — {calls} provider call(s), {pending} lookup(s) would be made"));
+            return;
+        }
+        match run {
+            Some(run) if run.calls() > 0 => {
+                let mut turn = ChatTurn::new(prompt);
+                turn.response = format!("{}{}", anachronism::render_plan(&plan, 0), run.render_plan());
+                turn.streaming = true;
+                self.chat_history.push(turn);
+                let preview_idx = self.chat_history.len() - 1;
+                self.chat_scroll = 0;
+                self.anachronism_deep = Some(AnachronismDeepState { plan, run, preview_idx, call: None });
+                self.advance_anachronism_deep(None);
+            }
+            Some(run) => {
+                run.finish(&mut plan);
+                self.start_anachronism_lookups(plan, prompt, None);
+            }
+            None => self.start_anachronism_lookups(plan, prompt, None),
+        }
+    }
+
+    /// Look the plan's pending terms up on Wikidata (or report at once when
+    /// nothing is pending), into `preview_idx` when a turn is already showing.
+    fn start_anachronism_lookups(&mut self, plan: anachronism::Plan, prompt: String, preview_idx: Option<usize>) {
         let cache = anachronism::Cache::load(&self.layout);
         let now = chrono::Utc::now();
         let pending = plan.pending(&cache, now);
@@ -1744,17 +1857,35 @@ impl ResearchApp {
             let outcome = anachronism::compare(&plan, &cache, now, 0);
             let hits = outcome.findings.iter().filter(|f| f.kind == anachronism::FindingKind::Hit).count();
             let body = anachronism::render_report(&plan, &outcome, &[], enabled);
-            self.chat_history.push(ChatTurn::with_response(format!("/anachronism {scope}"), body));
+            match preview_idx.and_then(|i| self.chat_history.get_mut(i)) {
+                Some(t) => {
+                    t.response = body;
+                    t.streaming = false;
+                }
+                None => self.chat_history.push(ChatTurn::with_response(prompt, body)),
+            }
             self.chat_scroll = 0;
             self.status_message = Some(format!("anachronism: {hits} hit(s) · no lookup needed"));
             return;
         }
         let n = pending.len().min(anachronism::MAX_LOOKUPS);
-        let mut turn = ChatTurn::new(format!("/anachronism {scope}"));
-        turn.response = anachronism::render_plan(&plan, n);
-        turn.streaming = true;
-        self.chat_history.push(turn);
-        let preview_idx = self.chat_history.len() - 1;
+        let preview_idx = match preview_idx.filter(|i| *i < self.chat_history.len()) {
+            Some(i) => {
+                // The `--deep` preview already shows the plan (with 0 lookups):
+                // replace it with the plan as it now stands, not a second copy.
+                let t = &mut self.chat_history[i];
+                t.response = anachronism::render_plan(&plan, n);
+                t.streaming = true;
+                i
+            }
+            None => {
+                let mut turn = ChatTurn::new(prompt);
+                turn.response = anachronism::render_plan(&plan, n);
+                turn.streaming = true;
+                self.chat_history.push(turn);
+                self.chat_history.len() - 1
+            }
+        };
         self.chat_scroll = 0;
         let wd = self.cfg.research.wikidata.clone();
         let lang = anachronism::language_code(&self.cfg);
@@ -1766,6 +1897,99 @@ impl ResearchApp {
         });
         self.anachronism = Some(AnachronismState { plan, rx, preview_idx });
         self.status_message = Some(format!("anachronism: looking {n} term(s) up on Wikidata…"));
+    }
+
+    /// Start the next chapter's `--deep` call, or hand the plan on to the
+    /// lookups: the queue is empty, the session budget is passed, or `stopped`
+    /// names a failure.
+    fn advance_anachronism_deep(&mut self, stopped: Option<String>) {
+        let budget = self.cfg.research.session_budget_warn;
+        let cost = self.session_cost;
+        let mut stopped = stopped.or_else(|| {
+            (budget > 0.0 && cost > budget)
+                .then(|| format!("session cost ~${cost:.3} passed the ${budget:.2} budget note (research.session_budget_warn)"))
+        });
+        let Some(st) = self.anachronism_deep.as_mut() else { return };
+        let next = if stopped.is_some() { None } else { st.run.next() };
+        let ai = next.map(|_| {
+            crate::ai::AiClient::from_config(&self.cfg.llm)
+                .map_err(|e| format!("no LLM provider: {e}"))
+                .and_then(|ai| ai.resolve_provider(&self.cfg.llm, None).map(|(m, _)| (ai.client.clone(), m.to_string())).map_err(|e| format!("provider: {e}")))
+        });
+        if let Some(Err(e)) = &ai {
+            stopped = Some(e.clone());
+        }
+        let Some(st) = self.anachronism_deep.as_mut() else { return };
+        match (next, ai) {
+            (Some(job), Some(Ok((client, model)))) if stopped.is_none() => {
+                let (lang, _note) = crate::prose::resolve_prose_language(None, &self.cfg.language);
+                let language = super::extract::language_name(&lang);
+                let j = &st.run.jobs[job];
+                let (system, user) = super::anachronism_deep::prompts(j, language);
+                let rx = spawn_chat_stream(client, model.clone(), Some(system), Vec::new(), user.clone(), llm::CATEGORY);
+                let done = st.run.summary.read + 1;
+                self.status_message = Some(format!("anachronism --deep: {done}/{} — {}", done + st.run.calls(), j.path));
+                st.call = Some(AnachronismDeepCall { rx, buf: String::new(), model, user, job });
+            }
+            _ => {
+                let AnachronismDeepState { mut plan, mut run, preview_idx, .. } = self.anachronism_deep.take().unwrap();
+                if let Some(why) = stopped {
+                    run.stop(why);
+                }
+                run.finish(&mut plan);
+                self.maybe_warn_budget();
+                let prompt = format!("/anachronism {} --deep", plan.scope);
+                self.start_anachronism_lookups(plan, prompt, Some(preview_idx));
+            }
+        }
+    }
+
+    /// Drain the `--deep` call under way; on completion file the reply and
+    /// start the next chapter. A stream error ends the deep pass (the lookups
+    /// and the report still run on what was gathered).
+    fn poll_anachronism_deep(&mut self) {
+        let Some(AnachronismDeepCall { rx, buf, .. }) = self.anachronism_deep.as_mut().and_then(|s| s.call.as_mut()) else { return };
+        let mut done = None;
+        let mut failed = None;
+        loop {
+            match rx.try_recv() {
+                Ok(StreamMsg::Token(t)) => buf.push_str(&t),
+                Ok(StreamMsg::Done(u)) => {
+                    done = Some(u);
+                    break;
+                }
+                Ok(StreamMsg::Error(e)) => {
+                    failed = Some(e);
+                    break;
+                }
+                Err(mpsc::error::TryRecvError::Disconnected) => {
+                    failed = Some("the stream closed".to_string());
+                    break;
+                }
+                Err(mpsc::error::TryRecvError::Empty) => break,
+            }
+        }
+        if let Some(why) = failed {
+            let path = self
+                .anachronism_deep
+                .as_mut()
+                .and_then(|s| s.call.take().map(|c| s.run.jobs[c.job].path.clone()))
+                .unwrap_or_default();
+            self.advance_anachronism_deep(Some(format!("provider failed on {path}: {why}")));
+            return;
+        }
+        let Some(usage) = done else { return };
+        let Some(st) = self.anachronism_deep.as_mut() else { return };
+        let Some(call) = st.call.take() else { return };
+        let (cost, exact) = llm::cost_for(&self.cfg.cost, &call.model, usage, &call.user, &call.buf);
+        self.session_cost += cost;
+        self.session_cost_exact &= exact;
+        let n = st.run.record(&self.layout, call.job, &call.buf);
+        let line = format!("  {} — {n} term(s)\n", st.run.jobs[call.job].path);
+        if let Some(t) = self.chat_history.get_mut(st.preview_idx) {
+            t.response.push_str(&line);
+        }
+        self.advance_anachronism_deep(None);
     }
 
     fn poll_anachronism(&mut self) {
@@ -1809,7 +2033,7 @@ impl ResearchApp {
             self.status_message = Some("drift: a run is still in progress (y / n to finish the review)".to_string());
             return;
         }
-        if self.stream_rx.is_some() || self.upgrade.is_some() || self.upgrade_all.is_some() {
+        if self.answer_in_flight() {
             self.status_message = Some("a response is already in flight".to_string());
             return;
         }
@@ -2040,7 +2264,7 @@ impl ResearchApp {
     /// and, when corroborated, **raise its provenance tier**. The fact text is
     /// never changed — only the provenance. Bare targets the selected fact.
     fn start_upgrade(&mut self, path: Option<&str>) {
-        if self.upgrade.is_some() || self.stream_rx.is_some() {
+        if self.answer_in_flight() {
             self.status_message = Some("a response is already in flight".to_string());
             return;
         }
@@ -2111,7 +2335,7 @@ impl ResearchApp {
     /// when the session passes `research.session_budget_warn`. Prints the plan
     /// first (and only the plan with `--dry-run`), then a table.
     fn start_upgrade_all(&mut self, path: Option<&str>, max: Option<usize>, dry_run: bool) {
-        if self.upgrade.is_some() || self.upgrade_all.is_some() || self.stream_rx.is_some() {
+        if self.answer_in_flight() {
             self.status_message = Some("a response is already in flight".to_string());
             return;
         }
@@ -2417,6 +2641,12 @@ impl ResearchApp {
     /// embed the chunks into the shared vector store as research sources, so they
     /// ground answers and `/fact` can cite them.
     fn run_import(&mut self, path: &str) {
+        // READ-D — `/import zotero [path] [--collection NAME] [--dry-run]`.
+        let trimmed = path.trim();
+        if trimmed.eq_ignore_ascii_case("zotero") || trimmed.to_ascii_lowercase().starts_with("zotero ") {
+            self.run_import_zotero(trimmed[6..].trim());
+            return;
+        }
         let p = std::path::Path::new(path);
         let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
         if matches!(ext.as_str(), "bib" | "bibtex" | "json") {
@@ -2522,6 +2752,8 @@ impl ResearchApp {
                 thread: self.thread.name.clone(),
                 imported_at: now,
                 chunks: chunks_n,
+                mtime: None,
+                identity: String::new(),
             },
         );
         let _ = imports_store.save(&self.layout);
@@ -2831,38 +3063,13 @@ impl ResearchApp {
         };
         let source_url = format!("https://www.gutenberg.org/ebooks/{}", book.id);
         let chunks = imports::chunk_text(text, chunk_chars);
-        let mut doc_ids = Vec::new();
-        for (i, chunk) in chunks.iter().enumerate() {
-            let meta = serde_json::json!({
-                "kind": imports::SOURCE_KIND, "source": source_url, "name": name,
-                "thread": self.thread.name, "chunk": i, "imported_at": now,
-                "origin": "gutenberg", "title": book.title,
-            });
-            if let Ok(id) = self.store.raw().add_document(meta, chunk.as_bytes()) {
-                doc_ids.push(id.to_string());
-            }
-        }
-        let mut imports_store = imports::Imports::load(&self.layout);
-        if let Some(old) = imports_store.sources.get(&name) {
-            for id in &old.doc_ids {
-                if let Ok(u) = uuid::Uuid::parse_str(id) {
-                    let _ = self.store.raw().delete_document(u);
-                }
-            }
-        }
-        let chunks_n = doc_ids.len();
-        imports_store.sources.insert(
-            name.clone(),
-            imports::ImportedSource {
-                name: name.clone(),
-                path: source_url.clone(),
-                doc_ids,
-                thread: self.thread.name.clone(),
-                imported_at: now,
-                chunks: chunks_n,
-            },
+        let (chunks_n, saved) = imports::ingest_chunks(
+            &self.layout,
+            &self.store,
+            &imports::IngestSpec { name: &name, source: &source_url, thread: &self.thread.name, imported_at: &now },
+            serde_json::json!({ "origin": "gutenberg", "title": book.title }),
+            &chunks,
         );
-        let _ = imports_store.save(&self.layout);
 
         // PG-P3 — auto-cite the book as a SOURCES-1 BibEntry (feeds /bibliography).
         let mut cite_note = String::new();
@@ -2892,6 +3099,10 @@ impl ResearchApp {
         self.chat_history.push(ChatTurn::with_response(format!("/gutenberg {query}"), body));
         self.chat_scroll = 0;
         self.status_message = Some(format!("✓ Project Gutenberg: {chunks_n} chunk(s) from `{}`", book.title));
+        if let Err(e) = &saved {
+            // The embed failed: nothing was added and the earlier copy stands.
+            self.status_message = Some(format!("⚠ {e:#}"));
+        }
     }
 
     /// RESRCH-ARCHIVE — `/archive <query>`: search the Internet Archive for a
@@ -2969,38 +3180,13 @@ impl ResearchApp {
         let name = format!("{} (IA:{})", item.title, item.identifier);
         let source_url = format!("https://archive.org/details/{}", item.identifier);
         let chunks = imports::chunk_text(text, chunk_chars);
-        let mut doc_ids = Vec::new();
-        for (i, chunk) in chunks.iter().enumerate() {
-            let meta = serde_json::json!({
-                "kind": imports::SOURCE_KIND, "source": source_url, "name": name,
-                "thread": self.thread.name, "chunk": i, "imported_at": now,
-                "origin": "archive", "title": item.title,
-            });
-            if let Ok(id) = self.store.raw().add_document(meta, chunk.as_bytes()) {
-                doc_ids.push(id.to_string());
-            }
-        }
-        let mut imports_store = imports::Imports::load(&self.layout);
-        if let Some(old) = imports_store.sources.get(&name) {
-            for id in &old.doc_ids {
-                if let Ok(u) = uuid::Uuid::parse_str(id) {
-                    let _ = self.store.raw().delete_document(u);
-                }
-            }
-        }
-        let chunks_n = doc_ids.len();
-        imports_store.sources.insert(
-            name.clone(),
-            imports::ImportedSource {
-                name: name.clone(),
-                path: source_url.clone(),
-                doc_ids,
-                thread: self.thread.name.clone(),
-                imported_at: now,
-                chunks: chunks_n,
-            },
+        let (chunks_n, saved) = imports::ingest_chunks(
+            &self.layout,
+            &self.store,
+            &imports::IngestSpec { name: &name, source: &source_url, thread: &self.thread.name, imported_at: &now },
+            serde_json::json!({ "origin": "archive", "title": item.title }),
+            &chunks,
         );
-        let _ = imports_store.save(&self.layout);
 
         // Auto-cite the text as a SOURCES-1 BibEntry (feeds /bibliography).
         let mut cite_note = String::new();
@@ -3030,6 +3216,10 @@ impl ResearchApp {
         self.chat_history.push(ChatTurn::with_response(format!("/archive {query}"), body));
         self.chat_scroll = 0;
         self.status_message = Some(format!("✓ Internet Archive: {chunks_n} chunk(s) from `{}`", item.title));
+        if let Err(e) = &saved {
+            // The embed failed: nothing was added and the earlier copy stands.
+            self.status_message = Some(format!("⚠ {e:#}"));
+        }
     }
 
     /// RESRCH-WIKISOURCE — `/wikisource <query>`: search `{lang}.wikisource.org`
@@ -3107,38 +3297,13 @@ impl ResearchApp {
         let name = format!("{} (WS:{})", page.title, page.lang);
         let source_url = page.url();
         let chunks = imports::chunk_text(text, chunk_chars);
-        let mut doc_ids = Vec::new();
-        for (i, chunk) in chunks.iter().enumerate() {
-            let meta = serde_json::json!({
-                "kind": imports::SOURCE_KIND, "source": source_url, "name": name,
-                "thread": self.thread.name, "chunk": i, "imported_at": now,
-                "origin": "wikisource", "title": page.title,
-            });
-            if let Ok(id) = self.store.raw().add_document(meta, chunk.as_bytes()) {
-                doc_ids.push(id.to_string());
-            }
-        }
-        let mut imports_store = imports::Imports::load(&self.layout);
-        if let Some(old) = imports_store.sources.get(&name) {
-            for id in &old.doc_ids {
-                if let Ok(u) = uuid::Uuid::parse_str(id) {
-                    let _ = self.store.raw().delete_document(u);
-                }
-            }
-        }
-        let chunks_n = doc_ids.len();
-        imports_store.sources.insert(
-            name.clone(),
-            imports::ImportedSource {
-                name: name.clone(),
-                path: source_url.clone(),
-                doc_ids,
-                thread: self.thread.name.clone(),
-                imported_at: now,
-                chunks: chunks_n,
-            },
+        let (chunks_n, saved) = imports::ingest_chunks(
+            &self.layout,
+            &self.store,
+            &imports::IngestSpec { name: &name, source: &source_url, thread: &self.thread.name, imported_at: &now },
+            serde_json::json!({ "origin": "wikisource", "title": page.title }),
+            &chunks,
         );
-        let _ = imports_store.save(&self.layout);
 
         let mut cite_note = String::new();
         if self.cfg.research.wikisource.auto_cite {
@@ -3164,6 +3329,10 @@ impl ResearchApp {
         self.chat_history.push(ChatTurn::with_response(format!("/wikisource {query}"), body));
         self.chat_scroll = 0;
         self.status_message = Some(format!("✓ Wikisource: {chunks_n} chunk(s) from `{}`", page.title));
+        if let Err(e) = &saved {
+            // The embed failed: nothing was added and the earlier copy stands.
+            self.status_message = Some(format!("⚠ {e:#}"));
+        }
     }
 
     /// RESRCH-SCRIPTURE — `/bible` / `/quran` / `/bookofmormon`: fetch a
@@ -3242,39 +3411,13 @@ impl ResearchApp {
         let name = passage.source_name();
         let source_url = passage.source_url.clone();
         let chunks = imports::chunk_text(&body, chunk_chars);
-        let mut doc_ids = Vec::new();
-        for (i, chunk) in chunks.iter().enumerate() {
-            let meta = serde_json::json!({
-                "kind": imports::SOURCE_KIND, "source": source_url, "name": name,
-                "thread": self.thread.name, "chunk": i, "imported_at": now,
-                "origin": "scripture", "work": passage.work.id(),
-                "translation": passage.translation, "reference": passage.reference,
-            });
-            if let Ok(id) = self.store.raw().add_document(meta, chunk.as_bytes()) {
-                doc_ids.push(id.to_string());
-            }
-        }
-        let mut imports_store = imports::Imports::load(&self.layout);
-        if let Some(old) = imports_store.sources.get(&name) {
-            for id in &old.doc_ids {
-                if let Ok(u) = uuid::Uuid::parse_str(id) {
-                    let _ = self.store.raw().delete_document(u);
-                }
-            }
-        }
-        let chunks_n = doc_ids.len();
-        imports_store.sources.insert(
-            name.clone(),
-            imports::ImportedSource {
-                name: name.clone(),
-                path: source_url.clone(),
-                doc_ids,
-                thread: self.thread.name.clone(),
-                imported_at: now,
-                chunks: chunks_n,
-            },
+        let (chunks_n, saved) = imports::ingest_chunks(
+            &self.layout,
+            &self.store,
+            &imports::IngestSpec { name: &name, source: &source_url, thread: &self.thread.name, imported_at: &now },
+            serde_json::json!({ "origin": "scripture", "work": passage.work.id(), "translation": passage.translation, "reference": passage.reference }),
+            &chunks,
         );
-        let _ = imports_store.save(&self.layout);
 
         // Auto-cite under the work's stable key so loci group in the Index Locorum.
         let mut cite_note = String::new();
@@ -3301,6 +3444,10 @@ impl ResearchApp {
         self.chat_scroll = 0;
         self.status_message =
             Some(format!("✓ {}: {chunks_n} chunk(s) from `{}`", passage.work.id(), passage.reference));
+        if let Err(e) = &saved {
+            // The embed failed: nothing was added and the earlier copy stands.
+            self.status_message = Some(format!("⚠ {e:#}"));
+        }
     }
 
     /// Drain the in-flight Wikidata fetch; on success, show the structured entity.
@@ -3515,6 +3662,291 @@ impl ResearchApp {
                     Some(format!("{ident} — /fact to record (auto-cites to Sources)"));
             }
             Err(e) => self.status_message = Some(format!("scholarly: {e}")),
+        }
+    }
+
+    /// 3.25 READ-A — `/fulltext [target]`: fetch a paper's open-access copy and
+    /// ingest it. Bare → the last paper an `/openalex` / `/arxiv` turn showed.
+    fn start_fulltext(&mut self, target: String) {
+        if self.fulltext_state.is_some() {
+            self.status_message = Some("a full-text fetch is already running".to_string());
+            return;
+        }
+        if !super::scholarly::available(&self.cfg.research.scholarly) {
+            self.status_message = Some("scholarly sources disabled (research.scholarly.enabled)".to_string());
+            return;
+        }
+        let mut target = target.trim().to_string();
+        if target.is_empty() {
+            // The paper's own id, so the bare form never re-searches by title.
+            if let Some(p) = self.chat_history.iter().rev().find_map(|t| t.paper.as_ref()) {
+                target = if p.source == "arxiv" { format!("arxiv:{}", p.id) } else { p.id.clone() };
+            }
+        }
+        if target.is_empty() {
+            self.status_message =
+                Some("usage: /fulltext <doi | W-id | arXiv id | title>  (bare: the last /openalex or /arxiv paper)".to_string());
+            return;
+        }
+        let (cfg, root, t) = (self.cfg.research.scholarly.clone(), self.layout.root.clone(), target.clone());
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let _ = tx.send(super::fulltext::acquire(cfg, root, t).await);
+        });
+        self.fulltext_state = Some(FulltextState { rx, target });
+        self.status_message = Some("Looking for an open-access copy…".to_string());
+    }
+
+    /// 3.25 READ-C — `/claims [source] [--section S] [--max N] [--dry-run]`:
+    /// read a full-text or library paper into candidate facts, one provider
+    /// call per section, stopping at `--max` or the session budget. Bare →
+    /// the paper the last answer was grounded on, else the last `/fulltext`.
+    fn start_claims(&mut self, arg: &str) {
+        if self.claims.is_some() || self.answer_in_flight() {
+            self.status_message = Some("a response is already in flight".to_string());
+            return;
+        }
+        let (mut source, section, max, dry_run) = match super::claims::parse_args(arg) {
+            Ok(v) => v,
+            Err(why) => {
+                self.status_message =
+                    Some(format!("{why} — usage: /claims <source | doi | arXiv id> [--section S] [--max N] [--dry-run]"));
+                return;
+            }
+        };
+        if source.is_empty() {
+            for t in self.chat_history.iter().rev() {
+                if let Some(h) = t.grounding.first().filter(|h| matches!(h.origin.as_str(), "fulltext" | "library")) {
+                    source = h.name.clone();
+                    break;
+                }
+                if let Some(p) = &t.paper {
+                    source = super::fulltext::source_name(p);
+                    break;
+                }
+            }
+        }
+        if source.is_empty() {
+            self.status_message = Some(
+                "usage: /claims <source | doi | arXiv id> [--section S] [--max N] [--dry-run]  (bare: the last paper)".to_string(),
+            );
+            return;
+        }
+        let plan = match super::claims::plan(
+            &self.layout,
+            &self.store,
+            &source,
+            section.as_deref(),
+            max.unwrap_or(super::claims::DEFAULT_MAX),
+        ) {
+            Ok(p) => p,
+            Err(e) => {
+                self.status_message = Some(format!("/claims: {e}"));
+                return;
+            }
+        };
+        let plan_text = super::claims::render_plan(&plan);
+        let prompt = format!("/claims {}", plan.paper.name);
+        if dry_run {
+            self.chat_history.push(ChatTurn::with_response(format!("{prompt} --dry-run"), plan_text));
+            self.chat_scroll = 0;
+            self.status_message = Some(format!("dry run — {} call(s) would be made, nothing changed", plan.calls()));
+            return;
+        }
+        let mut preview = ChatTurn::new(prompt);
+        preview.response = plan_text;
+        preview.streaming = true;
+        self.chat_history.push(preview);
+        self.chat_scroll = 0;
+        let preview_idx = self.chat_history.len() - 1;
+        self.claims = Some(ClaimsState {
+            plan,
+            next: 0,
+            rows: Vec::new(),
+            seen: Default::default(),
+            preview_idx,
+            call: None,
+        });
+        self.advance_claims(None);
+    }
+
+    /// Start the next section's call, or finish: the plan or `--max` is
+    /// exhausted, the session budget is passed, or `stopped` names a failure.
+    fn advance_claims(&mut self, stopped: Option<String>) {
+        let budget = self.cfg.research.session_budget_warn;
+        let cost = self.session_cost;
+        let stopped = stopped.or_else(|| {
+            (budget > 0.0 && cost > budget)
+                .then(|| format!("session cost ~${cost:.3} passed the ${budget:.2} budget note (research.session_budget_warn)"))
+        });
+        let Some(st) = self.claims.as_ref() else { return };
+        if stopped.is_some() || st.next >= st.plan.calls() {
+            self.finish_claims(stopped);
+            return;
+        }
+        let ai = match crate::ai::AiClient::from_config(&self.cfg.llm) {
+            Ok(a) => a,
+            Err(e) => return self.finish_claims(Some(format!("no LLM provider: {e}"))),
+        };
+        let (model, _env) = match ai.resolve_provider(&self.cfg.llm, None) {
+            Ok(m) => m,
+            Err(e) => return self.finish_claims(Some(format!("provider: {e}"))),
+        };
+        let (lang, _note) = crate::prose::resolve_prose_language(None, &self.cfg.language);
+        let language = super::extract::language_name(&lang);
+        let Some(st) = self.claims.as_mut() else { return };
+        let idx = st.next;
+        st.next += 1;
+        let sec = &st.plan.sections[idx];
+        let (system, user) = super::claims::prompts(&st.plan.paper, sec, language);
+        let rx = spawn_chat_stream(ai.client.clone(), model.to_string(), Some(system), Vec::new(), user.clone(), llm::CATEGORY);
+        self.status_message = Some(format!("claims: {}/{} — § {}", idx + 1, st.plan.calls(), sec.label));
+        st.call = Some(ClaimsCall { rx, buf: String::new(), model: model.to_string(), user, section: idx });
+    }
+
+    /// Drain the call under way; on completion parse, insert, report the row
+    /// and start the next section. A stream error stops the run.
+    fn poll_claims(&mut self) {
+        let Some(ClaimsCall { rx, buf, .. }) = self.claims.as_mut().and_then(|s| s.call.as_mut()) else { return };
+        let mut done = None;
+        let mut failed = None;
+        loop {
+            match rx.try_recv() {
+                Ok(StreamMsg::Token(t)) => buf.push_str(&t),
+                Ok(StreamMsg::Done(u)) => {
+                    done = Some(u);
+                    break;
+                }
+                Ok(StreamMsg::Error(e)) => {
+                    failed = Some(e);
+                    break;
+                }
+                Err(mpsc::error::TryRecvError::Disconnected) => {
+                    failed = Some("the stream closed".to_string());
+                    break;
+                }
+                Err(mpsc::error::TryRecvError::Empty) => break,
+            }
+        }
+        if let Some(why) = failed {
+            let label = self
+                .claims
+                .as_mut()
+                .and_then(|s| s.call.take().map(|c| s.plan.sections[c.section].label.clone()))
+                .unwrap_or_default();
+            self.finish_claims(Some(format!("provider failed on § {label}: {why}")));
+            return;
+        }
+        let Some(usage) = done else { return };
+        let Some(st) = self.claims.as_mut() else { return };
+        let Some(call) = st.call.take() else { return };
+        let (cost, exact) = llm::cost_for(&self.cfg.cost, &call.model, usage, &call.user, &call.buf);
+        self.session_cost += cost;
+        self.session_cost_exact &= exact;
+        let sec = st.plan.sections[call.section].clone();
+        let found = super::claims::parse_claims(&call.buf, &sec);
+        let row = super::claims::insert_claims(&self.layout, &self.cfg, &self.store, &st.plan, &sec, &found, &mut st.seen);
+        let line = super::claims::render_row(&row);
+        let inserted = !row.inserted.is_empty();
+        st.rows.push(row);
+        let idx = st.preview_idx;
+        if let Some(t) = self.chat_history.get_mut(idx) {
+            t.response.push_str(&line);
+        }
+        // The facts are in the store now: a `/fact` confirmed or a `/review`
+        // opened before the run ends must see them (and the paper's chapter).
+        if inserted {
+            self.reload_hierarchy();
+            self.fact_provenance = super::provenance::Provenance::load(&self.layout);
+        }
+        self.advance_claims(None);
+    }
+
+    /// Replace the `/claims` preview with the report.
+    fn finish_claims(&mut self, stopped: Option<String>) {
+        let Some(st) = self.claims.take() else { return };
+        let report = super::claims::render_report(&st.plan, &st.rows, stopped.as_deref());
+        let t = super::claims::tally(&st.plan, &st.rows);
+        match self.chat_history.get_mut(st.preview_idx) {
+            Some(turn) => {
+                turn.response = report;
+                turn.streaming = false;
+            }
+            None => self.chat_history.push(ChatTurn::with_response(format!("/claims {}", st.plan.paper.name), report)),
+        }
+        self.chat_scroll = 0;
+        // Always: the paper's chapter may have been created even when every
+        // paragraph insert failed.
+        self.reload_hierarchy();
+        self.fact_provenance = super::provenance::Provenance::load(&self.layout);
+        self.status_message = Some(match stopped {
+            Some(why) => format!("claims: {} new, {} already in Facts — stopped: {why}", t.inserted, t.duplicates),
+            None => format!("✓ claims: {} new fact(s), {} already in Facts — /review them", t.inserted, t.duplicates),
+        });
+        self.maybe_warn_budget();
+    }
+
+    /// Drain the in-flight `/fulltext`; ingest the text, or report a closed work.
+    fn poll_fulltext(&mut self) {
+        use super::fulltext::{self, Acquired};
+        let Some(st) = self.fulltext_state.as_mut() else { return };
+        let result = match st.rx.try_recv() {
+            Ok(r) => r,
+            Err(mpsc::error::TryRecvError::Empty) => return,
+            Err(mpsc::error::TryRecvError::Disconnected) => {
+                self.fulltext_state = None;
+                self.status_message = Some("fulltext: request cancelled".to_string());
+                return;
+            }
+        };
+        let FulltextState { target, .. } = self.fulltext_state.take().unwrap();
+        let prompt = format!("/fulltext {target}");
+        match result {
+            Err(e) => self.status_message = Some(format!("fulltext: {e}")),
+            Ok(Acquired::Closed(p)) => {
+                let mut turn = ChatTurn::with_response(prompt, fulltext::render_closed(&p));
+                turn.sources = vec![format!("{} {}", p.source, p.cite_detail())];
+                self.status_message = Some(format!("{} — no open-access copy; nothing fetched", p.cite_detail()));
+                turn.paper = Some(p);
+                self.chat_history.push(turn);
+                self.chat_scroll = 0;
+            }
+            Ok(Acquired::Read(f)) => {
+                match fulltext::ingest(&self.layout, &self.cfg, &self.store, &self.thread.name, &f) {
+                    Ok(ing) => {
+                        if ing.cite_new {
+                            self.reload_hierarchy();
+                        }
+                        let mut turn = ChatTurn::with_response(prompt, fulltext::render_read(&f, &ing));
+                        turn.sources = vec![format!("{} {}", f.paper.source, f.paper.cite_detail())];
+                        turn.paper = Some(f.paper.clone());
+                        self.chat_history.push(turn);
+                        self.chat_scroll = 0;
+                        self.status_message =
+                            Some(format!("✓ full text: {} chunk(s) from `{}`", ing.chunks, f.paper.title));
+                    }
+                    Err(e) => self.status_message = Some(format!("fulltext: {e}")),
+                }
+            }
+        }
+    }
+
+    /// READ-D — read the Zotero library (read-only, immutable) into the Sources
+    /// book and the corpus. Synchronous, as a folder `/import` is: embedding
+    /// goes through the store this screen owns.
+    fn run_import_zotero(&mut self, rest: &str) {
+        let (path, collection, dry_run) = super::zotero::parse_args(rest);
+        let result = super::zotero::resolve_db_path(path.as_deref()).and_then(|db| {
+            super::zotero::import(&self.layout, &self.cfg, &self.store, &db, collection.as_deref(), dry_run)
+        });
+        match result {
+            Ok(rep) => {
+                if !dry_run {
+                    self.reload_hierarchy();
+                }
+                self.status_message = Some(super::zotero::status_line(&rep));
+            }
+            Err(e) => self.status_message = Some(format!("zotero: {e}")),
         }
     }
 
@@ -3750,6 +4182,8 @@ impl ResearchApp {
                     thread: self.thread.name.clone(),
                     imported_at: now.clone(),
                     chunks: chunks_n,
+                    mtime: None,
+                    identity: String::new(),
                 },
             );
         }
@@ -3871,6 +4305,7 @@ impl ResearchApp {
             origin: "promoted".to_string(),
             query: String::new(),
             detail: note_path.clone(),
+            ..Default::default()
         };
         self.start_extraction_from(TargetBook::Facts, text, None, path, "/promote", prov);
     }
@@ -4942,7 +5377,7 @@ impl ResearchApp {
             }
         };
 
-        let (rag, sources) = super::rag::build_context(
+        let (rag, sources, grounding) = super::rag::build_context(
             &self.store,
             &self.cfg,
             &self.hierarchy,
@@ -4965,6 +5400,7 @@ impl ResearchApp {
         turn.streaming = true;
         turn.model = model.to_string();
         turn.sources = sources;
+        turn.grounding = grounding;
         self.chat_history.push(turn);
         let turn_idx = self.chat_history.len() - 1;
         self.chat_scroll = 0;
@@ -5179,7 +5615,7 @@ impl ResearchApp {
 
         // R-P8 / R2-B — assemble RAG context (pins + Facts + imported sources),
         // gated by mode; `sources` names the imported docs that grounded it.
-        let (rag, sources) = super::rag::build_context(
+        let (rag, sources, grounding) = super::rag::build_context(
             &self.store,
             &self.cfg,
             &self.hierarchy,
@@ -5194,6 +5630,7 @@ impl ResearchApp {
         turn.streaming = true;
         turn.model = model.to_string();
         turn.sources = sources;
+        turn.grounding = grounding;
         self.chat_history.push(turn);
         self.streaming_turn = Some(self.chat_history.len() - 1);
 
@@ -5488,25 +5925,30 @@ impl ResearchApp {
         // (R2-B); else `model`, from the originating research query.
         let prov = if last.computed {
             // R4-D — carry the `world:<path>` citation when the calc read World facts.
-            ProvMeta { origin: "computed".to_string(), query, detail: last.world_detail.clone() }
+            ProvMeta { origin: "computed".to_string(), query, detail: last.world_detail.clone(), ..Default::default() }
         } else if last.simulation {
             // R3-C — the project's own deterministic World simulation; gate skipped.
-            ProvMeta { origin: "simulation".to_string(), query, detail: last.sources.join(", ") }
+            ProvMeta { origin: "simulation".to_string(), query, detail: last.sources.join(", "), ..Default::default() }
         } else if let Some(qid) = last.wikidata.clone() {
             // R3-A — structured Wikidata triple, cited by Q-ID; gate skipped.
-            ProvMeta { origin: "wikidata".to_string(), query, detail: qid }
+            ProvMeta { origin: "wikidata".to_string(), query, detail: qid, ..Default::default() }
         } else if let Some(id) = last.geonames.clone() {
             // RESRCH-6-lite — structured GeoNames place, cited by id; gate skipped.
-            ProvMeta { origin: "geonames".to_string(), query, detail: id }
+            ProvMeta { origin: "geonames".to_string(), query, detail: id, ..Default::default() }
         } else if let Some(paper) = &last.paper {
             // R3-B — scholarly paper; gate skipped, auto-cites to Sources on insert.
-            ProvMeta { origin: paper.source.to_string(), query, detail: paper.cite_detail() }
+            ProvMeta { origin: paper.source.to_string(), query, detail: paper.cite_detail(), ..Default::default() }
         } else if last.web_grounded {
-            ProvMeta { origin: "web".to_string(), query, detail: last.sources.join(", ") }
+            ProvMeta { origin: "web".to_string(), query, detail: last.sources.join(", "), ..Default::default() }
         } else if last.sources.is_empty() {
-            ProvMeta { origin: "model".to_string(), query, detail: String::new() }
+            ProvMeta { origin: "model".to_string(), query, detail: String::new(), ..Default::default() }
+        } else if let Some((origin, detail, locus, section)) = super::rag::single_paper_locus(&last.grounding) {
+            // READ-B (D3) — every passage came from one paper's text (fetched,
+            // or READ-D the author's Zotero copy): cite the paper (so the
+            // export resolves its Sources key) and the page.
+            ProvMeta { origin: origin.to_string(), query, detail, locus, section }
         } else {
-            ProvMeta { origin: "document".to_string(), query, detail: last.sources.join(", ") }
+            ProvMeta { origin: "document".to_string(), query, detail: last.sources.join(", "), ..Default::default() }
         };
         self.pending_cite = cite;
         self.start_extraction_from(book, research, prompt, path, command_name, prov);
@@ -5861,7 +6303,7 @@ impl ResearchApp {
         // is the gate; otherwise the single-source web check (WC-P3). Both run
         // async (spawn + poll-drain) and require a second confirm on a weak verdict.
         let origin = self.confirmation.as_ref().map(|c| c.prov.origin.clone()).unwrap_or_default();
-        let needs_gate = matches!(origin.as_str(), "model" | "web" | "document");
+        let needs_gate = matches!(origin.as_str(), "model" | "web" | "document" | "fulltext" | "library");
         let fc_done = self.confirmation.as_ref().is_some_and(|c| c.fc_checked);
         if needs_gate && !fc_done {
             let structured_available = super::wikidata::available(&self.cfg.research.wikidata)
@@ -5939,7 +6381,8 @@ impl ResearchApp {
                             &c.prov.query,
                             &self.thread.name,
                             now2,
-                        ),
+                        )
+                        .with_locus(&c.prov.locus, &c.prov.section),
                     ) {
                         prov_note = format!("  · provenance not recorded: {e}");
                     }
@@ -6500,7 +6943,8 @@ impl ResearchApp {
         let mut items = Vec::new();
         for f in facts {
             let rec = self.fact_provenance.for_node(&f.id.to_string());
-            let is_agentic = rec.map(|r| r.thread == "agentic").unwrap_or(false);
+            // 3.25 READ-C — `/claims` facts are untrusted too (D4).
+            let is_agentic = rec.is_some_and(|r| r.thread == "agentic" || r.thread == super::claims::THREAD);
             if !is_agentic {
                 continue;
             }
@@ -6514,7 +6958,7 @@ impl ResearchApp {
             items.push(ReviewItem { id: f.id, text: f.text, source, in_contradiction });
         }
         if items.is_empty() {
-            self.status_message = Some("✓ nothing to review — no untrusted agentic facts".to_string());
+            self.status_message = Some("✓ nothing to review — no untrusted agentic or /claims facts".to_string());
             return;
         }
         let n = items.len();
@@ -7360,7 +7804,7 @@ fn embed_source_file(layout: &ProjectLayout, cfg: &Config, store: &Store, p: &st
     let chunks_n = doc_ids.len();
     imports_store.sources.insert(
         name.clone(),
-        imports::ImportedSource { name, path: abs, doc_ids, thread: String::new(), imported_at: now, chunks: chunks_n },
+        imports::ImportedSource { name, path: abs, doc_ids, thread: String::new(), imported_at: now, chunks: chunks_n, mtime: None, identity: String::new() },
     );
     imports_store.save(layout)?;
     Ok(chunks_n)
@@ -7422,31 +7866,14 @@ pub(crate) fn gutenberg_cli(layout: &ProjectLayout, cfg: &Config, store: &Store,
     };
     let source_url = format!("https://www.gutenberg.org/ebooks/{}", book.id);
     let now = chrono::Utc::now().to_rfc3339();
-    let mut doc_ids = Vec::new();
-    for (i, chunk) in chunks.iter().enumerate() {
-        let meta = serde_json::json!({
-            "kind": imports::SOURCE_KIND, "source": source_url, "name": name,
-            "thread": "", "chunk": i, "imported_at": now, "origin": "gutenberg", "title": book.title,
-        });
-        // BUG-6 — record successes, save the sidecar regardless (no orphans).
-        if let Ok(id) = store.raw().add_document(meta, chunk.as_bytes()) {
-            doc_ids.push(id.to_string());
-        }
-    }
-    let mut imports_store = imports::Imports::load(layout);
-    if let Some(old) = imports_store.sources.get(&name) {
-        for id in &old.doc_ids {
-            if let Ok(u) = uuid::Uuid::parse_str(id) {
-                let _ = store.raw().delete_document(u);
-            }
-        }
-    }
-    let chunks_n = doc_ids.len();
-    imports_store.sources.insert(
-        name.clone(),
-        imports::ImportedSource { name: name.clone(), path: source_url.clone(), doc_ids, thread: String::new(), imported_at: now, chunks: chunks_n },
+    let (chunks_n, saved) = imports::ingest_chunks(
+        layout,
+        store,
+        &imports::IngestSpec { name: &name, source: &source_url, thread: "", imported_at: &now },
+        serde_json::json!({ "origin": "gutenberg", "title": book.title }),
+        &chunks,
     );
-    imports_store.save(layout)?;
+    saved?;
     let mut cite = String::new();
     if cfg.research.gutenberg.auto_cite {
         let entry = book.to_bibentry();
@@ -7493,30 +7920,14 @@ pub(crate) fn archive_cli(layout: &ProjectLayout, cfg: &Config, store: &Store, q
     let name = format!("{} (IA:{})", item.title, item.identifier);
     let source_url = format!("https://archive.org/details/{}", item.identifier);
     let now = chrono::Utc::now().to_rfc3339();
-    let mut doc_ids = Vec::new();
-    for (i, chunk) in chunks.iter().enumerate() {
-        let meta = serde_json::json!({
-            "kind": imports::SOURCE_KIND, "source": source_url, "name": name,
-            "thread": "", "chunk": i, "imported_at": now, "origin": "archive", "title": item.title,
-        });
-        if let Ok(id) = store.raw().add_document(meta, chunk.as_bytes()) {
-            doc_ids.push(id.to_string());
-        }
-    }
-    let mut imports_store = imports::Imports::load(layout);
-    if let Some(old) = imports_store.sources.get(&name) {
-        for id in &old.doc_ids {
-            if let Ok(u) = uuid::Uuid::parse_str(id) {
-                let _ = store.raw().delete_document(u);
-            }
-        }
-    }
-    let chunks_n = doc_ids.len();
-    imports_store.sources.insert(
-        name.clone(),
-        imports::ImportedSource { name: name.clone(), path: source_url.clone(), doc_ids, thread: String::new(), imported_at: now, chunks: chunks_n },
+    let (chunks_n, saved) = imports::ingest_chunks(
+        layout,
+        store,
+        &imports::IngestSpec { name: &name, source: &source_url, thread: "", imported_at: &now },
+        serde_json::json!({ "origin": "archive", "title": item.title }),
+        &chunks,
     );
-    imports_store.save(layout)?;
+    saved?;
     let mut cite = String::new();
     if cfg.research.archive.auto_cite {
         let entry = item.to_bibentry();
@@ -7562,30 +7973,14 @@ pub(crate) fn wikisource_cli(layout: &ProjectLayout, cfg: &Config, store: &Store
     let name = format!("{} (WS:{})", page.title, page.lang);
     let source_url = page.url();
     let now = chrono::Utc::now().to_rfc3339();
-    let mut doc_ids = Vec::new();
-    for (i, chunk) in chunks.iter().enumerate() {
-        let meta = serde_json::json!({
-            "kind": imports::SOURCE_KIND, "source": source_url, "name": name,
-            "thread": "", "chunk": i, "imported_at": now, "origin": "wikisource", "title": page.title,
-        });
-        if let Ok(id) = store.raw().add_document(meta, chunk.as_bytes()) {
-            doc_ids.push(id.to_string());
-        }
-    }
-    let mut imports_store = imports::Imports::load(layout);
-    if let Some(old) = imports_store.sources.get(&name) {
-        for id in &old.doc_ids {
-            if let Ok(u) = uuid::Uuid::parse_str(id) {
-                let _ = store.raw().delete_document(u);
-            }
-        }
-    }
-    let chunks_n = doc_ids.len();
-    imports_store.sources.insert(
-        name.clone(),
-        imports::ImportedSource { name: name.clone(), path: source_url.clone(), doc_ids, thread: String::new(), imported_at: now, chunks: chunks_n },
+    let (chunks_n, saved) = imports::ingest_chunks(
+        layout,
+        store,
+        &imports::IngestSpec { name: &name, source: &source_url, thread: "", imported_at: &now },
+        serde_json::json!({ "origin": "wikisource", "title": page.title }),
+        &chunks,
     );
-    imports_store.save(layout)?;
+    saved?;
     let mut cite = String::new();
     if cfg.research.wikisource.auto_cite {
         let entry = page.to_bibentry();
@@ -7641,31 +8036,14 @@ pub(crate) fn scripture_cli(
     let name = passage.source_name();
     let source_url = passage.source_url.clone();
     let now = chrono::Utc::now().to_rfc3339();
-    let mut doc_ids = Vec::new();
-    for (i, chunk) in chunks.iter().enumerate() {
-        let meta = serde_json::json!({
-            "kind": imports::SOURCE_KIND, "source": source_url, "name": name,
-            "thread": "", "chunk": i, "imported_at": now, "origin": "scripture",
-            "work": passage.work.id(), "translation": passage.translation, "reference": passage.reference,
-        });
-        if let Ok(id) = store.raw().add_document(meta, chunk.as_bytes()) {
-            doc_ids.push(id.to_string());
-        }
-    }
-    let mut imports_store = imports::Imports::load(layout);
-    if let Some(old) = imports_store.sources.get(&name) {
-        for id in &old.doc_ids {
-            if let Ok(u) = uuid::Uuid::parse_str(id) {
-                let _ = store.raw().delete_document(u);
-            }
-        }
-    }
-    let chunks_n = doc_ids.len();
-    imports_store.sources.insert(
-        name.clone(),
-        imports::ImportedSource { name: name.clone(), path: source_url.clone(), doc_ids, thread: String::new(), imported_at: now, chunks: chunks_n },
+    let (chunks_n, saved) = imports::ingest_chunks(
+        layout,
+        store,
+        &imports::IngestSpec { name: &name, source: &source_url, thread: "", imported_at: &now },
+        serde_json::json!({ "origin": "scripture", "work": passage.work.id(), "translation": passage.translation, "reference": passage.reference }),
+        &chunks,
     );
-    imports_store.save(layout)?;
+    saved?;
     let mut cite = String::new();
     if cfg.research.scripture.auto_cite {
         let entry = passage.to_bibentry();

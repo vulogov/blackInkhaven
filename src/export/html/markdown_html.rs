@@ -20,9 +20,21 @@ pub fn escape_html(s: &str) -> String {
 
 /// A URL-safe slug for heading anchors.
 pub fn slugify(s: &str) -> String {
+    // A cite placeholder (U+E002 n U+E003, see `cites.rs`) is not part of the
+    // heading's name: its number would change whenever an earlier cite does.
+    let mut plain = String::with_capacity(s.len());
+    let mut in_cite = false;
+    for c in s.chars() {
+        match c {
+            '\u{E002}' => in_cite = true,
+            '\u{E003}' => in_cite = false,
+            c if !in_cite => plain.push(c),
+            _ => {}
+        }
+    }
     let mut out = String::new();
     let mut prev_dash = false;
-    for c in s.trim().chars() {
+    for c in plain.trim().chars() {
         if c.is_ascii_alphanumeric() {
             out.push(c.to_ascii_lowercase());
             prev_dash = false;

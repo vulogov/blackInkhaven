@@ -558,7 +558,10 @@ pub(crate) fn resolve_manuscript_paragraph(
 /// the entry's `note` as `"<source> <id>"`. Wikidata Q-ids, geonames ids and
 /// prose details match nothing — those facts have no bibliography entry.
 pub(crate) fn source_matchers(detail: &str) -> Option<(Option<String>, Option<String>)> {
-    let d = detail.trim();
+    // READ-B — the gates append ` · fact-check: …` / ` · triangulation: …` to a
+    // gated fact's detail; the identifier is what precedes the first ` · `
+    // (a DOI or provider id never contains one).
+    let d = detail.split(" · ").next().unwrap_or("").trim();
     if d.is_empty() {
         return None;
     }
@@ -1847,6 +1850,15 @@ mod tests {
         assert_eq!(source_matchers(""), None);
         assert_eq!(source_matchers("https://example.org/x"), None);
         assert_eq!(source_matchers("corroborated (was model)"), None);
+        // READ-B — a gate verdict appended after ` · ` does not hide the id.
+        assert_eq!(
+            source_matchers("doi:10.1000/ABC · fact-check: SUPPORTED"),
+            Some((Some("10.1000/abc".into()), None))
+        );
+        assert_eq!(
+            source_matchers("arxiv:1706.03762v7 · refutation: none"),
+            Some((None, Some("arxiv 1706.03762v7".into())))
+        );
     }
 
     #[test]

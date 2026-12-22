@@ -1187,8 +1187,10 @@ pub enum Command {
         "gutenberg", "archive", "wikisource", "bible", "quran", "bookofmormon", "contradict", "converge",
         "socrates", "report", "cite", "uncite", "used", "unsupported", "stale", "questions_from", "event",
         "about", "reindex_mentions", "deadsources", "drift", "anachronism", "check", "upgrade",
+        "zotero", "claims",
     ]))]
-    #[command(group = clap::ArgGroup::new("plan_modes").multiple(true).args(["drift", "upgrade"]))]
+    #[command(group = clap::ArgGroup::new("plan_modes").multiple(true).args(["drift", "upgrade", "zotero", "claims", "anachronism"]))]
+    #[command(group = clap::ArgGroup::new("max_modes").multiple(true).args(["upgrade", "claims", "deep", "fulltext"]))]
     Research {
         /// Open (or create) a named research thread. Without it: the thread
         /// picker (>1 thread) or the `default` thread (0–1).
@@ -1236,6 +1238,53 @@ pub enum Command {
         /// or topic. Writes to `--output` (default stdout).
         #[arg(long, value_name = "SEED")]
         snowball: Option<String>,
+        /// 3.25 READ-A — fetch the open-access full text of a paper (a DOI, an
+        /// OpenAlex W-id, an arXiv id, or a title), ingest it as a research
+        /// source and add it to the Sources book. A work with no open-access
+        /// copy is reported and nothing is fetched. Honours `--json`. Exits.
+        /// READ-F — bare, with `--snowball <seed>`: also read the open-access
+        /// neighbours (at most `--max`, default 5) and mark them in the report.
+        ///
+        /// A mode of its own, outside the `research_mode` group only so that the
+        /// bare form can join `--snowball`; it conflicts with every other mode.
+        #[arg(
+            long,
+            value_name = "DOI|W-ID|ARXIV|TITLE",
+            num_args = 0..=1,
+            default_missing_value = "",
+            conflicts_with_all = [
+                "list_threads", "export_thread", "import", "sync", "batch", "agentic", "bibliography",
+                "gutenberg", "archive", "wikisource", "bible", "quran", "bookofmormon", "contradict", "converge",
+                "socrates", "report", "cite", "uncite", "used", "unsupported", "stale", "questions_from", "event",
+                "about", "reindex_mentions", "deadsources", "drift", "anachronism", "check", "upgrade",
+                "zotero", "claims",
+            ]
+        )]
+        fulltext: Option<String>,
+        /// 3.25 READ-D — read the Zotero library (`zotero.sqlite`, or its data
+        /// directory; default `~/Zotero/zotero.sqlite`) read-only and immutable:
+        /// items become Sources entries (deduplicated by DOI, then cite key),
+        /// PDF attachments are read from disk by page and section into the
+        /// corpus (`origin: library`). Re-runs re-read only changed PDFs;
+        /// nothing is written to Zotero. Honours `--collection`, `--dry-run`,
+        /// `--json`. Exits.
+        #[arg(long, value_name = "PATH", num_args = 0..=1, default_missing_value = "")]
+        zotero: Option<String>,
+        /// 3.25 READ-C — read an ingested paper (from `--fulltext` or `--zotero`;
+        /// a source name, part of one, or its DOI / arXiv id) into candidate
+        /// facts: one provider call per section asks for its checkable claims
+        /// with their pages; they land in the Facts book under the paper's
+        /// chapter, untrusted (`/review`). Near-duplicates of existing facts are
+        /// skipped. Honours `--section`, `--max` (default 8 calls), `--dry-run`,
+        /// `--json`. Exits 2 when a provider failure stopped the run.
+        #[arg(long, value_name = "SOURCE")]
+        claims: Option<String>,
+        /// With `--claims`: read only this section and its sub-sections (`3`, `3.2`, `Methods`).
+        #[arg(long, value_name = "S", requires = "claims")]
+        section: Option<String>,
+        /// With `--zotero`: import only this collection (and its sub-collections).
+        #[arg(long, value_name = "NAME", requires = "zotero")]
+        collection: Option<String>,
         /// R2-F — with `--batch`, insert facts that clear `--confidence`
         /// (otherwise the report lists candidates only).
         #[arg(long)]
@@ -1304,7 +1353,8 @@ pub enum Command {
         /// `all`, a book, or a `book/chapter` path. Deterministic. Exits.
         #[arg(long, value_name = "BOOK|CHAPTER|all")]
         unsupported: Option<String>,
-        /// Machine-readable output for `--used` / `--unsupported`.
+        /// Machine-readable output for `--used` / `--unsupported` (and the
+        /// other modes that say they honour it).
         #[arg(long)]
         json: bool,
         /// 3.23 RESRCH-LOOP — the `/stale` report from the shell: `model` / `web`
@@ -1325,8 +1375,8 @@ pub enum Command {
         /// link the judge finds still supported.
         #[arg(long, requires = "drift")]
         auto_clear: bool,
-        /// With `--drift` / `--upgrade`: print the plan (what would be judged
-        /// and how many provider calls), make no call, change nothing.
+        /// With `--drift` / `--upgrade` / `--zotero` / `--claims` / `--anachronism`: print the plan
+        /// (what would be judged and how many provider calls), make no call, change nothing.
         #[arg(long, requires = "plan_modes")]
         dry_run: bool,
         /// 3.24 RESRCH-ANSWER — `/anachronism` from the shell: date every
@@ -1340,6 +1390,14 @@ pub enum Command {
         /// on a hit.
         #[arg(long, value_name = "BOOK|CHAPTER|all", num_args = 0..=1, default_missing_value = "all")]
         anachronism: Option<String>,
+        /// 3.25 READ-E — with `--anachronism`: one provider call per chapter
+        /// asks for the period-sensitive words the noun pass cannot know
+        /// (objects, materials, institutions, idioms), cached by the chapter's
+        /// text in `.inkhaven/anachronism-deep.json`; the words are then dated
+        /// like every other term. `--max N` caps the calls (default 12),
+        /// `--dry-run` prints the plan. Exits 2 when a provider call failed.
+        #[arg(long, requires = "anachronism")]
+        deep: bool,
         /// 3.24 RESRCH-ANSWER — the research health gate: six counts
         /// (unsupported paragraphs, stale links, aging facts, dead sources,
         /// open contradictions, anachronism hits) in one headless run, no
@@ -1379,8 +1437,11 @@ pub enum Command {
         /// scripts. Exits non-zero when a fact was contradicted.
         #[arg(long, value_name = "all|PATH", num_args = 0..=1, default_missing_value = "all")]
         upgrade: Option<String>,
-        /// With `--upgrade`: judge at most N facts this run (default 25).
-        #[arg(long, requires = "upgrade", value_name = "N")]
+        /// With `--upgrade`: judge at most N facts this run (default 25); with
+        /// `--claims`: read at most N sections (default 8); with `--anachronism
+        /// --deep`: at most N provider calls (default 12); with `--snowball
+        /// --fulltext`: read at most N open-access neighbours (default 5).
+        #[arg(long, requires = "max_modes", value_name = "N", value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
         max: Option<usize>,
         /// 3.23 RESRCH-LOOP — write a `--batch` questions file from the manuscript:
         /// one `Is it true that "<sentence>"?` per claim-bearing sentence under a
@@ -7502,6 +7563,11 @@ impl Cli {
                 batch,
                 agentic,
                 snowball,
+                fulltext,
+                zotero,
+                collection,
+                claims,
+                section,
                 auto_confirm,
                 confidence,
                 bibliography,
@@ -7534,6 +7600,7 @@ impl Cli {
                 auto_clear,
                 dry_run,
                 anachronism,
+                deep,
                 check,
                 probe,
                 aging_days,
@@ -7556,6 +7623,11 @@ impl Cli {
                     batch,
                     agentic,
                     snowball,
+                    fulltext,
+                    zotero,
+                    collection,
+                    claims,
+                    section,
                     auto_confirm,
                     confidence,
                     bibliography,
@@ -7588,6 +7660,7 @@ impl Cli {
                     auto_clear,
                     dry_run,
                     anachronism,
+                    deep,
                     check,
                     probe,
                     aging_days,
@@ -8008,6 +8081,11 @@ mod research_mode_tests {
         assert!(Cli::try_parse_from(["inkhaven", "research", "--anachronism"]).is_ok());
         assert!(Cli::try_parse_from(["inkhaven", "research", "--anachronism", "harbor/arrival", "--json"]).is_ok());
         assert!(Cli::try_parse_from(["inkhaven", "research", "--anachronism", "--drift"]).is_err());
+        // 3.25 READ-E — `--deep` (+ `--max`, `--dry-run`) rides on `--anachronism` only.
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--anachronism", "all", "--deep", "--max", "3", "--dry-run"]).is_ok());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--anachronism", "--dry-run"]).is_ok());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--deep"]).is_err());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--anachronism", "--max", "3"]).is_err(), "--max needs --deep here");
         assert!(Cli::try_parse_from(["inkhaven", "anachronism-list"]).is_ok());
         // 3.24 ANSWER-F — `--check` is a mode; its knobs need it.
         assert!(Cli::try_parse_from(["inkhaven", "research", "--check"]).is_ok());
@@ -8022,6 +8100,30 @@ mod research_mode_tests {
         assert!(Cli::try_parse_from(["inkhaven", "research", "--max", "5"]).is_err());
         assert!(Cli::try_parse_from(["inkhaven", "research", "--dry-run"]).is_err());
         assert!(Cli::try_parse_from(["inkhaven", "research", "--check", "--dry-run"]).is_err());
+        // 3.25 READ-A — `--fulltext` is a mode.
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--fulltext", "10.1000/xyz", "--json"]).is_ok());
+        // READ-F — the bare form joins `--snowball` (a value there is refused at
+        // dispatch); `--fulltext` still excludes every other mode.
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--snowball", "attention", "--fulltext", "--max", "3"]).is_ok());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--snowball", "attention", "--fulltext"]).is_ok());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--snowball", "attention", "--max", "3"]).is_err());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--fulltext", "x", "--batch", "q.txt"]).is_err());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--fulltext", "x", "--check"]).is_err());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--snowball", "x", "--batch", "q.txt"]).is_err());
+        // 3.25 READ-D — `--zotero [path]` is a mode; `--collection` needs it.
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--zotero"]).is_ok());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--zotero", "~/Zotero", "--collection", "Thesis", "--dry-run"]).is_ok());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--collection", "Thesis"]).is_err());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--zotero", "--fulltext", "x"]).is_err());
+        // 3.25 READ-C — `--claims` is a mode with `--section` / `--max` / `--dry-run`.
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--claims", "attention", "--section", "3", "--max", "2", "--dry-run", "--json"]).is_ok());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--section", "3"]).is_err());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--max", "3"]).is_err());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--upgrade", "--max", "3"]).is_ok());
+        // Stability pass — `--max 0` is a usage error for every mode.
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--upgrade", "--max", "0"]).is_err());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--claims", "x", "--max", "0"]).is_err());
+        assert!(Cli::try_parse_from(["inkhaven", "research", "--claims", "x", "--zotero"]).is_err());
     }
 }
 

@@ -76,7 +76,13 @@ the source closes with `#bibliography("sources.bib", …)` unless you
 placed one yourself; `typst compile` then resolves the citation.
 The HTML site has no footnotes, so `footnotes` and `endnotes` both
 become a superscript marker and a numbered **Notes** list at the end
-of each page. EPUB, `inkhaven docx` and `inkhaven manuscript` are
+of each page. On the site a `@key` the Sources book knows — in the
+prose or in a note — reads *(Quill 1848, p. 12)*, or `[3, p. 12]`
+with `docs.html.citation_style: numeric`, and links to its entry on a
+generated `bibliography.html` of the works the site cites; an unknown
+key stays visible as `[@key]` (3.25). In a Typst or PDF export with
+`endnotes`, each chapter gets its own Notes section even when two
+chapters share a title (3.25). EPUB, `inkhaven docx` and `inkhaven manuscript` are
 not touched by this flag. The TUI's `Ctrl+B O` extra formats and
 `Ctrl+V` markdown follow `export.citations`.
 

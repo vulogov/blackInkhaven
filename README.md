@@ -27,46 +27,45 @@ one HJSON line away.
 
 ![Inkhaven screenshot](screen.png)
 
-## Latest release · 3.24.0 — The Prose Answers Back
+## Latest release · 3.25.0 — The Corpus Reads the Paper
 
-3.24.0 makes the paragraph → fact link speak: read it in the editor, export
-it, keep it true, and let the dated corpus check the prose. No new
-dependency; minimum Rust 1.89:
+3.25.0 lets the corpus read papers, not just know of them: their open-access
+text, their pages and the author's own Zotero library. No new dependency;
+minimum Rust 1.89:
 
-- **The fact card** — `Ctrl+V =` opens the fact behind the open paragraph
-  as a card: its text, provenance, Sources `@key`, how it was cited and
-  whether the link is still in step with the prose; `Enter` jumps, `r`
-  re-cites, `u u` uncites. The tree marks cited paragraphs `◆` and
-  uncited claims `◇`.
-- **Cited facts leave with the prose** — `inkhaven export pdf --citations
-  footnotes|endnotes|keys` (or `export.citations`, off by default) attaches
-  each cited paragraph's facts as Typst footnotes, a `= Notes` section or
-  bare `@key`s with `sources.bib` written beside the output; Markdown,
-  DOCX, TeX and the HTML site carry them in their own idiom.
-- **A stale citation is judged, not just flagged** — `/drift` hands a
-  changed paragraph and its cited facts to the Confront judge; still
-  supported clears on confirm, contradicts records an edge and an Output
-  row that opens the card, silent proposes the uncite.
-- **The Timeline meets the world** — `/anachronism` dates every scene a
-  Timeline event covers, gathers its nouns (Glossary, places, phrases, a
-  curated technology list, Wikidata inception dates cached 90 days) and
-  reports the terms younger than the scene; `anachronism.hjson` and
-  `#anachronism-ok` suppress.
-- **One health gate** — `inkhaven research --check` counts unsupported
-  paragraphs, stale links, aging facts, dead sources, open contradictions
-  and anachronisms in one headless run with no provider call, and exits 1
-  only past a `--max-*` threshold — made for a pre-push hook.
-- **Every model fact re-grounded** — `/upgrade all` runs the structured
-  corroboration over the Facts book with a table of upgraded / no
-  corroboration / contradicted / skipped, capped by `--max` and the session
-  budget. A stability pass over everything new is in this release too.
+- **`/fulltext`**: give it a DOI, an OpenAlex id, an arXiv id or a title,
+  and it fetches the paper's legal open-access PDF (or HTML), caches it and
+  ingests it into the corpus. Only open access, with every hop checked; a
+  paywalled work is reported with its landing page and nothing is fetched.
+- **The fact remembers the page**: PDFs are chunked by page and section,
+  with printed page numbers recovered and the reference list dropped. A
+  fact taken from one paper records its page, so the export cites
+  `@key[p. 12]` and the fact card shows *p. 12 · § 3.2*.
+- **Your own Zotero library**: `/import zotero` reads `zotero.sqlite`
+  read-only, even while Zotero runs. Items become Sources entries
+  (deduplicated by DOI and key, optionally one `--collection`), and their
+  PDFs are read from disk with pages. Re-runs are idempotent, and nothing
+  is ever written back.
+- **`/claims`**: reads a paper section by section into candidate facts
+  with their pages. They wait in `/review`, and near-duplicates are
+  skipped. A plan, `--dry-run`, `--max` and the session budget bound the
+  cost.
+- **`/anachronism --deep`** asks the model, once per chapter (cached), for
+  period-sensitive nouns. A namesake filter keeps a person, a novel or a
+  disambiguation page from dating a glossary or place term.
+- **The HTML site cites**: `@key[p. 12]` renders as *(Quill 1848, p. 12)*,
+  linked to a generated bibliography page. Endnotes group by chapter id,
+  `--snowball --fulltext` reads the open-access neighbours, and
+  `research --check` counts facts that cite a DOI without a page.
+- **The store opens offline**: DuckDB's JSON extension is compiled in, and
+  extensions are never fetched at runtime. A stability pass over
+  everything new is in this release too.
 
-Read the full notes: [`Documentation/RELEASE_NOTES/3.24.0.md`](Documentation/RELEASE_NOTES/3.24.0.md).
-Behaviour changes are listed there under *Upgrade notes* (`Ctrl+V =` opens
-the card for a single fact, gregorian day 31 as the month's last day, the
-exit codes of the headless research runs, `--dry-run` on both plan modes);
-exports change only when `--citations` is asked for, and existing projects
-open unchanged.
+Read the full notes: [`Documentation/RELEASE_NOTES/3.25.0.md`](Documentation/RELEASE_NOTES/3.25.0.md).
+Behaviour changes are listed there under *Upgrade notes*: the HTML site's
+linked citations and bibliography page, `--max` of at least 1, the exit
+code of `--anachronism --deep`, and the `--fulltext` / `--snowball`
+pairing. Existing projects open unchanged.
 
 **Stable baseline · 3.0.0.** 3.0.0 remains the stable, maintained edition — the
 intelligence suite that watches, reads, and remembers itself (SEMNET → GRAPHMIND →
@@ -269,7 +268,9 @@ hardened surface. Every release's notes live under
   `--questions-from` / `--event` / `--about` / `--deadsources` — the
   research assistant's manuscript loop from the shell (3.23; `--json` on
   the readers, `--batch` and `--agentic` for headless runs); `--drift`,
-  `--anachronism`, `--upgrade` and the `--check` health gate (3.24).
+  `--anachronism`, `--upgrade` and the `--check` health gate (3.24);
+  `--fulltext`, `--zotero`, `--claims` and `--anachronism --deep` — reading
+  papers into the corpus with their pages (3.25).
 - `canon list` / `read` / `impact` / `why` / `history` / `log` / `graph` /
   `commit` / `ground` / `reground` / `compact` / `harvest` / `accept` / `discard`
   — the Canon Ledger from the shell (read = the ledger checked against the

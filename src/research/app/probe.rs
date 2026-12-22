@@ -109,7 +109,7 @@ fn confirmation(app: &mut ResearchApp, title: &str, body: &str) {
         target: None,
         field: ConfirmField::Title,
         command: "/fact \"probe\"".into(),
-        prov: ProvMeta { origin: "model".into(), query: "probe".into(), detail: String::new() },
+        prov: ProvMeta { origin: "model".into(), query: "probe".into(), detail: String::new(), ..Default::default() },
         dup_warning: None,
         dup_body: None,
         fc_checked: false,
