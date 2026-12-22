@@ -1,0 +1,239 @@
+# LANG-PROSE — The Language Lives in the Prose (3.26.0 track proposal)
+
+| | |
+|---|---|
+| **Status** | **Proposed 2026-12-22 for 3.26.0** · phases LP-A … LP-G · decisions D1–D6 open |
+| **Builds on** | LANG-1 (the ConLang suite: phonology, morphology, lexicon, Oracle, writing systems), LANG-2 (varieties, contact), LANG-3 (Tier-1 RBMT + translation memory), LANG-IMPROVE-1 (cached `LanguageModel`, multi-segment rules), LING-1 (the `inkhaven linguistic` companion, the Inner Linguist chat), TIMELINE (calendar, `linked_paragraphs`), RESRCH-ANSWER (`/anachronism` dating) |
+| **Theme** | The conlang suite is broad, with 104 `language` verbs, but it lives beside the manuscript, not in it. A conlang word in a chapter is checked only for phonotactics and only when the paragraph already contains a listed word. It cannot be glossed where it stands or typed in its script in the editor. It has no history the Timeline can check, and a passage cannot say which language it is in. The companion's chat says forms it never verifies. LANG-PROSE brings the language into the prose: the word under the cursor explains itself, an impossible inflection is flagged with the nearest real one, a passage carries its language through to the export, a scene dated before a sound change hears the older form, and the Inner Linguist checks what it says. Behind it, the rewrite engine gets the features every rule-heavy language needs. |
+| **New runtime crates** | **none**. Everything reuses `conlang::{parse, oracle, model, features, phonology::rewrite, writing::input, diachronic, variety}`, the Timeline `Calendar` and the existing provider path. No network. The LLM is used only in LP-F, which is the companion chat already. |
+
+## Grounding (verified against 3.26.0-dev at `d1e3bb91`)
+
+- **The rewrite engine is string-level.** `PatternAtom` is `Symbol(String) | Boundary`
+  (`conlang/types/allophony.rs:32`). A symbol is a declared class or a literal phoneme. `rhs` is
+  `Vec<String>` of literal segments. There is no feature matrix, no class-to-class output, no
+  optional or repeated atom, and no syllable or morpheme boundary. `apply_ordered` drops
+  `optional` rules from every derivation (`phonology/rewrite.rs:27`). A PHOIBLE-style feature
+  table already ships (`assets/linguistic/features.tsv`, `conlang::features::{features, value,
+  distance}`), but only the analysis verbs read it. The same engine runs allophony, diachronics,
+  varieties and tone sandhi, so any improvement reaches all four. `rewrite.rs` has no unit tests
+  of its own.
+- **The prose Oracle checks phonotactics only.** `oracle::scan_prose_with`
+  (`conlang/oracle.rs:224`) runs on a paragraph only if it contains a listed surface form. It
+  flags unlisted words that segment entirely into the inventory and break phonotactics, and it
+  deliberately leaves morphology to `scan-manuscript`. The editor calls it on save through the
+  cached model (`tui/app.rs:19993`). An older uncached path is still at `tui/app.rs:3652`.
+- **The analyser exists.** `parse::Analyzer::analyze(phon, surface) -> ParseReport`
+  (`conlang/parse.rs:148`) strips affixes back to a listed root and undoes reduplication and
+  ablaut by generate-and-test. It is built once per lexicon state (LI-2), and
+  `model::cached(store, h, book)` (`conlang/model.rs:401`) returns the shared
+  `Arc<LanguageModel>`.
+- **The editor reaches the conlang only through the side.**
+  - `:<lang>:` opens the dictionary picker (`tui/app.rs:21837`).
+  - `Ctrl+B Q` is AI translation, `Ctrl+B D` is RBMT + memory into the Output pane, and
+    `Ctrl+B X` is a read-only overview.
+  - Romanizing, glossing, glossed-text and script input are CLI-only. `writing::input`
+    (greedy longest-match transliteration) is called only from `cli/language/*` and Bund.
+- **Words carry an era; rules carry nothing.** `DictionaryEntry.era: Option<String>`
+  (`language_entry.rs:65`) is free-form, filtered in `lexicon/mod.rs:82` and printed in the
+  dictionary. It is never compared with anything. A `Diachronics` chain (`types/diachronic.rs`)
+  is an undated `proto → this language` sequence. A `Variety` has `axis: age` available but no
+  dates.
+- **The Timeline already dates paragraphs on any calendar.** `research::anachronism::plan`
+  builds paragraph and chapter spans from `linked_paragraphs` with `Calendar::year_of`. Only its
+  Wikidata stage needs `gregorian` (`real_world_calendar`). A fictional calendar dates scenes
+  just as well, and a conlang usually lives in a fictional world.
+- **The companion's chat is grounded on retrieval, not the model.** `LinguisticApp` retrieves
+  the top `RAG_TOP_N` (6) chunks of the language book (`linguistic/app.rs:318-333`), and its
+  system prompt asks the model not to invent forms. Nothing checks the forms it does produce.
+  The app never uses `LanguageModel` (0 references); its commands reload through the
+  `cli::language::load_*` loaders, and the corpus is cached for the session (`app.rs:618`).
+- **Translation ignores what the generator can do.** `syntax::Clause` has `negated`, `negator`,
+  `question` and `question_particle` (`conlang/syntax.rs:35-54`). The English analyser's
+  `EnglishClause` has no such fields, and `translate::mod.rs:360-367` builds the clause with
+  `..Default::default()`, so "I do not see the river" translates as affirmative. Translation
+  memory scans every pair on insert (`translate/memory.rs:146-171`).
+
+## Phases
+
+### LP-A — Rules that speak in features
+- **Feature atoms.** `[+voice -son]` and `[-cons +high]` match any phoneme whose
+  `features.tsv` row agrees. A class name and a literal still work, and every existing rule
+  string parses unchanged.
+- **Class-to-class outputs.** `p t k > b d g / V _ V` maps by position. `[-voice] > [+voice]`
+  maps each segment to the inventory phoneme that differs only in the named features
+  (`features::differing_features`). A rule with no such phoneme is an error at load time, not
+  a silent no-op.
+- **New atoms:**
+  - `(C)` optional and `C*` repeated in contexts.
+  - `$` syllable boundary, resolved through `phonology::syllable`.
+  - `+` morpheme boundary, carried by `morphology::paradigm` as an invisible segment and
+    stripped from the surface.
+  - `{a, e}` alternation.
+- **Direction and iteration.** `direction: rtl` and `iterative: true` per rule, defaulting to
+  today's single left-to-right pass.
+- **Optional rules become variants.** The canonical surface stays as today. `/syllabify`,
+  `language ipa`, the hover gloss (LP-B) and the dictionary list `variants:` produced by
+  optional rules, so an optional rule is no longer invisible.
+- **Rule-interaction report.** `inkhaven language rules [--chain allophony|diachronics|<variety>]
+  [--json]` runs the chain over the whole lexicon. For each rule it reports how many words it
+  touched, and which pairs **feed** (one rule creates the input of a later rule), **bleed**
+  (one destroys it), or **counter-feed** (the order hides a would-be input). It also lists the
+  rules that never fire. The companion gets `/rules`.
+- **Tests.** `rewrite.rs` gets its own suite: features, mappings, boundaries, RTL, iteration,
+  the 64× cap, and every SPE example in the module doc.
+
+### LP-B — The word under the cursor explains itself
+- **The hover gloss.** A chord on a word in the manuscript (D5) resolves it against every
+  language book in the project and shows a card. For a listed word the card holds its entry
+  (gloss, part of speech, era, etymology), its romanization and script form, and its IPA with
+  stress and the LP-A variants. For an inflected word, `Analyzer::analyze` gives the root, the
+  paradigm cell (`3SG.PST`) and a Leipzig gloss line. For an unlisted word the card shows the
+  phonotactic verdict. The card follows the fact card's pattern: `Enter` opens the entry in the
+  Language book, `p` shows the full paradigm, `Esc` closes.
+- **Gloss a passage.** The same chord on a selection builds an aligned interlinear block for
+  the whole passage: surface, segmentation, gloss, and a free line left empty. It goes to the
+  Output pane, and `i` inserts it under the paragraph as a `para:igt` block that `igt.rs`
+  already renders.
+- **Disambiguation.** A word in two language books shows both. A word that is also a common
+  word in the project's working language is shown only when the paragraph is a conlang context
+  (LP-D tag, or the existing listed-word guard).
+
+### LP-C — An impossible inflection is flagged
+- **Morphology on save.** `scan_prose_with` gains a second level. A word whose root resolves
+  (`Analyzer`) but whose affix sequence no paradigm cell produces, or which carries the wrong
+  ablaut grade or reduplication, is flagged *not a form of `<root>`*, with the nearest valid
+  form (edit distance over the paradigm's surfaces) and its cell. Under D3, a word with no
+  resolvable root stays phonotactics-only, as today.
+- **Agreement in prose (opt-in).** In a passage tagged with its language (LP-D), the existing
+  `check-agreement` Oracle runs over adjacent head–dependent pairs the analyser can label. Off
+  by default (`language.prose_agreement`), because prose word order is free.
+- **One path.** The uncached `scan_prose` call at `tui/app.rs:3652` moves onto the cached model,
+  so both save paths behave the same.
+- **Output rows.** `conlang_form` rows, anchored to the paragraph, open the LP-B card.
+  `inkhaven language scan-manuscript` reports the same findings headless and exits 1 on one
+  (for a pre-push hook beside `research --check`).
+
+### LP-D — A passage knows its language
+- **Language spans.** Prose can mark a span as being in a project language (markup under D1).
+  The mark is what lets LP-B, LP-C and LP-E skip the guesswork, and it is the end of the
+  "listed-word guard" for marked text.
+- **Script input in the editor.** While the cursor is inside a marked span, a toggle (D5) types
+  through `writing::input` for the span's language, so romanized keystrokes become the script.
+  A second toggle displays the span romanized or in script without changing the stored text.
+- **The export carries the language.** HTML and EPUB emit `lang` on the span (the language's
+  `iso_code`, or a private-use `x-<name>` tag when it has none), so screen readers switch voice
+  and hyphenation stays out of the conlang. Typst keeps the span's font from the language's
+  writing system. Markdown keeps the markup.
+- **Who speaks what.** Spans inside a character's attributed dialogue (`dialogue::attribute`)
+  count toward that character's language mix. The Characters roster and `language speakers`
+  show it, and a character whose declared proficiency is `none` speaking the language is
+  reported once per chapter. This was LANG-2's deferred code-switching, cut to what the prose
+  needs.
+
+### LP-E — Linguistic anachronism
+- **Dated history.** In the project's Timeline calendar, a diachronic rule and a variety gain
+  `since: <year | era>`, and a lexicon entry gains `attested: <year | era>` (with a range for
+  `until`). Named eras resolve to year ranges in an `eras` table in the language's Meta block
+  (D2), so the existing free-form `era` strings become meaningful without being rewritten.
+- **The language at a year.** `language at <year> <word | text>` derives a form as it stood
+  then. It applies the diachronic chain only up to the rules whose `since` precedes the year,
+  and the same for a variety's changes.
+- **The check.** `/anachronism --language` (TUI and `research --anachronism --language`) reuses
+  the Timeline dating in `anachronism::plan`, factored so that it does **not** require
+  `gregorian`: the Wikidata stage stays gregorian-only, while the language stage runs on any
+  calendar. It flags:
+  - a word attested after the scene, or one whose era is later;
+  - a surface form that already shows a sound change dated after the scene, with the expected
+    older form;
+  - a variety used before its `since`.
+  Allowlist, `#anachronism-ok` and exit codes are shared with `/anachronism`.
+- **Speakers by age (light).** A variety with `axis: age` and a `generation` offset gives the
+  form an older or younger speaker would use. It is shown in the hover card, not enforced.
+
+### LP-F — The Inner Linguist checks what it says
+- **Structured grounding.** The companion's chat receives a compact summary of the cached model
+  for the current language: inventory and classes, phonotactic constraints, stress rule,
+  paradigm cells with one example each, word order and alignment, and the rules by name. The
+  RAG chunks come after it. The size is capped (D4), and the cap is shown in the plan line.
+- **Verify every proposed form.** Each conlang word the reply contains (a token that segments
+  into the inventory or that the reply marks with `*…*` or a gloss line) goes through
+  `Analyzer::analyze` and `oracle::check_word`. A failing form is marked inline, `⚠ not a valid
+  form: …`, with the finding. Under D4 the companion may also send a single repair turn that
+  feeds the findings back.
+- **The companion on the cached model.** Every companion command reads `model::cached`. The
+  corpus cache is invalidated by the book stamp, so it can no longer go stale mid-session.
+- **Parity where it counts.** Companion commands `/paradigm`, `/gloss`, `/syllabify`,
+  `/romanize`, `/sentence`, `/harmony`, `/distribution`, `/sketch`, `/rules` (LP-A) and `/at
+  <year>` (LP-E), each a thin call into the existing CLI function, rendered in the Preview pane.
+
+### LP-G — Leftovers the suite owes
+- **Translation negation and questions.** `EnglishClause` gains `negated` and `question`
+  (`do/does/did not`, `n't`, `never`; a trailing `?` and auxiliary inversion). They are passed
+  into `Clause`, so the generator's negation and question strategies finally run on translated
+  text. `translate eval` gains negated and interrogative cases.
+- **Translation-memory index.** An exact-match hash and a token-bucket prefilter before the
+  cosine scan, which removes the O(n²) bulk insert.
+- **Tone is used.** `ToneSystem.kind` is validated (a contour system requires tone-bearing
+  units), and a lexical tone on an entry reaches its surface form and the hover card.
+- **Housekeeping.**
+  - The `linguistic/mod.rs` header still says metrics, typology and the Oracle "land in later
+    waves".
+  - The Index Verborum heading needs fr and es (`index_verborum.rs:148`).
+  - The `wordnet/fetch.rs:7` comment is stale.
+  - `types/` gets unit tests for tone, stress, constraint, template and romanization.
+
+## Dependency and cost posture
+- **No new crates, no network.** The feature table, the analyser, the Timeline calendar and
+  transliteration are already in the tree.
+- **LLM calls** only in LP-F, which is the companion chat that already exists. The optional
+  repair turn (D4) is at most one extra call per reply and is counted in the session cost.
+- **On-disk shape.** Optional `since` / `attested` / `until` / `eras` / `direction` / `iterative`
+  / `variants` fields, all serde defaults. Existing rules, entries and books open unchanged.
+  The new Output kind is `conlang_form`. The span markup (D1) is plain text in the paragraph.
+- **Performance.** The morphology check on save reuses the analyser built once per lexicon
+  state. The hover card is one `analyze` call. The rule-interaction report is O(rules ×
+  lexicon) and runs only on request.
+
+## Recommended order
+1. **LP-A**: the rule engine the others derive forms with (LP-E needs dated chains, LP-B the
+   variants).
+2. **LP-B**: the hover card, the surface every later phase reports into.
+3. **LP-C**: the morphology check, which opens the LP-B card.
+4. **LP-D**: language spans, which make B, C and E precise.
+5. **LP-E**: the headline feature, which needs A (dated chains) and D (spans).
+6. **LP-F**, then **LP-G**.
+
+## Decisions — open
+- **D1 — span markup.** Proposed: `#lang("kel")[…]` as a Typst function the export pipeline
+  defines (so Typst/PDF render it natively), shown in the editor with a faint language badge.
+  Alternative: a lightweight inline form `⟦kel: …⟧` converted on export. It is easier to type,
+  but it is a new syntax for every exporter and for the Typst checker.
+- **D2 — how dates are written.** Proposed: years in the project's Timeline calendar, plus
+  named eras that map to year ranges in the language's Meta block, so the existing
+  `era: third_age` entries gain meaning without edits. Alternative: years only, and `era`
+  stays a free label.
+- **D3 — strictness of the morphology check.** Proposed: flag only a word whose **root is
+  listed** and whose form no paradigm produces. An unknown root stays phonotactics-only, which
+  keeps false alarms near zero. Alternative: also flag unknown roots that look inflected
+  (affix-shaped edges). It catches more but is noisier.
+- **D4 — what the Inner Linguist does with a failing form.** Proposed: mark it inline and send
+  **one** automatic repair turn with the findings, counted in the session cost. Alternative:
+  mark only, with no extra call.
+- **D5 — chords.** `Ctrl+V` letters are all taken (RESRCH-LOOP D3), so the hover gloss needs a
+  new home. Proposed: `Ctrl+B ;` for the card and passage gloss, and `Ctrl+B '` for script
+  input and the display toggle inside a span. Both are to be confirmed against
+  `KEYBINDING.md` at build time.
+- **D6 — rule syntax.** Proposed: feature brackets, `( )`, `*`, `$`, `+` and `{ , }` inside
+  the existing SPE string, with a load-time error for anything ambiguous. Alternative: a
+  structured HJSON form for complex rules, keeping the string for simple ones.
+
+## Relationship to the other tracks
+LANG-1 built the language, LANG-2 put it in a society, LANG-3 translated it, and LING-1 gave
+it a companion. LANG-PROSE turns the suite toward the manuscript, the same move RESRCH-LOOP
+made for the research corpus: the tool stops being a reference beside the book and starts
+reading the book. It also closes LANG-2's deferred code-switching (as language spans) and
+LING-1's Inner Linguist (as the self-checking chat, not a separate database). Kept for later:
+the deferred W4–W5 analyses (lexicostatistics, colexification, paper mode, diffusion
+simulation) and the natural-language **shared lemmatizer** (ru/de/fr/es). The lemmatizer is the
+strongest candidate for its own track, pending a decision about data and its licence.
