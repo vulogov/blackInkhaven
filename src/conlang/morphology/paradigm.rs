@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::conlang::phonology::{allophony_eval, rewrite, syllable};
+use crate::conlang::phonology::{rewrite, syllable};
 use crate::conlang::types::morphology::{AffixPosition, MorphProcess, Morphology, ParadigmTemplate};
 use crate::conlang::types::phoneme::PhonemeKind;
 use crate::conlang::types::Phonology;
@@ -75,7 +75,7 @@ pub fn generate(
                 let gloss = (!m.gloss.is_empty()).then(|| m.gloss.clone());
                 match m.process {
                     Some(MorphProcess::Ablaut) => {
-                        stem = rewrite::apply_ordered(&stem, &m.rules, &phon.classes);
+                        stem = rewrite::apply_in(&stem, &m.rules, rewrite::Env::phonology(phon));
                         inner_gloss.extend(gloss);
                     }
                     Some(MorphProcess::Reduplication) => {
@@ -138,7 +138,18 @@ pub fn generate(
                 underlying.extend(segs);
             }
 
-            let surface = allophony_eval::surface_form(phon, &underlying);
+            // Morpheme boundaries between the chunks (LP-A `+`): rules can
+            // condition on them, and they come back moved through every
+            // insertion and deletion, so the surface re-segments even when
+            // allophony changed its length.
+            let mut bounds = vec![false; underlying.len() + 1];
+            let mut at = 0usize;
+            for (n, _) in chunks.iter().take(chunks.len().saturating_sub(1)) {
+                at += n;
+                bounds[at] = true;
+            }
+            let (surface, surface_bounds) =
+                rewrite::apply_marked(&underlying, &bounds, &phon.allophony, rewrite::Env::phonology(phon));
             let form = render(phon, &surface);
 
             let mut parts: Vec<String> =
@@ -147,17 +158,18 @@ pub fn generate(
             parts.extend(inner_gloss);
             parts.extend(suffixes.iter().filter(|m| !m.gloss.is_empty()).map(|m| m.gloss.clone()));
 
-            // Re-segment the surface at the chunk boundaries. Allophony that only
-            // rewrites segments in place preserves their positions, so the offsets
-            // still hold; if it inserted or deleted segments (length changed), the
-            // boundaries no longer align and we leave the segmentation empty.
-            let segments: Vec<MorphSeg> = if surface.len() == underlying.len() {
+            // Re-segment the surface at the carried boundaries. When a rule
+            // rewrote a span across a boundary (`a + i > e`), the boundary is
+            // gone, the pieces no longer line up with the glosses, and the
+            // segmentation is left empty.
+            let cuts: Vec<usize> = (1..surface.len()).filter(|&i| surface_bounds[i]).collect();
+            let segments: Vec<MorphSeg> = if cuts.len() + 1 == chunks.len() && !chunks.is_empty() {
                 let mut segs = Vec::with_capacity(chunks.len());
-                let mut off = 0usize;
-                for (n, gloss) in &chunks {
-                    let piece = &surface[off..off + n];
-                    segs.push(MorphSeg { surface: render(phon, piece), gloss: gloss.clone() });
-                    off += n;
+                let mut start = 0usize;
+                for (k, (_, gloss)) in chunks.iter().enumerate() {
+                    let end = cuts.get(k).copied().unwrap_or(surface.len());
+                    segs.push(MorphSeg { surface: render(phon, &surface[start..end]), gloss: gloss.clone() });
+                    start = end;
                 }
                 segs
             } else {

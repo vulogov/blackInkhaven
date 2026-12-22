@@ -48,6 +48,9 @@ pub(crate) struct IpaSurface {
     pub underlying: String,
     pub surface: String,
     pub romanized: String,
+    /// LP-A — the forms the optional rules produce (omitted when none).
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub variants: Vec<String>,
 }
 
 /// `language stress` — the syllables, which one carries primary stress, and
@@ -304,7 +307,7 @@ mod tests {
         let v = roundtrip(&vec![LanguageSummary { name: "Avesha".into(), entries: 12, grammar: 3, phonology: 1, samples: 0 }]);
         assert_eq!(v[0]["entries"], 12);
 
-        let v = roundtrip(&IpaSurface { word: "kaʃi".into(), underlying: "kaʃi".into(), surface: "kaʒi".into(), romanized: "kazhi".into() });
+        let v = roundtrip(&IpaSurface { word: "kaʃi".into(), underlying: "kaʃi".into(), surface: "kaʒi".into(), romanized: "kazhi".into(), variants: Vec::new() });
         assert_eq!(v["surface"], "kaʒi");
 
         let v = roundtrip(&StressedWord { word: "kata".into(), syllables: vec!["ka".into(), "ta".into()], stressed: Some(0), marked: "ˈka.ta".into() });

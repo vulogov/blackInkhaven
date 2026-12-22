@@ -175,16 +175,29 @@ pub(crate) fn ipa_surface(project: &Path, language: &str, word: &str, json: bool
                 .unwrap_or_else(|| ipa.clone())
         })
         .collect();
+    let variants: Vec<String> = crate::conlang::phonology::rewrite::variants(
+        &underlying,
+        &phonology.allophony,
+        crate::conlang::phonology::rewrite::Env::phonology(&phonology),
+    )
+    .iter()
+    .map(|v| v.join(""))
+    .collect();
     let shape = shapes::IpaSurface {
         word: word.to_string(),
         underlying: underlying.join(""),
         surface: surface.join(""),
         romanized,
+        variants,
     };
     emit(json, &shape, |s| {
         println!("underlying  /{}/", s.underlying);
         println!("surface     [{}]", s.surface);
         println!("romanized    {}", s.romanized);
+        if !s.variants.is_empty() {
+            let v: Vec<String> = s.variants.iter().map(|v| format!("[{v}]")).collect();
+            println!("variants     {}   (optional rules)", v.join(" ~ "));
+        }
     })
 }
 
@@ -206,6 +219,16 @@ pub(crate) fn syllabify_word(project: &Path, language: &str, word: &str, json: b
         .collect();
     emit(json, &syllables, |_| {
         println!("{}", crate::conlang::phonology::syllable::render(&phonology, &sylls));
+        // LP-A — the surface variants the optional allophony rules produce,
+        // syllabified the same way.
+        let env = crate::conlang::phonology::rewrite::Env::phonology(&phonology);
+        let surface = crate::conlang::phonology::allophony_eval::surface_form(&phonology, &seq);
+        for v in crate::conlang::phonology::rewrite::variants(&seq, &phonology.allophony, env) {
+            if v != surface {
+                let vs = crate::conlang::phonology::syllable::syllabify(&phonology, &v);
+                println!("  ~ [{}]   (optional rule)", crate::conlang::phonology::syllable::render(&phonology, &vs));
+            }
+        }
     })?;
     eprintln!(
         "{} → {} syllable(s), {} phoneme(s)",
@@ -274,6 +297,81 @@ pub(crate) fn generate_word(project: &Path, language: &str, role: &str, count: u
         language
     );
     Ok(())
+}
+
+/// 3.26 LANG-PROSE LP-A — the rule-interaction report over the lexicon.
+pub(crate) fn rule_interactions(project: &Path, language: &str, chain: &str, json: bool) -> Result<()> {
+    let report = rules_report(project, language, chain)?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).map_err(|e| Error::Store(format!("serialising the rule report: {e}")))?
+        );
+        return Ok(());
+    }
+    print!("{}", crate::conlang::rules::render_text(&report, language));
+    Ok(())
+}
+
+/// Build the rule report for `chain` from a project path.
+pub(crate) fn rules_report(project: &Path, language: &str, chain: &str) -> Result<crate::conlang::rules::Report> {
+    let (store, hierarchy, lang_book) = open_lang_book(project, language)?;
+    rules_report_for(&store, &hierarchy, &lang_book, language, chain)
+}
+
+/// Build the rule report for `chain` over an open store (the companion's
+/// `/rules` shares it; it holds the store already).
+pub(crate) fn rules_report_for(
+    store: &Store,
+    hierarchy: &Hierarchy,
+    lang_book: &crate::store::node::Node,
+    language: &str,
+    chain: &str,
+) -> Result<crate::conlang::rules::Report> {
+    use crate::conlang::phonology::rewrite::Env;
+
+    let phon = load_phonology(store, hierarchy, lang_book)?.ok_or_else(|| {
+        Error::Config(format!(
+            "language `{language}` has no phoneme block yet — add one under its `Phonology` chapter"
+        ))
+    })?;
+    let key = chain.trim().to_ascii_lowercase();
+    let (label, rules, words_phon, entries) = match key.as_str() {
+        "" | "allophony" => {
+            let entries = load_dictionary(store, hierarchy, lang_book)?;
+            ("allophony".to_string(), phon.allophony.clone(), phon.clone(), entries)
+        }
+        "diachronics" | "diachronic" | "history" => {
+            let dia = load_diachronics(store, hierarchy, lang_book)?.ok_or_else(|| {
+                Error::Config(format!("language `{language}` declares no `diachronics` block"))
+            })?;
+            let (proto_book, proto_phon, proto_name) =
+                super::diachronic::resolve_proto(store, hierarchy, &dia, language)?;
+            let entries = load_dictionary(store, hierarchy, &proto_book)?;
+            (format!("diachronics from {proto_name}"), dia.rules.clone(), proto_phon, entries)
+        }
+        _ => {
+            let vars = load_varieties(store, hierarchy, lang_book)?;
+            let v = vars.varieties.iter().find(|v| v.id.eq_ignore_ascii_case(chain.trim())).ok_or_else(|| {
+                let ids: Vec<&str> = vars.varieties.iter().map(|v| v.id.as_str()).collect();
+                Error::Config(format!(
+                    "`{chain}` is not a chain of `{language}` — use `allophony`, `diachronics`{}",
+                    if ids.is_empty() { String::new() } else { format!(" or a variety ({})", ids.join(", ")) }
+                ))
+            })?;
+            let entries = load_dictionary(store, hierarchy, lang_book)?;
+            (format!("variety {}", v.id), v.sound_changes.clone(), phon.clone(), entries)
+        }
+    };
+    let words: Vec<(String, Vec<String>)> = entries
+        .iter()
+        .filter(|e| !e.word.trim().is_empty())
+        .map(|e| (e.word.clone(), words_phon.segment(&e.word)))
+        .collect();
+    let render = |seq: &[String]| -> String {
+        seq.iter().map(|ipa| words_phon.phoneme(ipa).map(|p| p.grapheme().to_string()).unwrap_or_else(|| ipa.clone())).collect()
+    };
+    Ok(crate::conlang::rules::analyse(&label, &rules, &words, Env::phonology(&words_phon), &render))
 }
 
 #[cfg(test)]

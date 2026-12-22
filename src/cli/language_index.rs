@@ -19,7 +19,7 @@ pub const GROUPS: &[(&str, &[&str])] = &[
         "generate-lexicon", "derive-lexicon", "derive", "gaps", "audit", "stats", "scan-manuscript",
     ]),
     ("Phonology", &[
-        "generate-word", "syllabify", "ipa", "stress", "romanize", "tone", "scan", "trace",
+        "generate-word", "syllabify", "ipa", "stress", "romanize", "tone", "scan", "trace", "rules",
     ]),
     ("Morphology and syntax", &[
         "paradigm", "agree", "sentence", "relative", "complement", "coordinate", "gloss", "igt",

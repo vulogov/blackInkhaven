@@ -112,7 +112,7 @@ impl Analyzer {
                 if base.is_empty() {
                     continue;
                 }
-                let image = crate::conlang::phonology::rewrite::apply_ordered(&base, &m.rules, &phon.classes);
+                let image = crate::conlang::phonology::rewrite::apply_in(&base, &m.rules, crate::conlang::phonology::rewrite::Env::phonology(phon));
                 if image != base && !image.is_empty() {
                     ablaut_forms.entry(image).or_default().push((
                         render(phon, &base),

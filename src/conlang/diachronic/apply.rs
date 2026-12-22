@@ -14,7 +14,7 @@ use crate::language_entry::DictionaryEntry;
 /// graphemes. (A distinct daughter romanization is a later refinement.)
 pub fn derive_form(phon: &Phonology, rules: &[AllophonyRule], proto_form: &str) -> String {
     let seq = phon.segment(proto_form);
-    let out = rewrite::apply_ordered(&seq, rules, &phon.classes);
+    let out = rewrite::apply_in(&seq, rules, rewrite::Env::phonology(phon));
     out.iter()
         .map(|ipa| phon.phoneme(ipa).map(|p| p.grapheme()).unwrap_or(ipa.as_str()))
         .collect()

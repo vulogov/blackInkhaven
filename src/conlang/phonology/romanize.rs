@@ -125,7 +125,13 @@ fn peek_phoneme(table: &[(String, String)], text: &str) -> Option<String> {
 
 fn atom_matches(phon: &Phonology, atom: &PatternAtom, seg: &str) -> bool {
     match atom {
-        PatternAtom::Boundary => false,
+        PatternAtom::Boundary
+        | PatternAtom::Features(_)
+        | PatternAtom::Set(_)
+        | PatternAtom::Optional(_)
+        | PatternAtom::Repeat(_)
+        | PatternAtom::Syllable
+        | PatternAtom::Morpheme => false,
         PatternAtom::Symbol(s) => {
             if phon.classes.contains_key(s) {
                 phon.class_members(s).iter().any(|m| m == seg)

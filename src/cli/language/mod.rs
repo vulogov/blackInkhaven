@@ -175,6 +175,7 @@ pub fn run(project: &Path, cmd: LanguageCommand) -> Result<()> {
             count,
             json,
         } => generate_word(project, &language, &role, count as usize, json),
+        LanguageCommand::Rules { language, chain, json } => phonology::rule_interactions(project, &language, &chain, json),
         LanguageCommand::Syllabify { language, word, json } => {
             syllabify_word(project, &language, &word, json)
         }

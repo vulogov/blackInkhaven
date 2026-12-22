@@ -96,6 +96,12 @@ pub fn value(ipa: &str, feature: &str) -> Option<Feat> {
 // forthcoming feature-based verbs (`/naturalness`, `/distribution`) and are
 // exercised by the tests. Marked so the current single consumer doesn't warn.
 
+/// Every symbol in the matrix (the feature-change fallback when a rule runs
+/// without an inventory).
+pub fn symbols() -> impl Iterator<Item = &'static str> {
+    TABLE.keys().map(String::as_str)
+}
+
 /// Whether `ipa` is a known segment.
 #[allow(dead_code)]
 pub fn is_known(ipa: &str) -> bool {

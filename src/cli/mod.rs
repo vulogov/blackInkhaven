@@ -4265,6 +4265,22 @@ pub enum LanguageCommand {
         json: bool,
     },
 
+    /// 3.26 LANG-PROSE LP-A — how a rule chain's rules interact over the
+    /// lexicon: how many words each rule changes, which rules feed, bleed or
+    /// counter-feed one another, and which never fire. `--chain` picks
+    /// `allophony` (default), `diachronics` (the proto's lexicon through this
+    /// language's sound changes) or a variety id.
+    Rules {
+        /// Target language name (case-insensitive).
+        language: String,
+        /// `allophony`, `diachronics`, or a variety id.
+        #[arg(long, default_value = "allophony")]
+        chain: String,
+        /// Emit the report as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+
     /// LANG-1 P1.3 — derive the surface pronunciation of a word by applying
     /// the language's allophony rules to its underlying form.  Segments the
     /// word into phonemes, runs the ordered allophony rewrites

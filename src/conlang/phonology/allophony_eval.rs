@@ -14,7 +14,7 @@ use crate::conlang::types::Phonology;
 /// applying every non-optional allophony rule in order. Thin wrapper over
 /// the generic ordered-rewrite engine (shared with tone sandhi).
 pub fn surface_form(phon: &Phonology, underlying: &[String]) -> Vec<String> {
-    rewrite::apply_ordered(underlying, &phon.allophony, &phon.classes)
+    rewrite::apply_in(underlying, &phon.allophony, rewrite::Env::phonology(phon))
 }
 
 #[cfg(test)]
@@ -120,13 +120,13 @@ mod tests {
     fn affrication_t_to_t_s_emits_two_segments() {
         for rule in ["t > t s / _ i", "t > ts / _ i"] {
             let p = base(&[rule]);
-            assert_eq!(p.allophony[0].rhs, seq(&["t", "s"]), "{rule}: replacement resolved to two items");
+            assert_eq!(p.allophony[0].rhs_strings(), seq(&["t", "s"]), "{rule}: replacement resolved to two items");
             assert_eq!(surface_form(&p, &seq(&["t", "i"])), seq(&["t", "s", "i"]), "{rule}");
             assert_eq!(surface_form(&p, &seq(&["t", "a"])), seq(&["t", "a"]), "{rule}");
         }
         // A declared multi-character phoneme is one segment, not a sequence.
         let p = base(&["k > tʃ / _ i"]);
-        assert_eq!(p.allophony[0].rhs, seq(&["tʃ"]));
+        assert_eq!(p.allophony[0].rhs_strings(), seq(&["tʃ"]));
         assert_eq!(surface_form(&p, &seq(&["k", "i"])), seq(&["tʃ", "i"]));
     }
 

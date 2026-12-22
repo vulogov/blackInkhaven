@@ -23,7 +23,7 @@ pub mod tone;
 pub mod validate;
 pub mod variety;
 
-pub use allophony::{AllophonyRule, PatternAtom};
+pub use allophony::{AllophonyRule, Direction, FeatureSpec, PatternAtom, RhsAtom};
 pub use constraint::PhonotacticConstraint;
 pub use phoneme::{Phoneme, PhonemeKind};
 pub use romanization::RomanizationScheme;
@@ -335,15 +335,15 @@ mod tests {
         assert_eq!(p.allophony[0].lhs, vec![sym("a"), sym("i")]);
         assert_eq!(p.allophony[0].lhs, p.allophony[1].lhs);
         assert_eq!(p.allophony[0].rhs, p.allophony[1].rhs);
-        assert_eq!(p.allophony[2].rhs, vec!["t".to_string(), "s".to_string()]);
+        assert_eq!(p.allophony[2].rhs_strings(), vec!["t".to_string(), "s".to_string()]);
         assert_eq!(p.allophony[3].lhs, vec![sym("tʃ")]);
         // `ia` is a declared class (and also a cover `i a`): the class wins.
         assert_eq!(p.allophony[4].right, vec![sym("ia")]);
         // An unknown surface replacement is left as the author wrote it.
-        assert_eq!(p.allophony[5].rhs, vec!["x".to_string()]);
+        assert_eq!(p.allophony[5].rhs_strings(), vec!["x".to_string()]);
         let t = p.tone.as_ref().unwrap();
         assert_eq!(t.sandhi[0].lhs, vec![sym("3"), sym("3")]);
-        assert_eq!(t.sandhi[0].rhs, vec!["2".to_string(), "3".to_string()]);
+        assert_eq!(t.sandhi[0].rhs_strings(), vec!["2".to_string(), "3".to_string()]);
     }
 
     #[test]

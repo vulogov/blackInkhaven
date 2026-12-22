@@ -382,6 +382,25 @@ impl LinguisticApp {
         self.right = RightPane::Chat;
     }
 
+    /// `/rules [allophony | diachronics | <variety>]` — the LP-A rule
+    /// interaction report for the current language (no AI call).
+    fn run_rules(&mut self, chain: String) {
+        let chain = if chain.is_empty() { "allophony".to_string() } else { chain };
+        let prompt = format!("/rules {chain}");
+        let Some(book) = self.current_language_book().and_then(|id| self.hierarchy.get(id).cloned())
+        else {
+            self.push_error_turn(prompt, "select a language first".into());
+            return;
+        };
+        let response = match crate::cli::language::rules_report_for(&self.store, &self.hierarchy, &book, &book.title, &chain) {
+            Ok(report) => crate::conlang::rules::render_text(&report, &book.title),
+            Err(e) => format!("{e}"),
+        };
+        self.chat.push(Turn { prompt, response, streaming: false, scope: Some(book.title.clone()) });
+        self.chat_scroll = u16::MAX;
+        self.right = RightPane::Chat;
+    }
+
     /// `/parse <word>` — analyse a surface word into root + affixes, inline.
     fn run_parse(&mut self, word: String) {
         let prompt = format!("/parse {word}");
@@ -1161,6 +1180,8 @@ impl TuiHost for LinguisticApp {
                         self.run_hypotheses();
                     } else if let Some(hid) = q.strip_prefix("/hcheck ") {
                         self.run_hcheck(hid.trim().to_string());
+                    } else if q.trim_end() == "/rules" || q.starts_with("/rules ") {
+                        self.run_rules(q.trim_end().trim_start_matches("/rules").trim().to_string());
                     } else {
                         self.send_query(q);
                     }
@@ -1366,7 +1387,7 @@ impl LinguisticApp {
         let mut lines: Vec<Line> = Vec::new();
         if self.chat.is_empty() {
             lines.push(Line::from(Span::styled(
-                "Press i to ask; slash: /trace /parse /check /tree /clause /igt · /texts /settrans · /frequency /kwic /coll <word> · /hypotheses /hcheck <id>.",
+                "Press i to ask; slash: /trace /rules /parse /check /tree /clause /igt · /texts /settrans · /frequency /kwic /coll <word> · /hypotheses /hcheck <id>.",
                 Style::default().add_modifier(Modifier::DIM),
             )));
         }
@@ -1429,7 +1450,7 @@ impl LinguisticApp {
             Line::from(""),
             Line::from(Span::styled("  Prompt", Style::default().add_modifier(Modifier::BOLD))),
             Line::from("    i or /            open (Chat pane)   Enter send   Esc leave (text kept)"),
-            Line::from("    /trace <rule>  /parse <w>  /check <w>  /tree …  /clause …  /igt <sentence>"),
+            Line::from("    /trace <rule>  /rules [chain]  /parse <w>  /check <w>  /tree …  /clause …  /igt <s>"),
             Line::from("    /texts  /settrans <name> = <t>  /frequency  /kwic <w>  /coll <w>"),
             Line::from("    /hypotheses  /hcheck <id>     anything else asks the Inner Linguist"),
             Line::from(""),

@@ -145,21 +145,107 @@ fn ambiguous_split(vocab: &Vocabulary, what: &str, tok: &str, unit_noun: &str) -
     ))
 }
 
+/// LP-A — a feature matrix or a position-by-position mapping that cannot do
+/// what it says for part of the inventory: a segment with no feature row, a
+/// feature change with no inventory target, classes of unequal size. The
+/// engine leaves those segments unchanged; say so instead of staying silent.
+fn check_mapping(phon: &Phonology, location: &str, rule: &AllophonyRule, out: &mut Vec<Finding>) {
+    use crate::conlang::phonology::rewrite::{self, Env};
+    use crate::conlang::types::RhsAtom;
+
+    let env = Env::phonology(phon);
+    let inventory: Vec<&str> = phon.phonemes.iter().map(|p| p.ipa.as_str()).collect();
+    let unrowed: Vec<&str> =
+        inventory.iter().copied().filter(|p| rewrite::lenient_features(p).is_none()).collect();
+    let uses_features = rule
+        .lhs
+        .iter()
+        .chain(&rule.left)
+        .chain(&rule.right)
+        .any(|a| matches!(a, PatternAtom::Features(_)))
+        || rule.rhs.iter().any(|r| matches!(r, RhsAtom::Features(_)));
+    if uses_features && !unrowed.is_empty() {
+        out.push(finding(
+            Severity::Warning,
+            location,
+            format!(
+                "{} not in the feature table, so a `[±feature]` matrix never matches {}",
+                unrowed.join(", "),
+                if unrowed.len() == 1 { "it" } else { "them" }
+            ),
+        ));
+    }
+    if rule.rhs.len() != rule.lhs.len() {
+        return;
+    }
+    for (l, r) in rule.lhs.iter().zip(&rule.rhs) {
+        match r {
+            RhsAtom::Features(spec) => {
+                let stuck: Vec<&str> = inventory
+                    .iter()
+                    .copied()
+                    .filter(|p| rewrite::segment_matches(env, l, p))
+                    .filter(|p| rewrite::feature_change(env, p, spec).is_none())
+                    .collect();
+                if !stuck.is_empty() {
+                    out.push(finding(
+                        Severity::Warning,
+                        location,
+                        format!(
+                            "`{}` has no inventory segment for {} — {} unchanged",
+                            r.display(),
+                            stuck.iter().map(|p| format!("/{p}/")).collect::<Vec<_>>().join(", "),
+                            if stuck.len() == 1 { "it stays" } else { "they stay" }
+                        ),
+                    ));
+                }
+            }
+            RhsAtom::Literal(target) if phon.classes.contains_key(target) => {
+                let from_len = match l {
+                    PatternAtom::Symbol(s) => phon.classes.get(s).map(Vec::len),
+                    PatternAtom::Set(m) => Some(m.len()),
+                    _ => None,
+                };
+                let to_len = phon.classes[target].len();
+                if let Some(n) = from_len
+                    && n != to_len
+                {
+                    out.push(finding(
+                        Severity::Warning,
+                        location,
+                        format!(
+                            "maps {n} member(s) onto class `{target}`'s {to_len} by position — the extra member(s) stay unchanged"
+                        ),
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn check_rule(vocab: &Vocabulary, location: &str, rule: &AllophonyRule, unit_noun: &str, out: &mut Vec<Finding>) {
     for atom in &rule.lhs {
-        if let PatternAtom::Symbol(s) = atom {
+        for s in atom.symbols() {
             if let Some((sev, msg)) = symbol_problem(vocab, "target", s, unit_noun) {
                 out.push(finding(sev, location, msg));
             }
         }
     }
     for r in &rule.rhs {
-        if let Some((sev, msg)) = symbol_problem(vocab, "replacement", r, unit_noun) {
-            out.push(finding(sev, location, msg));
+        let syms: Vec<&str> = match r {
+            crate::conlang::types::RhsAtom::Literal(s) => vec![s.as_str()],
+            crate::conlang::types::RhsAtom::Set(m) => m.iter().map(String::as_str).collect(),
+            crate::conlang::types::RhsAtom::Features(_) => Vec::new(),
+        };
+        for s in syms {
+            if let Some((sev, msg)) = symbol_problem(vocab, "replacement", s, unit_noun) {
+                out.push(finding(sev, location, msg));
+            }
         }
     }
     for atom in rule.left.iter().chain(rule.right.iter()) {
-        if let PatternAtom::Symbol(s) = atom {
+        for s in atom.symbols() {
             if let Some((sev, msg)) = symbol_problem(vocab, "context", s, unit_noun) {
                 out.push(finding(sev, location, msg));
             }
@@ -277,7 +363,9 @@ impl Phonology {
         }
 
         for (i, r) in self.allophony.iter().enumerate() {
-            check_rule(&vocab, &format!("allophony[{i}] \"{}\"", r.source), r, "phoneme", &mut out);
+            let loc = format!("allophony[{i}] \"{}\"", r.source);
+            check_rule(&vocab, &loc, r, "phoneme", &mut out);
+            check_mapping(self, &loc, r, &mut out);
         }
 
         for (i, scheme) in self.romanizations.iter().enumerate() {
@@ -423,10 +511,12 @@ mod tests {
         p.allophony.push(AllophonyRule {
             name: "hand".into(),
             lhs: vec![PatternAtom::Symbol("ai".into())],
-            rhs: vec!["e".into()],
+            rhs: vec![crate::conlang::types::RhsAtom::Literal("e".into())],
             left: vec![],
             right: vec![],
             optional: false,
+            direction: Default::default(),
+            iterative: false,
             source: String::new(),
         });
         let m = messages(&p);
@@ -453,7 +543,7 @@ mod tests {
             phonemes: [ { ipa: "t", kind: "consonant" }, { ipa: "s", kind: "consonant" }, { ipa: "a", kind: "vowel" } ],
             allophony: [ { rule: "t > ts / _ a" } ]
         }"#);
-        assert_eq!(p.allophony[0].rhs, vec!["t".to_string(), "s".to_string()]);
+        assert_eq!(p.allophony[0].rhs_strings(), vec!["t".to_string(), "s".to_string()]);
         assert_eq!(messages(&p), Vec::<String>::new());
     }
 
@@ -501,4 +591,17 @@ mod tests {
         assert_eq!(m.len(), 1, "{m:?}");
         assert!(m[0].starts_with("warning: phonemes[1]: phoneme `a` is declared more than once"), "{}", m[0]);
     }
+    #[test]
+    fn lp_a_mappings_that_cannot_land_are_reported() {
+        let p = phon(r#"{
+            phonemes: [ { ipa: "p", kind: "consonant" }, { ipa: "t", kind: "consonant" }, { ipa: "b", kind: "consonant" },
+                        { ipa: "a", kind: "vowel" } ],
+            classes: { Vl: ["p", "t"], Vd: ["b"] },
+            allophony: [ { rule: "[-voice] > [+voice] / a _ a" }, { rule: "Vl > Vd / _ #" } ]
+        }"#);
+        let m = messages(&p);
+        assert!(m.iter().any(|x| x.contains("no inventory segment for /t/")), "{m:?}");
+        assert!(m.iter().any(|x| x.contains("maps 2 member(s) onto class `Vd`'s 1")), "{m:?}");
+    }
+
 }

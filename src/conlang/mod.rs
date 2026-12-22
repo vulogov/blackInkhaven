@@ -23,6 +23,7 @@ pub mod suggest;
 pub mod metrics;
 pub mod model;
 pub mod movement;
+pub mod rules;
 pub mod trace;
 pub mod universals;
 pub mod xbar;
