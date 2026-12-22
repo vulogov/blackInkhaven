@@ -2,9 +2,9 @@
 
 | | |
 |---|---|
-| **Status** | **Proposed 2026-12-22 for 3.26.0** · phases LP-A … LP-G · decisions D1–D6 open |
+| **Status** | **Proposed 2026-12-22 for 3.26.0** · phases LP-A … LP-I (LP-H and LP-I added 2026-12-22, which deepen the engine) · decisions D1–D8 open |
 | **Builds on** | LANG-1 (the ConLang suite: phonology, morphology, lexicon, Oracle, writing systems), LANG-2 (varieties, contact), LANG-3 (Tier-1 RBMT + translation memory), LANG-IMPROVE-1 (cached `LanguageModel`, multi-segment rules), LING-1 (the `inkhaven linguistic` companion, the Inner Linguist chat), TIMELINE (calendar, `linked_paragraphs`), RESRCH-ANSWER (`/anachronism` dating) |
-| **Theme** | The conlang suite is broad, with 104 `language` verbs, but it lives beside the manuscript, not in it. A conlang word in a chapter is checked only for phonotactics and only when the paragraph already contains a listed word. It cannot be glossed where it stands or typed in its script in the editor. It has no history the Timeline can check, and a passage cannot say which language it is in. The companion's chat says forms it never verifies. LANG-PROSE brings the language into the prose: the word under the cursor explains itself, an impossible inflection is flagged with the nearest real one, a passage carries its language through to the export, a scene dated before a sound change hears the older form, and the Inner Linguist checks what it says. Behind it, the rewrite engine gets the features every rule-heavy language needs. |
+| **Theme** | The conlang suite is broad, with 104 `language` verbs, but it lives beside the manuscript, not in it. A conlang word in a chapter is checked only for phonotactics and only when the paragraph already contains a listed word. It cannot be glossed where it stands or typed in its script in the editor. It has no history the Timeline can check, and a passage cannot say which language it is in. The companion's chat says forms it never verifies. LANG-PROSE brings the language into the prose: the word under the cursor explains itself, an impossible inflection is flagged with the nearest real one, a passage carries its language through to the export, a scene dated before a sound change hears the older form, and the Inner Linguist checks what it says. Behind it, the engine itself deepens: rules in features, stress and tone as real phonology, an analyser that reads morphology instead of guessing it, and syntax and translation wide enough for the sentences a novel actually contains. |
 | **New runtime crates** | **none**. Everything reuses `conlang::{parse, oracle, model, features, phonology::rewrite, writing::input, diachronic, variety}`, the Timeline `Calendar` and the existing provider path. No network. The LLM is used only in LP-F, which is the companion chat already. |
 
 ## Grounding (verified against 3.26.0-dev at `d1e3bb91`)
@@ -53,6 +53,21 @@
   `EnglishClause` has no such fields, and `translate::mod.rs:360-367` builds the clause with
   `..Default::default()`, so "I do not see the river" translates as affirmative. Translation
   memory scans every pair on insert (`translate/memory.rs:146-171`).
+
+- **Stress and morphology are narrow.** `StressRule` has only a `primary` placement
+  (`types/stress.rs:44`), with five positional rules and no secondary stress, weight or lexical
+  exception in the rule; `DictionaryEntry.stress` is a per-word override. `AffixPosition` is
+  prefix, suffix, infix or circumfix, and `MorphProcess` adds ablaut and reduplication
+  (`types/morphology.rs:18-59`). There is no root-and-pattern (templatic) morphology, and tone
+  or stress cannot mark a category. `Analyzer::analyze` glosses only words whose entry declares
+  a paradigm, and "scoring against a morphotactic grammar is still to come" (`parse.rs:13`).
+- **The syntax is a narrow clause.** `Clause` is subject, verb and an optional object; each
+  noun phrase is one noun and at most one adjective. The verb is inflected with an empty feature
+  map (`syntax.rs:140`), so it gets no tense, aspect or mood. Alignment is
+  `nominative_accusative` or ergative (`syntax.rs:84-92`), and case spellings are a hard-coded
+  set (`case_spellings`, `syntax.rs:538`). The literal gloss is English-shaped ("does not …").
+  Translation reads English only (`translate/english.rs`: articles, `-s` plurals, leading
+  pronouns, one content word per constituent), and it never targets a variety.
 
 ## Phases
 
@@ -183,6 +198,79 @@
   - The `wordnet/fetch.rs:7` comment is stale.
   - `types/` gets unit tests for tone, stress, constraint, template and romanization.
 
+### LP-H — Stress, tone and morphology as real phonology and grammar
+- **Stress.**
+  - `secondary: alternating | none` with a direction, so stress falls on every second syllable
+    from the primary.
+  - `weight: { heavy: [CVC, CVV], attract: true }`, so a heavy syllable draws stress. It uses
+    the mora weight `metrics.rs` already computes.
+  - `exceptions:` per root or per affix: stress-attracting (pre-stressing) or stress-neutral
+    affixes.
+  - The surface form, `language stress`, scansion and the LP-B card all read the same result.
+- **Tone in the word.**
+  - A lexical tone melody on an entry (`tone: "HL"`), mapped onto tone-bearing units
+    left to right.
+  - Affixes may carry tone (floating tones dock on the nearest TBU), and sandhi runs during
+    word assembly, not only over labels typed in by hand.
+  - `ToneSystem.kind` (`level | contour | pitch_accent`) decides which mappings are legal
+    (LP-G's validation, made generative).
+- **Templatic morphology.** A `root_pattern` paradigm: a consonantal root (`k t b`) is
+  interleaved with a vocalic pattern (`CaCiC`, `maCCuuC`) per cell, with gemination (`CC`
+  from one root consonant) and the existing affixes around it. The generator, the analyser and
+  the LP-B card all understand it.
+- **Suprasegmental morphology.** A cell may mark a category by a stress shift (`stress: final`)
+  or a tone replacement (`tone: "L"`) instead of, or as well as, a segmental affix.
+- **A real analyser.**
+  - Paradigms compile into an inverse lookup: every affix chain and its cell as a trie over
+    segments, so analysis no longer generates every form of every root.
+  - Candidate parses are scored against a morphotactic grammar: allowed slot order, at most
+    one affix per slot, and the required slots of the word class (closing `parse.rs:13`).
+  - An unlisted word whose edges match affixes is glossed as *`?ROOT`-3SG.PST*. This feeds
+    the LP-C check under D3's stricter or looser setting.
+  - A word whose entry declares no paradigm is glossed through its word class's default
+    paradigm.
+- **Tests.** Fixture languages for each: a weight-sensitive stress system, an
+  African-style tone language with floating tones, a Semitic-style root-and-pattern language,
+  and a stress-shift category. The analyser's results must match the generator's (generate
+  every cell, analyse it back, get the same cell).
+
+### LP-I — Syntax and translation wide enough for a novel
+- **Verb features.** `Clause` gains `tense`, `aspect`, `mood`, `evidential` and
+  `polarity`. They are passed into the verb's paradigm cell (no longer an empty map), and the
+  Grammar chapter declares which a language marks and how (affix, auxiliary or particle; an
+  auxiliary is a separate word with its own paradigm).
+- **More arguments.**
+  - Ditransitive clauses (`indirect_object`, with dative, secundative or double-object
+    alignment) and oblique phrases (location, instrument, time) marked by case or by
+    adposition. Adposition order follows head direction.
+  - Possessives (`NP's NP` → genitive case, a possessive affix, or a construct form).
+  - Noun phrases with any number of adjectives, numerals and demonstratives, ordered by the
+    Grammar's `np_order`.
+- **Alignment.**
+  - Tripartite, active–stative (by the verb's `verb_classes` entry) and split ergativity
+    (by person, or by aspect).
+  - Case names and spellings come from the Grammar chapter's `cases` list, not the
+    hard-coded set. The default list stays for languages that declare none.
+- **Glosses in the project language.** The literal gloss line follows the Leipzig
+  conventions (`NEG`, `Q`, `PST`) instead of English paraphrase ("does not"). The free
+  translation is in the project language, and the glossing labels come from the existing
+  five-language label tables.
+- **Source languages beyond English (D7).** The English analyser becomes one implementation
+  of a `SourceAnalyzer`. A Russian, German, French or Spanish analyser of the same reach
+  (articles or none, plural and case endings, person endings, negation particles, question
+  form) maps to the same `Clause`, so an author can translate from the language they write
+  in. The glosses-to-headword lookup (`lexmap.rs`) is already four-language.
+- **Into a variety.** `language translate --variety <id>` (and the TUI's `Ctrl+B D` when the
+  cursor's span names a variety, LP-D) applies the variety's sound changes and lexical
+  overrides after assembly. With LP-E, `--at <year>` translates into the language as it stood
+  then.
+- **Subordinate clauses in translation.** The relative, complement and coordinate builders
+  already exist in `syntax.rs`. The source analysers detect `who/which/that`, `that` and
+  `said that`, and `and/but` with one level of embedding, so a two-clause sentence no longer
+  splits into two unrelated ones. Deeper nesting stays the neural tier's question (LANG-3).
+- **Tests.** `translate eval` gains negated, interrogative, ditransitive, oblique, possessive,
+  relative-clause and variety cases, and a round-trip fixture for each source language.
+
 ## Dependency and cost posture
 - **No new crates, no network.** The feature table, the analyser, the Timeline calendar and
   transliteration are already in the tree.
@@ -203,6 +291,14 @@
 4. **LP-D**: language spans, which make B, C and E precise.
 5. **LP-E**: the headline feature, which needs A (dated chains) and D (spans).
 6. **LP-F**, then **LP-G**.
+7. **LP-H**: its analyser work also tightens LP-C, but it is independent of B–F, so it can run
+   in parallel with any of them after LP-A (it needs LP-A's `+` morpheme boundary).
+8. **LP-I**: last, because it uses LP-H's paradigm cells (tense, aspect and mood need real
+   cells), LP-D's spans (variety targeting) and LP-E's dating (`--at`).
+
+LP-H and LP-I make this a large track, nine phases against six in RESRCH-READ. If 3.26 should
+stay at RESRCH-READ's size, the natural cut is **A–G in 3.26** and **H–I as the next track**,
+since nothing in A–G depends on them.
 
 ## Decisions — open
 - **D1 — span markup.** Proposed: `#lang("kel")[…]` as a Typst function the export pipeline
@@ -227,6 +323,13 @@
 - **D6 — rule syntax.** Proposed: feature brackets, `( )`, `*`, `$`, `+` and `{ , }` inside
   the existing SPE string, with a load-time error for anything ambiguous. Alternative: a
   structured HJSON form for complex rules, keeping the string for simple ones.
+
+- **D7 — source languages for translation.** Proposed: all four project languages
+  (ru/de/fr/es) beside English, at English's present reach, in LP-I. Alternative: Russian only
+  first (the most inflected, so the hardest test of the `Clause` mapping), and the rest
+  later.
+- **D8 — track size.** Proposed: one track A–I for 3.26. Alternative: A–G in 3.26, and LP-H +
+  LP-I as a follow-on track (LANG-DEPTH) in 3.27.
 
 ## Relationship to the other tracks
 LANG-1 built the language, LANG-2 put it in a society, LANG-3 translated it, and LING-1 gave
