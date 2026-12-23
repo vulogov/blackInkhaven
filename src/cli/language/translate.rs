@@ -751,7 +751,7 @@ pub(crate) fn sentence(
             .collect(),
     };
     emit(json, &shape, |s| {
-        println!("{} ({} order)", s.surface, s.order);
+        out!("{} ({} order)", s.surface, s.order);
         // Interlinear: surface words over their glosses.
         let widths: Vec<usize> = s
             .words
@@ -764,8 +764,8 @@ pub(crate) fn sentence(
             line1.push_str(&format!("{:<width$}", p.surface, width = widths[i]));
             line2.push_str(&format!("{:<width$}", p.gloss.as_deref().unwrap_or(""), width = widths[i]));
         }
-        println!("{line1}");
-        println!("{line2}");
-        println!("  '{}'", s.literal);
+        out!("{line1}");
+        out!("{line2}");
+        out!("  '{}'", s.literal);
     })
 }

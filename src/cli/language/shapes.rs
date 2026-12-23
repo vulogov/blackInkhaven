@@ -19,7 +19,7 @@ use crate::error::{Error, Result};
 /// confirmations and counts on stderr.
 pub(crate) fn emit<T: Serialize>(json: bool, value: &T, text: impl FnOnce(&T)) -> Result<()> {
     if json {
-        println!(
+        out!(
             "{}",
             serde_json::to_string_pretty(value)
                 .map_err(|e| Error::Store(format!("serialising json: {e}")))?

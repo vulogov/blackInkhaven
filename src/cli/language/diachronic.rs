@@ -443,22 +443,22 @@ pub(crate) fn language_at(project: &Path, language: &str, year: &str, text: &str
             "notes": notes,
             "words": rows.iter().map(|(w, t, n)| serde_json::json!({ "word": w, "then": t, "note": n })).collect::<Vec<_>>(),
         });
-        println!("{}", serde_json::to_string_pretty(&v).map_err(|e| Error::Store(format!("serialising: {e}")))?);
+        out!("{}", serde_json::to_string_pretty(&v).map_err(|e| Error::Store(format!("serialising: {e}")))?);
         return Ok(());
     }
     let var_label = var.map(|v| format!(" ({})", v.id)).unwrap_or_default();
-    println!("{}{var_label} in {at}", lang_book.title);
+    out!("{}{var_label} in {at}", lang_book.title);
     let wl = rows.iter().map(|(w, _, _)| w.chars().count()).max().unwrap_or(0);
     let tl = rows.iter().map(|(_, t, _)| t.chars().count()).max().unwrap_or(0);
     for (w, t, n) in &rows {
         let n = if n.is_empty() { String::new() } else { format!("  ({n})") };
-        println!("  {w:<wl$}  →  {t:<tl$}{n}");
+        out!("  {w:<wl$}  →  {t:<tl$}{n}");
     }
     if !pending.is_empty() {
-        println!("\n  not yet in effect: {}", pending.join(" · "));
+        out!("\n  not yet in effect: {}", pending.join(" · "));
     }
     for n in &notes {
-        println!("  note: {n}");
+        out!("  note: {n}");
     }
     Ok(())
 }

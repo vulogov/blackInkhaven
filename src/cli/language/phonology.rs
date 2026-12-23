@@ -57,9 +57,9 @@ pub(crate) fn romanize_text(
     };
     emit(json, &shape, |r| {
         if reverse {
-            println!("/{}/", r.output);
+            out!("/{}/", r.output);
         } else {
-            println!("{}", r.output);
+            out!("{}", r.output);
         }
     })
 }
@@ -218,7 +218,7 @@ pub(crate) fn syllabify_word(project: &Path, language: &str, word: &str, json: b
         .map(|s| s.onset.iter().chain(&s.nucleus).chain(&s.coda).map(&g).collect())
         .collect();
     emit(json, &syllables, |_| {
-        println!("{}", crate::conlang::phonology::syllable::render(&phonology, &sylls));
+        out!("{}", crate::conlang::phonology::syllable::render(&phonology, &sylls));
         // LP-A — the surface variants the optional allophony rules produce,
         // syllabified the same way.
         let env = crate::conlang::phonology::rewrite::Env::phonology(&phonology);
@@ -226,11 +226,11 @@ pub(crate) fn syllabify_word(project: &Path, language: &str, word: &str, json: b
         for v in crate::conlang::phonology::rewrite::variants(&seq, &phonology.allophony, env) {
             if v != surface {
                 let vs = crate::conlang::phonology::syllable::syllabify(&phonology, &v);
-                println!("  ~ [{}]   (optional rule)", crate::conlang::phonology::syllable::render(&phonology, &vs));
+                out!("  ~ [{}]   (optional rule)", crate::conlang::phonology::syllable::render(&phonology, &vs));
             }
         }
     })?;
-    eprintln!(
+    outn!(
         "{} → {} syllable(s), {} phoneme(s)",
         word,
         sylls.len(),
@@ -303,13 +303,13 @@ pub(crate) fn generate_word(project: &Path, language: &str, role: &str, count: u
 pub(crate) fn rule_interactions(project: &Path, language: &str, chain: &str, json: bool) -> Result<()> {
     let report = rules_report(project, language, chain)?;
     if json {
-        println!(
+        out!(
             "{}",
             serde_json::to_string_pretty(&report).map_err(|e| Error::Store(format!("serialising the rule report: {e}")))?
         );
         return Ok(());
     }
-    print!("{}", crate::conlang::rules::render_text(&report, language));
+    out!("{}", crate::conlang::rules::render_text(&report, language).trim_end_matches('\n'));
     Ok(())
 }
 

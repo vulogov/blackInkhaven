@@ -608,9 +608,9 @@ pub(crate) fn gloss_text(project: &Path, language: &str, text: &str, json: bool)
             top.push_str(&format!("{:<width$}", p.surface, width = width));
             bot.push_str(&format!("{:<width$}", gl, width = width));
         }
-        println!("{}", top.trim_end());
-        println!("{}", bot.trim_end());
-        eprintln!("\n{} / {} word(s) glossed", g.matched, g.words.len());
+        out!("{}", top.trim_end());
+        out!("{}", bot.trim_end());
+        outn!("\n{} / {} word(s) glossed", g.matched, g.words.len());
     })
 }
 
@@ -1162,7 +1162,7 @@ pub(crate) fn paradigm(
         .map(|r| shapes::ParadigmCell { form: r.form.clone(), gloss: r.gloss.clone(), features: r.features.clone() })
         .collect();
     emit(json, &cells, |cells| {
-        println!("paradigm `{}` of {root} ({root_gloss}) · {} cell(s)", tmpl.name, cells.len());
+        out!("paradigm `{}` of {root} ({root_gloss}) · {} cell(s)", tmpl.name, cells.len());
         for r in cells {
             let feats = r
                 .features
@@ -1170,7 +1170,7 @@ pub(crate) fn paradigm(
                 .map(|(k, v)| format!("{k}={v}"))
                 .collect::<Vec<_>>()
                 .join(" ");
-            println!("  {:<18} {:<24} {}", r.form, r.gloss, feats);
+            out!("  {:<18} {:<24} {}", r.form, r.gloss, feats);
         }
     })
 }

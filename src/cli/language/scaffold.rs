@@ -77,11 +77,21 @@ pub(crate) fn open_lang_book(
     project: &Path,
     language: &str,
 ) -> Result<(Store, Hierarchy, crate::store::node::Node)> {
-    let layout = ProjectLayout::new(project);
-    layout.require_initialized()?;
-    let cfg = Config::load_layered(&layout.config_path())?;
-    let store = Store::open(layout, &cfg)?;
-    let hierarchy = Hierarchy::load(&store)?;
+    // LP-F — a handler captured for the Inner Linguist reuses its store.
+    let (store, hierarchy) = match super::open_override() {
+        Some(store) => {
+            let hierarchy = Hierarchy::load(&store)?;
+            (store, hierarchy)
+        }
+        None => {
+            let layout = ProjectLayout::new(project);
+            layout.require_initialized()?;
+            let cfg = Config::load_layered(&layout.config_path())?;
+            let store = Store::open(layout, &cfg)?;
+            let hierarchy = Hierarchy::load(&store)?;
+            (store, hierarchy)
+        }
+    };
 
     let lang_root = hierarchy
         .iter()

@@ -32,6 +32,16 @@ use super::{LanguageCommand, LanguageExportFormat};
 // re-exports their items at `crate::cli::language::*` so both the `run` dispatch
 // and external callers (`stdlib::lang`, `export::html::companions`) keep their
 // paths unchanged.
+/// 3.26 LP-F — print a line, or append it to the capture buffer when a
+/// companion command is running the handler (see [`capture`]).
+macro_rules! out {
+    ($($t:tt)*) => { $crate::cli::language::out_line(format!($($t)*), false) };
+}
+/// [`out!`] for the stderr notes (hints, counts).
+macro_rules! outn {
+    ($($t:tt)*) => { $crate::cli::language::out_line(format!($($t)*), true) };
+}
+
 mod authoring;
 mod books;
 mod contact;
@@ -1913,4 +1923,42 @@ mod tests {
         assert_eq!(escape_hjson(r#"he said "hi""#), r#"he said \"hi\""#);
         assert_eq!(escape_hjson(r"a\b"), r"a\\b");
     }
+}
+
+// ── 3.26 LP-F — running a handler for the Inner Linguist ───────────────────
+
+thread_local! {
+    static SINK: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    static OPEN: std::cell::RefCell<Option<Store>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Where [`out!`] goes: the capture buffer when one is set, else stdout
+/// (`note` → stderr).
+pub(crate) fn out_line(line: String, note: bool) {
+    SINK.with(|sink| match sink.borrow_mut().as_mut() {
+        Some(buf) => {
+            buf.push_str(&line);
+            buf.push('\n');
+        }
+        None if note => eprintln!("{line}"),
+        None => println!("{line}"),
+    })
+}
+
+/// The store a captured handler opens instead of the project path's (the
+/// companion already holds it open); its hierarchy is reloaded (cheap).
+pub(crate) fn open_override() -> Option<Store> {
+    OPEN.with(|o| o.borrow().clone())
+}
+
+/// Run a `language` handler for the Inner Linguist: its `open_lang_book`
+/// reuses `store`, and what it prints is returned as text. The CLI and the
+/// companion so show the same output from the same code.
+pub(crate) fn capture(store: &Store, f: impl FnOnce() -> Result<()>) -> (String, Result<()>) {
+    SINK.with(|s| *s.borrow_mut() = Some(String::new()));
+    OPEN.with(|o| *o.borrow_mut() = Some(store.clone()));
+    let r = f();
+    OPEN.with(|o| *o.borrow_mut() = None);
+    let text = SINK.with(|s| s.borrow_mut().take()).unwrap_or_default();
+    (text, r)
 }

@@ -189,7 +189,7 @@ pub(crate) fn harmony(project: &Path, language: &str, json: bool) -> Result<()> 
     let report = crate::conlang::harmony::analyze(&phon, &entries);
 
     if json {
-        println!(
+        out!(
             "{}",
             serde_json::to_string_pretty(&report)
                 .map_err(|e| Error::Store(format!("serialising harmony: {e}")))?
@@ -267,9 +267,9 @@ pub(crate) fn sketch(project: &Path, language: &str, out: Option<&Path>) -> Resu
         Some(path) => {
             crate::io_atomic::write(path, text.as_bytes())
                 .map_err(|e| Error::Config(format!("write {}: {e}", path.display())))?;
-            eprintln!("wrote sketch to {}", path.display());
+            outn!("wrote sketch to {}", path.display());
         }
-        None => print!("{text}"),
+        None => out!("{}", text.trim_end_matches('\n')),
     }
     Ok(())
 }
@@ -283,7 +283,7 @@ pub(crate) fn distribution(project: &Path, language: &str, json: bool) -> Result
     let report = crate::conlang::distribution::distribution(&phon, &entries);
 
     if json {
-        println!(
+        out!(
             "{}",
             serde_json::to_string_pretty(&report)
                 .map_err(|e| Error::Store(format!("serialising distribution: {e}")))?

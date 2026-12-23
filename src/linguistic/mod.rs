@@ -21,6 +21,7 @@ use crate::store::hierarchy::Hierarchy;
 use crate::store::Store;
 
 mod app;
+mod grounding;
 mod session;
 
 pub use app::LinguisticApp;
