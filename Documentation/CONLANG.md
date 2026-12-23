@@ -904,6 +904,56 @@ that replays when you reopen it. The full key table is in
   forms are also known words now, so a valid `katan` is no longer listed as a
   candidate undefined word.
 
+### Language spans (3.26, LANG-PROSE LP-D)
+
+Mark a passage as being in a project language with a Typst call:
+
+```typst
+The ferryman said #lang("kel")[katan sino] and pointed at the water.
+```
+
+The key is the language book's name or its `Meta/overview` `iso_code`, in any
+case. A span is inline: it may break across lines but not across a blank line.
+
+- **The checks stop guessing.** The words of a span are judged as that
+  language's words, with no anchoring listed word needed around them (the
+  on-save phonotactic and form checks, the review pass, `scan-manuscript`). The
+  gloss card (`Ctrl+B ;`) inside a span asks only that language, and judges an
+  unlisted word there without a context word. Words of a span in another
+  language are left to that language, and the markup itself (`lang`, `kel`) is
+  never read as a word.
+- **Agreement in prose (opt-in).** With `oracle.prose_agreement: true`, adjacent
+  head–dependent pairs inside a span are checked against the language's
+  `agreement` rules (`check-agreement`). A pair is checked only when both words
+  have a single reading and the head's paradigm cell carries the features. Off
+  by default: prose word order is free, so adjacency is a guess.
+- **In the editor** the span's `#lang("kel")[` and `]` are dimmed, so the
+  markup reads as a label. `Ctrl+B '` inside a span types the script: letters
+  compose romanized and commit as the font block's codepoints on a space or
+  punctuation. `Ctrl+B "` shows the span in its other form (script ↔
+  romanized) on the editor's bottom border, without changing the text.
+- **Export carries the language.**
+
+  | Format | What the span becomes |
+  | ------ | --------------------- |
+  | Typst / PDF (and the assembled book) | `#text(font: ("Kel Script",), fallback: true, hyphenate: false)[…]` — the writing system's font when the language has glyphs, hyphenation off |
+  | HTML | `<span lang="x-kel" class="conlang" data-language="Kel">…</span>` |
+  | EPUB | the same, with `xml:lang` |
+  | Markdown | the markup as written |
+  | TeX, plain text, audiobook | the inner text |
+
+  The `lang` value is the `iso_code` when it is a well-formed tag, else the
+  private-use `x-<name>`, so screen readers switch voice and the browser does
+  not hyphenate the conlang as English.
+- **Who speaks what.** A span inside a line of dialogue that the dialogue
+  engine attributes to a character with certainty counts toward that
+  character's language mix. The ConLang hub (`Ctrl+B X`) and
+  `inkhaven language speakers <lang>` show it. A character who declares
+  proficiencies, but none in a language they are heard speaking, is reported
+  once per chapter: a `conlang_speaker` row in the review pass, and a ⚠ line in
+  `language speakers`. A character with no declared proficiency at all is not
+  judged.
+
 ## Translation — Tier 1 RBMT (LANG-3 P0)
 
 A constructed language can be *translated into*, deterministically and offline,

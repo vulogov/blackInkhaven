@@ -3525,6 +3525,7 @@ deterministic, never edits prose.
 oracle: {
   enabled: true
   on_save: true
+  prose_agreement: false
 }
 ```
 
@@ -3532,6 +3533,7 @@ oracle: {
 | ----- | ---- | ------- | ----------- |
 | `enabled` | bool | `true` | Master switch — `false` gates the on-save scan entirely. |
 | `on_save` | bool | `true` | Run the phonotactic and form checks when a paragraph is saved. |
+| `prose_agreement` | bool | `false` | 3.26 LP-D — inside a `#lang("…")[…]` span, check adjacent head–dependent pairs against the language's agreement rules. Off by default because prose word order is free. |
 
 ### `sound`
 

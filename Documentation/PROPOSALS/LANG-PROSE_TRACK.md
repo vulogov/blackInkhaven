@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | **Proposed 2026-12-22 for 3.26.0** · phases LP-A … LP-I (LP-H and LP-I added 2026-12-22, which deepen the engine) (**LP-A built 2026-12-22**, `87d70b49`; **LP-B built 2026-12-22**, `a1d94acb`; **LP-C built 2026-12-22**, `e28a6bf6`) · decisions D1–D8 **confirmed 2026-12-22** (all as proposed; D8, one track A–I for 3.26) |
+| **Status** | **Proposed 2026-12-22 for 3.26.0** · phases LP-A … LP-I (LP-H and LP-I added 2026-12-22, which deepen the engine) (**LP-A built 2026-12-22**, `87d70b49`; **LP-B built 2026-12-22**, `a1d94acb`; **LP-C built 2026-12-22**, `e28a6bf6`; **LP-D built 2026-12-22**, `e54cd452`) · decisions D1–D8 **confirmed 2026-12-22** (all as proposed; D8, one track A–I for 3.26) |
 | **Builds on** | LANG-1 (the ConLang suite: phonology, morphology, lexicon, Oracle, writing systems), LANG-2 (varieties, contact), LANG-3 (Tier-1 RBMT + translation memory), LANG-IMPROVE-1 (cached `LanguageModel`, multi-segment rules), LING-1 (the `inkhaven linguistic` companion, the Inner Linguist chat), TIMELINE (calendar, `linked_paragraphs`), RESRCH-ANSWER (`/anachronism` dating) |
 | **Theme** | The conlang suite is broad, with 104 `language` verbs, but it lives beside the manuscript, not in it. A conlang word in a chapter is checked only for phonotactics and only when the paragraph already contains a listed word. It cannot be glossed where it stands or typed in its script in the editor. It has no history the Timeline can check, and a passage cannot say which language it is in. The companion's chat says forms it never verifies. LANG-PROSE brings the language into the prose: the word under the cursor explains itself, an impossible inflection is flagged with the nearest real one, a passage carries its language through to the export, a scene dated before a sound change hears the older form, and the Inner Linguist checks what it says. Behind it, the engine itself deepens: rules in features, stress and tone as real phonology, an analyser that reads morphology instead of guessing it, and syntax and translation wide enough for the sentences a novel actually contains. |
 | **New runtime crates** | **none**. Everything reuses `conlang::{parse, oracle, model, features, phonology::rewrite, writing::input, diachronic, variety}`, the Timeline `Calendar` and the existing provider path. No network. The LLM is used only in LP-F, which is the companion chat already. |
@@ -194,6 +194,37 @@
   show it, and a character whose declared proficiency is `none` speaking the language is
   reported once per chapter. This was LANG-2's deferred code-switching, cut to what the prose
   needs.
+
+> **Built 2026-12-22** (`e54cd452`). `conlang::span` is the one parser of
+> `#lang("key")[…]` (key = book title or `iso_code`, any case; inline, no blank
+> line inside) with the `LangTable`, the Typst expansion and the HTML carrier.
+> `oracle::scan_paragraph` runs the prose checks per language over the text
+> outside spans (guard on) and over that language's spans (guard off, plus the
+> opt-in agreement scan), for the save path, the review pass and
+> `scan-manuscript`. The gloss card inside a span asks only its language.
+> `typst_to_plain` unwraps spans. `Ctrl+B '` composes script; `Ctrl+B "` is the
+> span view. `conlang::speech` gathers the dialogue mix from the dialogue store.
+> Deviations:
+> 1. **Typst gets an inline expansion, not a defined function.** An
+>    `#include`d paragraph file sees no `#let` from `globals.typ`, so the export
+>    rewrites each span to `#text(font: (…), fallback: true, hyphenate: false)[…]`
+>    (the combined `export typst/pdf`, and a post-pass over the assembled book).
+>    The paragraph preview compiles it without the font.
+> 2. **The span view is a read-out on the editor's bottom border**, not an
+>    in-place swap: replacing characters on screen would break the cursor-to-
+>    column mapping. It shows the span's other form while the cursor is inside.
+> 3. **Two chords:** `Ctrl+B '` for script input and `Ctrl+B "` for the view
+>    (D5 named one chord for both; both checked free in `KEYBINDING.md`).
+> 4. **The agreement switch is `oracle.prose_agreement`**, not
+>    `language.prose_agreement`: `language` is already the prose-language string.
+> 5. **"Proficiency none"** is a character who declares proficiencies but none in
+>    the language they are heard speaking (`Level` has no `none`); a character
+>    who declares nothing is unprofiled and not judged. The mismatch is a
+>    `conlang_speaker` row in the review pass, and a ⚠ line in
+>    `language speakers` and the ConLang hub.
+> 6. **The mix shows in the ConLang hub** (`Ctrl+B X`) and `language speakers`;
+>    the inkhaven TUI has no separate Characters roster view.
+> 7. TeX, plain text and the audiobook get the span's inner text.
 
 ### LP-E — Linguistic anachronism
 - **Dated history.** In the project's Timeline calendar, a diachronic rule and a variety gain
