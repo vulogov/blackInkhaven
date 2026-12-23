@@ -142,7 +142,13 @@ fn collect_chapters(
 ) -> Result<Vec<EpubChapter>> {
     // 3.22 — STRUCT-1 `jinja` paragraphs render as the assembler renders them
     // instead of shipping their template source to the reader.
-    let prose = ProseCtx { store, h, cfg, renderer: crate::assemble::ExportRenderer::new(store.layout(), h) };
+    let prose = ProseCtx {
+        store,
+        h,
+        cfg,
+        renderer: crate::assemble::ExportRenderer::new(store.layout(), h),
+        langs: crate::conlang::span::LangTable::load(store, h),
+    };
     let mut chapters = Vec::new();
     for chapter in h.children_of(Some(book.id)) {
         if chapter.kind != NodeKind::Chapter || crate::cli::book_walk::is_timeline_chapter(chapter) {
@@ -177,6 +183,8 @@ struct ProseCtx<'a> {
     h: &'a Hierarchy,
     cfg: &'a Config,
     renderer: crate::assemble::ExportRenderer,
+    /// 3.26 LP-D — the languages `#lang` spans resolve against.
+    langs: crate::conlang::span::LangTable,
 }
 
 impl ProseCtx<'_> {
@@ -215,7 +223,10 @@ fn append_branch_prose(
                 }
                 // A3 — footnotes are finalized once per chapter (see
                 // collect_chapters), so ids stay unique across paragraphs.
-                let xhtml = epub::typst_to_xhtml_pending(&raw);
+                // 3.26 LP-D — `#lang` spans carry `lang` / `xml:lang`.
+                let mut spans = crate::conlang::span::HtmlSpans::default();
+                let stashed = spans.stash(&raw, &ctx.langs);
+                let xhtml = spans.restore(&epub::typst_to_xhtml_pending(&stashed), true);
                 body.push_str(&xhtml);
             }
             NodeKind::Subchapter => {

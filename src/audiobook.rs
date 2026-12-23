@@ -85,7 +85,8 @@ pub fn typst_to_plain(body: &str) -> String {
 /// Remove `#footnote[…]` blocks + `_` / `*` emphasis
 /// delimiters, keeping the spoken words.
 fn strip_inline_markup(s: &str) -> String {
-    let no_footnotes = drop_footnotes(s);
+    // 3.26 LP-D — a `#lang("kel")[…]` span reads as its inner text.
+    let no_footnotes = drop_footnotes(&crate::conlang::span::unwrap(s));
     no_footnotes
         .chars()
         .filter(|c| *c != '_' && *c != '*')

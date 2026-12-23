@@ -994,6 +994,15 @@ pub enum Action {
     /// knows it. On a selection: the passage's interlinear, to Output.
     #[serde(rename = "conlang.gloss")]
     ConlangGloss,
+    /// Ctrl+B '.  3.26 LANG-PROSE (LP-D) — script input inside a
+    /// `#lang("…")[…]` span: romanized keystrokes compose into the span
+    /// language's script.
+    #[serde(rename = "conlang.script_input")]
+    ConlangScriptInput,
+    /// Ctrl+B ".  3.26 LANG-PROSE (LP-D) — show the span under the cursor in
+    /// its other form (script ↔ romanized), without changing the text.
+    #[serde(rename = "conlang.script_view")]
+    ConlangScriptView,
     /// Ctrl+B Shift+Q.  Reverse
     /// direction: translate the open paragraph FROM an
     /// invented language back into the working language.
@@ -1209,6 +1218,8 @@ impl Action {
             Action::NextFactFinding => "next fact finding".into(),
             Action::TranslateToInvented => "translate →".into(),
             Action::ConlangGloss => "gloss word / passage".into(),
+            Action::ConlangScriptInput => "script input in a #lang span".into(),
+            Action::ConlangScriptView => "show a #lang span script ↔ romanized".into(),
             Action::TranslateFromInvented => "translate ←".into(),
             Action::TranslateLang3 => "translate → out".into(),
             Action::ViewRenderParagraph => "render ¶".into(),
@@ -1594,6 +1605,10 @@ impl Action {
                 "Jump to the next fact-check finding (1.2.21+, Ctrl+B Shift+J). After a fact-check (Ctrl+B Shift+X) flags contradictions, this cycles through them: each press moves the editor cursor to the next flagged claim in the open paragraph (best-effort — the model's quoted phrase may be paraphrased) and shows the violated fact + explanation on the status bar. Wraps around. Findings are tied to the paragraph that was checked — switch paragraphs and it asks you to re-run the check. Mnemonic: J for Jump.".into(),
             Action::ConlangGloss =>
                 "Explain the conlang word under the cursor (3.26 LANG-PROSE LP-B, Ctrl+B ;). Resolves the word against every language book: a listed word shows its entry (gloss, part of speech, era, etymology, register, example); an inflected form shows its root, the paradigm cell (3SG.PST), the morpheme segmentation and the Leipzig gloss — from the paradigms, or from the parser when no single cell produces it; every card shows the pronunciation (/underlying/ [surface] with stress), the optional-rule variants, the romanization and the script form. An unlisted word in a conlang paragraph gets the phonotactic verdict. Enter opens the entry in the Language book, p shows the full paradigm, n / Tab pages between languages, Esc closes. With a selection of several words it builds the passage's interlinear (surface, segmentation, gloss, an empty free line) in the language that recognises most of it and posts it to the Output pane; Enter or i on that row inserts it after the paragraph as a para:igt paragraph.".into(),
+            Action::ConlangScriptInput =>
+                "Type a constructed script inside a language span (3.26 LANG-PROSE LP-D, Ctrl+B '). With the cursor inside #lang(\"kel\")[…], the chord turns script input on for that language: letters compose romanized on the status line and commit as the script's codepoints (the language's font block, longest key first, so digraphs win) when you type a space, punctuation, Enter or a cursor move. Backspace edits the pending letters. Leaving the span, or the chord again, turns it off. The language needs a font block with glyphs bound to phonemes.".into(),
+            Action::ConlangScriptView =>
+                "Show the language span under the cursor in its other form (3.26 LANG-PROSE LP-D, Ctrl+B \"). A span written in script is shown romanized, a romanized span in script, on the editor's bottom border while the cursor is inside it. The stored text never changes. The chord again turns the view off.".into(),
             Action::TranslateToInvented =>
                 "AI-driven translation of the open paragraph from the project's working language INTO an invented language defined under the Language system book (1.2.13+, Ctrl+B Q). Composes a prompt envelope from the language's Dictionary (RAG-filtered to words present in the source), Grammar (all rules), Phonology (all rules), and Sample-text chapters, then streams the response into the AI pane. With zero Language sub-books the chord errors out; with exactly one it translates directly; with two or more it pops a picker — ↑↓ + Enter, or type the first letter to jump-and-commit (the proposal's Ctrl+B Q Q for Quenya sub-letter pattern, unbundled). The translation block is wrapped between <<<TRANSLATION>>> / <<<END>>> markers so the I apply chord in the AI pane lifts only the target-language prose, no gloss table or commentary.".into(),
             Action::TranslateFromInvented =>
@@ -1878,6 +1893,8 @@ impl KeyBindings {
                 // 3.26 LANG-PROSE (LP-B, D5) — Ctrl+B ; — the gloss
                 // card on a word, the interlinear on a selection.
                 entry(";", Action::ConlangGloss, Scope::Editor),
+                entry("'", Action::ConlangScriptInput, Scope::Editor),
+                entry("\"", Action::ConlangScriptView, Scope::Editor),
                 // 1.2.13+ Phase C.2 — Ctrl+B Shift+Q.
                 // Reverse direction: translate FROM
                 // invented back to the working

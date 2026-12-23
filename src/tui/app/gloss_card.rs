@@ -56,9 +56,27 @@ impl App {
         };
         let paragraph = doc.id;
         let buffer = doc.textarea.lines().join("\n");
+        // LP-D — a `#lang("…")[…]` span names its language: no guessing.
+        let at = cursor_byte(doc);
         let selection = if doc.textarea.selection_range().is_some() { self.editor_selection_text() } else { None };
-        if let Some(sel) = selection.filter(|s| s.unicode_words().nth(1).is_some()) {
-            self.gloss_passage(paragraph, &sel);
+        let span_key = crate::conlang::span::span_at(&buffer, at).map(|s| s.key).or_else(|| {
+            let sel = selection.as_deref()?;
+            let keys: std::collections::BTreeSet<String> =
+                crate::conlang::span::find_spans(sel).into_iter().map(|s| s.key.to_lowercase()).collect();
+            (keys.len() == 1).then(|| keys.into_iter().next()).flatten()
+        });
+        let forced = match span_key {
+            Some(key) => match self.span_language(&key) {
+                Some(book) => Some(book),
+                None => {
+                    self.status = format!("gloss: `#lang(\"{key}\")` names no project language");
+                    return;
+                }
+            },
+            None => None,
+        };
+        if let Some(sel) = selection.map(|s| crate::conlang::span::unwrap(&s)).filter(|s| s.unicode_words().nth(1).is_some()) {
+            self.gloss_passage(paragraph, &sel, forced);
             return;
         }
         let Some(doc) = self.opened.as_ref() else { return };
@@ -69,16 +87,42 @@ impl App {
             return;
         }
         let plain = crate::audiobook::typst_to_plain(&buffer);
-        self.open_gloss_card(&word, &plain);
+        self.open_gloss_card_in(&word, &plain, forced);
+    }
+
+    /// LP-D — the language book a span key names: its title or its
+    /// `iso_code`, any case.
+    pub(super) fn span_language(&self, key: &str) -> Option<Node> {
+        let books = self.language_books();
+        let k = key.trim();
+        if let Some(b) = books.iter().find(|b| b.title.eq_ignore_ascii_case(k)) {
+            return Some(b.clone());
+        }
+        books.into_iter().find(|b| {
+            crate::conlang::model::cached(&self.store, &self.hierarchy, b)
+                .ok()
+                .and_then(|(m, _)| m.overview.as_ref().map(|o| o.iso_code.trim().eq_ignore_ascii_case(k) && !o.iso_code.trim().is_empty()))
+                .unwrap_or(false)
+        })
     }
 
     /// Open the card for `word`; `context_text` is the surrounding paragraph
     /// (plain text), whose other words decide whether an unlisted word is
     /// judged as a word of the language.
     pub(super) fn open_gloss_card(&mut self, word: &str, context_text: &str) {
+        self.open_gloss_card_in(word, context_text, None);
+    }
+
+    /// [`Self::open_gloss_card`], or — `forced` (LP-D, the word sits in a
+    /// `#lang` span) — only that language, with the word judged as its word.
+    fn open_gloss_card_in(&mut self, word: &str, context_text: &str, forced: Option<Node>) {
         use unicode_segmentation::UnicodeSegmentation;
         let word = word.to_string();
-        let langs = self.language_books();
+        let in_span = forced.is_some();
+        let langs = match forced {
+            Some(b) => vec![b],
+            None => self.language_books(),
+        };
         if langs.is_empty() {
             self.status = "gloss: this project has no language books — `inkhaven language init <Name>`".into();
             return;
@@ -98,7 +142,7 @@ impl App {
             };
             // A conlang context: some other word of the paragraph is a word
             // of this language (the on-save scan's guard).
-            let context = para_words.iter().any(|w| !w.eq_ignore_ascii_case(&word) && lang.knows(w));
+            let context = in_span || para_words.iter().any(|w| !w.eq_ignore_ascii_case(&word) && lang.knows(w));
             if let Some(card) = hover::explain(&lang, &word, context) {
                 let entry_node = card.root().and_then(|root| {
                     crate::cli::language::find_dictionary_entry(&self.store, &self.hierarchy, book, root)
@@ -124,11 +168,15 @@ impl App {
 
     /// The passage half of `Ctrl+B ;`: the interlinear in the language that
     /// recognises most of the selection, posted to the Output pane.
-    fn gloss_passage(&mut self, paragraph: Uuid, text: &str) {
+    fn gloss_passage(&mut self, paragraph: Uuid, text: &str, forced: Option<Node>) {
         use crate::pane::output::{kinds, Lifetime, Message, Severity};
         let mut best: Option<(String, crate::conlang::igt::Igt)> = None;
         let mut others: Vec<String> = Vec::new();
-        for book in self.language_books() {
+        let books = match forced {
+            Some(b) => vec![b],
+            None => self.language_books(),
+        };
+        for book in books {
             let Ok((m, _)) = crate::conlang::model::cached(&self.store, &self.hierarchy, &book) else { continue };
             let lang = Lang {
                 phon: m.phon(),
@@ -421,4 +469,18 @@ pub(super) fn gloss_card_lines(card: &WordCard, show_paradigm: bool) -> Vec<Card
         out.push(("paradigm", format!("{} cells · p shows them", card.paradigm.len())));
     }
     out
+}
+
+/// The byte offset of the editor cursor in the buffer joined with `\n`.
+pub(super) fn cursor_byte(doc: &super::OpenedDoc) -> usize {
+    let (row, col) = doc.textarea.cursor();
+    let lines = doc.textarea.lines();
+    let mut at = 0;
+    for l in lines.iter().take(row) {
+        at += l.len() + 1;
+    }
+    if let Some(l) = lines.get(row) {
+        at += l.char_indices().nth(col).map(|(b, _)| b).unwrap_or(l.len());
+    }
+    at
 }

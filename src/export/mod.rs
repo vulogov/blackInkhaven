@@ -333,7 +333,8 @@ pub fn build_markdown(combined: &str) -> Artefact {
 /// emit; unknown macros land verbatim. We don't second-guess —
 /// the caller writes the bytes out and moves on.
 pub fn build_tex(combined: &str, tex_cfg: &crate::config::TexExportConfig) -> Artefact {
-    Artefact::Tex(tex::typst_to_tex(combined, tex_cfg))
+    // 3.26 LP-D — a `#lang("…")[…]` span is its inner text in LaTeX.
+    Artefact::Tex(tex::typst_to_tex(&crate::conlang::span::unwrap(combined), tex_cfg))
 }
 
 /// Replace the file extension on `path` with the artefact's

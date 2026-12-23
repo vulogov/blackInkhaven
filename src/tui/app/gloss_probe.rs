@@ -29,7 +29,7 @@ const PHONOLOGY: &str = "```hjson\n{\n  phonemes: [\n    { ipa: \"k\", kind: \"c
 
 const MORPHOLOGY: &str = "```hjson\n{\n  morphemes: [\n    { id: \"pl\", form: \"n\", gloss: \"PL\", position: \"suffix\" }\n    { id: \"dat\", form: \"ki\", gloss: \"DAT\", position: \"suffix\" }\n  ]\n  paradigms: [ { name: \"noun\", cells: [\n    { features: { number: \"pl\" }, morphemes: [\"pl\"] }\n    { features: { case: \"dat\" }, morphemes: [\"dat\"] }\n  ] } ]\n}\n```\n";
 
-fn card(a: &App) -> Option<(usize, String, bool)> {
+pub(super) fn card(a: &App) -> Option<(usize, String, bool)> {
     match &a.modal {
         Modal::GlossCard { entries, index, show_paradigm, .. } => {
             let e = entries.get(*index)?;
@@ -45,7 +45,7 @@ fn card(a: &App) -> Option<(usize, String, bool)> {
 }
 
 /// Put the editor cursor on the first occurrence of `word` (no selection).
-fn cursor_on(a: &mut App, word: &str) {
+pub(super) fn cursor_on(a: &mut App, word: &str) {
     let Some(d) = a.opened.as_mut() else { return };
     d.textarea.cancel_selection();
     let lines: Vec<String> = d.textarea.lines().to_vec();
@@ -75,9 +75,34 @@ fn select(a: &mut App, from: &str, to: &str) {
     }
 }
 
-fn gloss(a: &mut App) {
+pub(super) fn gloss(a: &mut App) {
     let _ = send(a, ctrl('b'));
     let _ = send(a, k(KeyCode::Char(';')));
+}
+
+/// Kel, as the LANG-PROSE probes use it: the phonology (stress, `t > s / _ i`),
+/// a noun paradigm (PL `-n`, DAT `-ki`), `kata` "stone" (inflects by the
+/// paradigm) and `sino` "river". Returns the language book and `kata`'s entry.
+pub(super) fn seed_kel(app: &App, root: &std::path::Path) -> (Node, Node) {
+    let kel = crate::cli::language::init_language(&app.store, &app.cfg, "Kel").expect("init Kel");
+    let h = Hierarchy::load(&app.store).unwrap();
+    let chapter = |h: &Hierarchy, title: &str| {
+        h.children_of(Some(kel.id)).into_iter().find(|n| n.title.eq_ignore_ascii_case(title)).cloned().expect(title)
+    };
+    let phon_ch = chapter(&h, "Phonology");
+    let mut p = app.store.create_node(&app.cfg, &h, NodeKind::Paragraph, "inventory", Some(&phon_ch), None, InsertPosition::End).unwrap();
+    write_body(&app.store, root, &mut p, PHONOLOGY.as_bytes());
+    let h = Hierarchy::load(&app.store).unwrap();
+    let gram_ch = chapter(&h, "Grammar");
+    let mut m = app.store.create_node(&app.cfg, &h, NodeKind::Paragraph, "morphology", Some(&gram_ch), None, InsertPosition::End).unwrap();
+    write_body(&app.store, root, &mut m, MORPHOLOGY.as_bytes());
+    let (kata, _) = crate::cli::language::add_dictionary_entry_impl(&app.store, &app.cfg, &kel, "kata", "noun", "stone", None, None).expect("kata");
+    let mut kata = kata;
+    let body = String::from_utf8(app.store.get_content(kata.id).ok().flatten().unwrap_or_default()).unwrap_or_default();
+    let body = body.replacen("translation:  ", "paradigm: \"noun\"\n  translation:  ", 1);
+    write_body(&app.store, root, &mut kata, body.as_bytes());
+    crate::cli::language::add_dictionary_entry_impl(&app.store, &app.cfg, &kel, "sino", "noun", "river", None, None).expect("sino");
+    (kel, kata)
 }
 
 #[test]
@@ -95,25 +120,7 @@ fn gloss_probe() {
         let (tmp, mut app, pid) = probe_app();
         let root = tmp.path().to_path_buf();
 
-        // ── seed: Kel with a phonology, a noun paradigm, two words ──
-        let kel = crate::cli::language::init_language(&app.store, &app.cfg, "Kel").expect("init Kel");
-        let h = Hierarchy::load(&app.store).unwrap();
-        let chapter = |h: &Hierarchy, title: &str| {
-            h.children_of(Some(kel.id)).into_iter().find(|n| n.title.eq_ignore_ascii_case(title)).cloned().expect(title)
-        };
-        let phon_ch = chapter(&h, "Phonology");
-        let mut p = app.store.create_node(&app.cfg, &h, NodeKind::Paragraph, "inventory", Some(&phon_ch), None, InsertPosition::End).unwrap();
-        write_body(&app.store, &root, &mut p, PHONOLOGY.as_bytes());
-        let h = Hierarchy::load(&app.store).unwrap();
-        let gram_ch = chapter(&h, "Grammar");
-        let mut m = app.store.create_node(&app.cfg, &h, NodeKind::Paragraph, "morphology", Some(&gram_ch), None, InsertPosition::End).unwrap();
-        write_body(&app.store, &root, &mut m, MORPHOLOGY.as_bytes());
-        let (kata, _) = crate::cli::language::add_dictionary_entry_impl(&app.store, &app.cfg, &kel, "kata", "noun", "stone", None, None).expect("kata");
-        let mut kata = kata;
-        let body = String::from_utf8(app.store.get_content(kata.id).ok().flatten().unwrap_or_default()).unwrap_or_default();
-        let body = body.replacen("translation:  ", "paradigm: \"noun\"\n  translation:  ", 1);
-        write_body(&app.store, &root, &mut kata, body.as_bytes());
-        crate::cli::language::add_dictionary_entry_impl(&app.store, &app.cfg, &kel, "sino", "noun", "river", None, None).expect("sino");
+        let (kel, kata) = seed_kel(&app, &root);
 
         // The probe paragraph: Kel words in English prose.
         let h = Hierarchy::load(&app.store).unwrap();
@@ -234,8 +241,9 @@ fn gloss_probe() {
         check!(n.is_ok() && rows.len() == 1, "[FORMCHECK] the review pass posts the same finding → {n:?}, {} rows", rows.len());
 
         let kel_book = app.hierarchy.get(kel.id).cloned().unwrap();
-        let headless = crate::cli::language::lexicon::scan_manuscript_report(&app.store, &app.hierarchy, &kel_book, "Kel");
-        let (undef, found) = headless.expect("scan-manuscript report");
+        let headless = crate::cli::language::lexicon::scan_manuscript_report(&app.store, &app.hierarchy, &kel_book, "Kel", false);
+        let headless = headless.expect("scan-manuscript report");
+        let (undef, found) = (headless.undefined, headless.findings);
         check!(
             found.len() == 1 && found[0].1.form.as_ref().is_some_and(|f| f.nearest.as_deref() == Some("kataki")),
             "[FORMCHECK] scan-manuscript reports the same finding headless → {:?}",

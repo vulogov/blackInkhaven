@@ -33,6 +33,16 @@ pub struct RenderedParagraph {
     pub image: image::DynamicImage,
 }
 
+/// 3.26 LP-D — a `#lang("…")[…]` span compiles in the preview as a plain
+/// `#text(hyphenate: false)[…]` (the script font is the export's job).
+fn with_lang_spans(source: &str) -> String {
+    if source.contains("#lang(") {
+        crate::conlang::span::expand_for_typst(source, &crate::conlang::span::LangTable::default())
+    } else {
+        source.to_owned()
+    }
+}
+
 /// Render every page of `source` at the given `pixel_per_pt`.
 /// Returns one `RenderedParagraph` per page. The first page is
 /// always at index 0. Compile errors emerge as a single
@@ -44,7 +54,7 @@ pub fn render_all(
 ) -> Result<Vec<RenderedParagraph>, String> {
     let world = InkhavenWorld::in_memory(
         std::env::temp_dir(),
-        source.to_owned(),
+        with_lang_spans(source),
         settings,
     );
     let Warned { output, warnings: _ } =
@@ -87,7 +97,7 @@ pub fn render_page(
 ) -> Result<RenderedParagraph, String> {
     let world = InkhavenWorld::in_memory(
         std::env::temp_dir(),
-        source.to_owned(),
+        with_lang_spans(source),
         settings,
     );
     let Warned { output, warnings: _ } =

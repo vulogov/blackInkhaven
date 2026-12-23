@@ -126,9 +126,18 @@ pub fn run(
         return Ok(());
     }
 
+    // 3.26 LP-D — Typst and PDF get the `#lang` spans as `#text(…)` calls with
+    // the script font (TeX gets the inner text, Markdown keeps the markup).
+    let typst_spans = |src: &str| {
+        if src.contains("#lang(") {
+            crate::conlang::span::expand_for_typst(src, &crate::conlang::span::LangTable::load(&store, &h))
+        } else {
+            src.to_string()
+        }
+    };
     match format {
-        ExportFormat::Typst => write_typst(&with_front(&combined), output),
-        ExportFormat::Pdf => write_pdf(&with_front(&combined), output),
+        ExportFormat::Typst => write_typst(&typst_spans(&with_front(&combined)), output),
+        ExportFormat::Pdf => write_pdf(&typst_spans(&with_front(&combined)), output),
         ExportFormat::Markdown => write_artefact(
             export::build_markdown(&combined),
             output,

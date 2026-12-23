@@ -609,7 +609,11 @@ impl super::super::App {
             }
             None => Line::from(" Editor "),
         };
-        let block = self.editor_block_line(title_line);
+        let mut block = self.editor_block_line(title_line);
+        // 3.26 LP-D — the span view / script input read-out.
+        if let Some(line) = self.script_view_line() {
+            block = block.title_bottom(Line::from(Span::styled(line, Style::default().fg(Color::Magenta))));
+        }
         let inner = block.inner(area);
         f.render_widget(block, area);
 

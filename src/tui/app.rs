@@ -2043,6 +2043,10 @@ pub(crate) struct App {
     /// SENTINEL-1 (CT-P5) — the continuity watch's cooldown floor. On-save
     /// incremental re-check is gated by `continuity.ambient` + this throttle.
     continuity_last_run: Option<std::time::Instant>,
+    /// 3.26 LP-D — `Ctrl+B '` script input inside a `#lang` span.
+    script_input: Option<script_input::ScriptInput>,
+    /// 3.26 LP-D — `Ctrl+B "` span view (script ↔ romanized on the border).
+    script_view: bool,
     /// POEM-TUI (PO-P16) — ambient Inner Poet: auto fast-scan a verse paragraph
     /// on open when on (toggled `Ctrl+B J → P → A`). Free (no LLM), so no cost
     /// cap; `poet_ambient_fp` debounces re-scans of identical (paragraph, text).
@@ -2771,6 +2775,7 @@ mod timeline_impl;
 mod tree_impl;
 mod fact_card;
 mod gloss_card;
+mod script_input;
 #[cfg(test)]
 mod modal_probe;
 #[cfg(test)]
@@ -2801,6 +2806,8 @@ mod snippet_probe;
 mod answer_probe;
 #[cfg(test)]
 mod gloss_probe;
+#[cfg(test)]
+mod span_probe;
 #[cfg(test)]
 mod comments_probe;
 
@@ -3617,6 +3624,34 @@ pub(crate) fn emit_prose_finding(language: &str, para_id: Uuid, pf: &crate::conl
     n
 }
 
+/// LP-D — post one in-span agreement finding as a `conlang_form` row.
+pub(crate) fn emit_agreement_finding(language: &str, para_id: Uuid, f: &crate::conlang::oracle::AgreementFinding) {
+    use crate::pane::output::{Lifetime, Message, Severity, kinds};
+    let text = format!("[{language}] {} (head `{}`)", f.finding.message, f.head);
+    let msg = Message::new(
+        kinds::CONLANG_FORM,
+        Severity::Warning,
+        Lifetime::UntilActedOn,
+        serde_json::json!({ "text": text, "word": f.word, "language": language, "head": f.head, "agreement": true }),
+    )
+    .with_source_paragraph(para_id)
+    .with_source_language(language.to_string());
+    crate::pane::output::emit(&msg);
+}
+
+/// LP-D — post everything [`crate::conlang::oracle::scan_paragraph`] found.
+pub(crate) fn emit_paragraph_findings(language: &str, para_id: Uuid, f: &crate::conlang::oracle::ParagraphFindings) -> usize {
+    let mut n = 0;
+    for pf in &f.words {
+        n += emit_prose_finding(language, para_id, pf);
+    }
+    for a in &f.agreement {
+        emit_agreement_finding(language, para_id, a);
+        n += 1;
+    }
+    n
+}
+
 /// ORACLE — the conlang phonotactic guardian over the whole manuscript in the
 /// review pass. For each defined language, scan every user-book paragraph for
 /// words that segment into that language's inventory but break its phonotactics,
@@ -3626,14 +3661,13 @@ pub(crate) fn emit_prose_finding(language: &str, para_id: Uuid, pf: &crate::conl
 fn run_oracle_check(
     store: &Store,
     cfg: &Config,
-    _layout: &ProjectLayout,
+    layout: &ProjectLayout,
 ) -> std::result::Result<usize, String> {
     use crate::pane::output::kinds;
-    use unicode_segmentation::UnicodeSegmentation;
 
     let clear = || {
         if let Some(s) = crate::pane::output::active() {
-            for kind in [kinds::ORACLE, kinds::CONLANG_FORM] {
+            for kind in [kinds::ORACLE, kinds::CONLANG_FORM, kinds::CONLANG_SPEAKER] {
                 if let Ok(msgs) = s.by_kind(kind) {
                     for m in &msgs {
                         let _ = s.dismiss(m.id);
@@ -3696,16 +3730,40 @@ fn run_oracle_check(
         }
         let Ok(Some(bytes)) = store.get_content(node.id) else { continue };
         let Ok(body) = std::str::from_utf8(&bytes) else { continue };
-        let plain = crate::audiobook::typst_to_plain(body);
-        let words: Vec<String> = plain.unicode_words().map(String::from).collect();
-        if words.is_empty() {
-            continue;
-        }
         for (title, m) in &langs {
-            for pf in crate::conlang::oracle::scan_prose_with(m.phon(), m.analyzer(), m.forms(), &words) {
-                count += emit_prose_finding(title, node.id, &pf);
-            }
+            let found = crate::conlang::oracle::scan_paragraph(title, m, body, cfg.oracle.prose_agreement);
+            count += emit_paragraph_findings(title, node.id, &found);
         }
+    }
+
+    // LP-D — a character heard speaking a language they declare nothing in,
+    // once per chapter.
+    let links = crate::conlang::links::ConlangLinks::load(store.project_root()).unwrap_or_default();
+    let mix = crate::conlang::speech::collect(store, &h, Some((layout, cfg)));
+    for mm in mix.mismatches(&links) {
+        use crate::pane::output::{Lifetime, Message, Severity};
+        let text = format!(
+            "[{}] {} speaks {} in chapter {} ({} word{}) but declares no {} — `inkhaven language link-character`",
+            mm.language,
+            mm.character,
+            mm.language,
+            mm.chapter_ord,
+            mm.words,
+            if mm.words == 1 { "" } else { "s" },
+            mm.language
+        );
+        let mut msg = Message::new(
+            kinds::CONLANG_SPEAKER,
+            Severity::Info,
+            Lifetime::UntilActedOn,
+            serde_json::json!({ "text": text, "character": mm.character, "language": mm.language, "chapter": mm.chapter_ord }),
+        )
+        .with_source_language(mm.language.clone());
+        if let Some(pid) = mm.para_id {
+            msg = msg.with_source_paragraph(pid);
+        }
+        crate::pane::output::emit(&msg);
+        count += 1;
     }
     Ok(count)
 }
@@ -3974,6 +4032,8 @@ impl App {
             prose_auto: prose_ambient,
             prose_last_run: None,
             continuity_last_run: None,
+            script_input: None,
+            script_view: false,
             poet_ambient: false,
             poet_ambient_fp: None,
             poet_store,
@@ -7079,6 +7139,11 @@ impl App {
         // (Shift+Home keeps the textarea's select-to-line-start default.)
         if matches!(key.code, KeyCode::Home) && key.modifiers.is_empty() {
             self.editor_smart_home();
+            return Ok(false);
+        }
+
+        // 3.26 LP-D — script input inside a `#lang` span composes first.
+        if self.script_input_key(&key) {
             return Ok(false);
         }
 
@@ -14447,6 +14512,8 @@ impl App {
             A::TranslateFromInvented => self.start_translate_from_invented(),
             A::TranslateLang3 => self.translate_lang3_to_output(),
             A::ConlangGloss => self.conlang_gloss(),
+            A::ConlangScriptInput => self.toggle_script_input(),
+            A::ConlangScriptView => self.toggle_script_view(),
 
             // ── View prefix ───────────────────────────────────
             A::ViewExportMarkdownBuffer => self.view_export_markdown(ViewMdScope::Buffer),
@@ -19993,7 +20060,6 @@ impl App {
     /// the scan).
     fn oracle_scan_saved_paragraph(&mut self, para_id: Uuid, body: &str) {
         use crate::pane::output::kinds;
-        use unicode_segmentation::UnicodeSegmentation;
 
         if !self.cfg.oracle.enabled || !self.cfg.oracle.on_save {
             return;
@@ -20026,12 +20092,10 @@ impl App {
             return;
         }
 
-        let plain = crate::audiobook::typst_to_plain(body);
-        let words: Vec<String> = plain.unicode_words().map(String::from).collect();
-        if words.is_empty() {
+        if body.trim().is_empty() {
             return;
         }
-
+        let agreement = self.cfg.oracle.prose_agreement;
         for lang in &langs {
             // 3.18 LI-2 — the cached model: reloaded only after the language
             // book itself changed (its stamp comes from `self.hierarchy`,
@@ -20040,12 +20104,9 @@ impl App {
             let Ok((m, _)) = crate::conlang::model::cached(&self.store, &self.hierarchy, lang) else {
                 continue;
             };
-            if m.phonology.is_none() {
-                continue;
-            }
-            for pf in crate::conlang::oracle::scan_prose_with(m.phon(), m.analyzer(), m.forms(), &words) {
-                emit_prose_finding(&lang.title, para_id, &pf);
-            }
+            // LP-D — spans keyed to this language are judged as its words.
+            let found = crate::conlang::oracle::scan_paragraph(&lang.title, &m, body, agreement);
+            emit_paragraph_findings(&lang.title, para_id, &found);
         }
     }
 
@@ -35414,7 +35475,12 @@ pub(super) fn highlight_for_content(
         // (headings, fences, emphasis, links, lists, HRs).
         Some("markdown") | Some("md") =>
             super::markdown_highlight::highlight_markdown_lines(source, theme),
-        _ => highlighter.highlight_lines(source, theme),
+        _ => {
+            let mut lines = highlighter.highlight_lines(source, theme);
+            // 3.26 LP-D — the faint badge on `#lang("…")[…]` spans.
+            super::highlight::badge_lang_spans(&mut lines, source);
+            lines
+        }
     }
 }
 

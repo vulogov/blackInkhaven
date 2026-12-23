@@ -4814,7 +4814,9 @@ pub enum LanguageCommand {
         native_variety: Option<String>,
     },
 
-    /// LANG-1 P2.6 — list the Places and Characters linked to a language.
+    /// LANG-1 P2.6 — list the Places and Characters linked to a language.  LP-D
+    /// — plus who is heard speaking it in attributed dialogue (`#lang` spans),
+    /// and characters heard speaking it who declare no proficiency in it.
     Speakers {
         /// Language name (case-insensitive).
         language: String,

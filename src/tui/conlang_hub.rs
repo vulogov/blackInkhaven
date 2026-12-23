@@ -29,6 +29,9 @@ pub(super) fn build_rows(store: &Store, hierarchy: &Hierarchy, project_root: &Pa
         return rows;
     };
     let links = ConlangLinks::load(project_root).unwrap_or_default();
+    // 3.26 LP-D — the language mix heard in attributed dialogue (the stored
+    // dialogue spans; the review pass and `inkhaven dialogue` refresh them).
+    let mix = crate::conlang::speech::collect(store, hierarchy, None);
     let langs: Vec<&Node> = hierarchy
         .children_of(Some(lang_root.id))
         .into_iter()
@@ -82,6 +85,21 @@ pub(super) fn build_rows(store: &Store, hierarchy: &Hierarchy, project_root: &Pa
             places.len(),
             chars.len()
         )));
+        let heard = mix.of_language(&lang.title);
+        if !heard.is_empty() {
+            let who: Vec<String> = heard
+                .iter()
+                .take(6)
+                .map(|r| format!("{} {}w/{}ch", r.character, r.words, r.chapters.len()))
+                .collect();
+            rows.push(stat(format!("  In dialogue   : {}", who.join(" · "))));
+        }
+        for m in mix.mismatches(&links).iter().filter(|m| m.language == lang.title) {
+            rows.push(stat(format!(
+                "  ⚠ {} speaks {} in ch.{} but declares no {}",
+                m.character, m.language, m.chapter_ord, m.language
+            )));
+        }
         rows.push(stat(String::new()));
     }
     rows.push(stat(

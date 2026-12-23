@@ -5010,11 +5010,15 @@ pub struct OracleConfig {
     pub enabled: bool,
     /// Run the phonotactic guardian when a paragraph is saved.
     pub on_save: bool,
+    /// 3.26 LP-D — inside a `#lang("…")[…]` span, check adjacent head–
+    /// dependent pairs against the language's agreement rules. Off by default:
+    /// prose word order is free, so adjacency is only a guess.
+    pub prose_agreement: bool,
 }
 
 impl Default for OracleConfig {
     fn default() -> Self {
-        Self { enabled: true, on_save: true }
+        Self { enabled: true, on_save: true, prose_agreement: false }
     }
 }
 

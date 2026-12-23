@@ -38,6 +38,9 @@ pub struct FormHit {
     pub gloss: String,
     /// Morpheme segmentation, aligned to the gloss; empty when unknown.
     pub segments: Vec<MorphSeg>,
+    /// LP-D — the paradigm cell's features (`number: pl`); empty for the
+    /// headword and for an `inflection` form.
+    pub features: std::collections::BTreeMap<String, String>,
 }
 
 /// Lowercased surface → every entry form that produces it.
@@ -95,16 +98,26 @@ impl FormIndex {
                     cell: String::new(),
                     gloss: base.clone(),
                     segments: vec![MorphSeg { surface: word.to_string(), gloss: base.clone() }],
+                    features: Default::default(),
                 },
             );
             for (cell, form) in &e.inflection {
                 let tag = cell.trim().to_uppercase();
-                push(form, FormHit { entry: i, cell: tag.clone(), gloss: format!("{base}-{tag}"), segments: Vec::new() });
+                push(
+                    form,
+                    FormHit {
+                        entry: i,
+                        cell: tag.clone(),
+                        gloss: format!("{base}-{tag}"),
+                        segments: Vec::new(),
+                        features: Default::default(),
+                    },
+                );
             }
             if let Some(tmpl) = e.paradigm.as_deref().and_then(|p| morph.paradigm(p)) {
                 for row in paradigm::generate(phon, morph, tmpl, word, &base) {
                     let cell = cell_of(&row.gloss, &base);
-                    push(&row.form, FormHit { entry: i, cell, gloss: row.gloss, segments: row.segments });
+                    push(&row.form, FormHit { entry: i, cell, gloss: row.gloss, segments: row.segments, features: row.features });
                 }
             }
         }

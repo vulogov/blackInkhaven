@@ -24,6 +24,8 @@ pub mod kinds {
     pub const CONLANG_IGT: &str = "conlang_igt";
     /// LP-C — a word whose listed root no paradigm cell inflects that way.
     pub const CONLANG_FORM: &str = "conlang_form";
+    /// LP-D — a character heard speaking a language they declare no proficiency in.
+    pub const CONLANG_SPEAKER: &str = "conlang_speaker";
     pub const TRANSLATION_MEMORY_LISTING: &str = "translation_memory_listing";
     pub const TRANSLATION_CORPUS_PROGRESS: &str = "translation_corpus_progress";
     pub const TRANSLATION_EVAL_RESULT: &str = "translation_eval_result";

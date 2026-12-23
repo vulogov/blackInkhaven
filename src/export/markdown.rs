@@ -382,7 +382,12 @@ pub fn typst_to_markdown(input: &str) -> String {
         // Unknown directive line — preserve verbatim inside an
         // inline code span so the reader sees the macro source
         // without it perturbing surrounding flow.
-        if raw_line.trim_start().starts_with('#') && !raw_line.trim_start().starts_with("#!") {
+        // 3.26 LP-D — a line opening with a `#lang("…")[…]` span is prose: the
+        // span markup is kept as written (Markdown has no language spans).
+        if raw_line.trim_start().starts_with('#')
+            && !raw_line.trim_start().starts_with("#!")
+            && !raw_line.trim_start().starts_with("#lang(")
+        {
             out.push('`');
             out.push_str(raw_line);
             out.push('`');
