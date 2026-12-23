@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | **Proposed 2026-12-22 for 3.26.0** · phases LP-A … LP-I (LP-H and LP-I added 2026-12-22, which deepen the engine) (**LP-A built 2026-12-22**, `87d70b49`; **LP-B built 2026-12-22**, `a1d94acb`) · decisions D1–D8 **confirmed 2026-12-22** (all as proposed; D8, one track A–I for 3.26) |
+| **Status** | **Proposed 2026-12-22 for 3.26.0** · phases LP-A … LP-I (LP-H and LP-I added 2026-12-22, which deepen the engine) (**LP-A built 2026-12-22**, `87d70b49`; **LP-B built 2026-12-22**, `a1d94acb`; **LP-C built 2026-12-22**, `e28a6bf6`) · decisions D1–D8 **confirmed 2026-12-22** (all as proposed; D8, one track A–I for 3.26) |
 | **Builds on** | LANG-1 (the ConLang suite: phonology, morphology, lexicon, Oracle, writing systems), LANG-2 (varieties, contact), LANG-3 (Tier-1 RBMT + translation memory), LANG-IMPROVE-1 (cached `LanguageModel`, multi-segment rules), LING-1 (the `inkhaven linguistic` companion, the Inner Linguist chat), TIMELINE (calendar, `linked_paragraphs`), RESRCH-ANSWER (`/anachronism` dating) |
 | **Theme** | The conlang suite is broad, with 104 `language` verbs, but it lives beside the manuscript, not in it. A conlang word in a chapter is checked only for phonotactics and only when the paragraph already contains a listed word. It cannot be glossed where it stands or typed in its script in the editor. It has no history the Timeline can check, and a passage cannot say which language it is in. The companion's chat says forms it never verifies. LANG-PROSE brings the language into the prose: the word under the cursor explains itself, an impossible inflection is flagged with the nearest real one, a passage carries its language through to the export, a scene dated before a sound change hears the older form, and the Inner Linguist checks what it says. Behind it, the engine itself deepens: rules in features, stress and tone as real phonology, an analyser that reads morphology instead of guessing it, and syntax and translation wide enough for the sentences a novel actually contains. |
 | **New runtime crates** | **none**. Everything reuses `conlang::{parse, oracle, model, features, phonology::rewrite, writing::input, diachronic, variety}`, the Timeline `Calendar` and the existing provider path. No network. The LLM is used only in LP-F, which is the companion chat already. |
@@ -159,6 +159,24 @@
 - **Output rows.** `conlang_form` rows, anchored to the paragraph, open the LP-B card.
   `inkhaven language scan-manuscript` reports the same findings headless and exits 1 on one
   (for a pre-push hook beside `research --check`).
+
+> **Built 2026-12-22** (`e28a6bf6`). `oracle::check_form` is the second level of
+> `scan_prose_with`, which now takes the model's `FormIndex` (paradigm cells and
+> `inflection` forms are known words, and they anchor the conlang context). Both
+> save paths (on save, and the review pass) run on the cached model through one
+> emitter, `emit_prose_finding`: phonotactics stay `oracle` rows, impossible
+> inflections are `conlang_form` rows (Warning, anchored), and `Enter` opens the
+> LP-B card, which carries the same verdict. `scan-manuscript` prints a findings
+> section, adds `findings` to `--json`, and exits 1 on one. Deviations:
+> 1. **Agreement in prose is deferred to LP-D.** It needs passages tagged with
+>    their language, which LP-D brings; `language.prose_agreement` lands there.
+> 2. D3 is applied per parse: the word is flagged only when *every* affixed parse
+>    reaches a listed root that declares forms; one unjudgeable reading keeps it
+>    quiet. A root with no paradigm and no `inflection` map is never judged.
+> 3. Ablaut and reduplication need no separate check: the parser reaches them,
+>    and a parse that is not one of the root's forms is flagged like any other.
+> 4. The nearest form is by edit distance over the root's forms and the bare
+>    root; ties go to paradigm order.
 
 ### LP-D — A passage knows its language
 - **Language spans.** Prose can mark a span as being in a project language (markup under D1).

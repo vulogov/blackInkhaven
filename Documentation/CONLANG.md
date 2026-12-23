@@ -528,7 +528,7 @@ per bucket and listing each move.
 | `language generate-lexicon --topic … --count … [--semantic] [--yes]` | AI generation behind the dedup gate (illegal / homophone / duplicate-meaning / near-synonym) |
 | `language audit [--json]` | phonotactic violations, homophones, duplicate meanings |
 | `language query [--register] [--domain] [--era] [--pos] [--text]` | filter by the rich fields |
-| `language scan-manuscript [--json]` | candidate undefined conlang words in the prose |
+| `language scan-manuscript [--json]` | candidate undefined conlang words in the prose, plus the on-save findings (exit 1 on one) |
 
 ## Analysis
 
@@ -883,6 +883,26 @@ that replays when you reopen it. The full key table is in
   as a `para:igt` structural paragraph (`// igt: Kel` and a raw text block, so
   the PDF keeps the columns). Punctuation is not a column; an unknown word
   passes through as itself.
+- **An impossible inflection is flagged on save** (3.26, LANG-PROSE LP-C).
+  The on-save Oracle has a second level beside phonotactics. A word whose
+  root is listed, but whose form no paradigm cell (and no `inflection` entry)
+  of that root produces, becomes a `conlang_form` row in the Output pane:
+
+  ```
+  [Kel] `katanki` is not a form of `kata` (parsed as PL.DAT) — nearest: `kataki` (DAT)
+  ```
+
+  The parse is what the analyser reached (stacked affixes, a wrong ablaut
+  grade, a reduplication the paradigm does not have). The nearest form is the
+  closest of the root's own surfaces by edit distance, with its cell. `Enter`
+  on the row opens the gloss card for the word, with the same verdict on it.
+  The check is deliberately narrow: a word whose root is not listed, or whose
+  root declares no paradigm to judge against, is left to the phonotactic level,
+  so it does not guess. The review pass posts the same rows book-wide, and
+  `inkhaven language scan-manuscript <lang>` lists them headless and exits 1
+  when there is one (a pre-push hook beside `research --check`). Paradigm
+  forms are also known words now, so a valid `katan` is no longer listed as a
+  candidate undefined word.
 
 ## Translation — Tier 1 RBMT (LANG-3 P0)
 

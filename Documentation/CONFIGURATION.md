@@ -3516,7 +3516,9 @@ rigor: {
 ORACLE (1.7.9+) — the conlang well-formedness Oracle (`oracle:` block). On
 save, the phonotactic guardian checks the conlang words in the saved
 paragraph — words that segment fully into a language's inventory but aren't
-listed — and flags any that break that language's phonotactics. Zero-AI,
+listed — and flags any that break that language's phonotactics. Since 3.26
+(LP-C) it also flags a word whose listed root no paradigm cell inflects that
+way (a `conlang_form` row, with the nearest valid form). Zero-AI,
 deterministic, never edits prose.
 
 ```hjson
@@ -3529,7 +3531,7 @@ oracle: {
 | Field | Type | Default | Description |
 | ----- | ---- | ------- | ----------- |
 | `enabled` | bool | `true` | Master switch — `false` gates the on-save scan entirely. |
-| `on_save` | bool | `true` | Run the phonotactic guardian when a paragraph is saved. |
+| `on_save` | bool | `true` | Run the phonotactic and form checks when a paragraph is saved. |
 
 ### `sound`
 
