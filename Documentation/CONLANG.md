@@ -140,11 +140,52 @@ Sandhi runs over it, and the pronunciation marks each syllable: `H` acute,
 numeric label in superscript (`ma²¹⁴`), anything else as `^label`. The hover
 card's `ipa` line shows the marked surface (`[ˈsí.nò]`) and a `tone` line
 (`L L → H L (sandhi)` when sandhi changed it); the rendered dictionary and
-the AI `tutorial`'s vocabulary brief show the marked form too. An inflected form
-keeps the melody on its root syllables (affix tone is LP-H). `language doctor`
-reports an entry tone with an undeclared label, the wrong number of labels
-for its syllables, a second pitch accent, or a tone in a language with no
-tone system.
+the AI `tutorial`'s vocabulary brief show the marked form too. `language doctor`
+reports an entry tone with an undeclared label, more labels than syllables
+(unless they form a declared contour, below), a second pitch accent, or a tone
+in a language with no tone system.
+
+**Stress (3.26, LANG-PROSE LP-H).** Besides the shorthand, the stress rule
+takes secondary stress, syllable weight and exceptions:
+
+```hjson
+stress: {
+  primary: "penultimate"
+  secondary: "alternating", direction: "left"    // left | right | both (default)
+  weight: { heavy: ["CVC", "CVV"], attract: true }   // or weight: true
+  exceptions: [
+    { affix: "loc", kind: "attract" }          // the affix takes the stress
+    { affix: "neg", kind: "pre_stressing" }    // the syllable before it does
+    { affix: "def", kind: "neutral" }          // outside the stress domain
+    { root: "kalama", syllable: 1 }            // a root's fixed stress (1-based)
+  ]
+}
+```
+
+Secondary stress falls on every second syllable from the primary (`ˌ` in the
+pronunciation). With `attract`, a heavy syllable in the three syllables at the
+stressed edge (the last three, or the first three for `initial`) takes the
+primary; the one nearest the edge wins. `heavy` also sets what the Latin rule
+counts as heavy. Exceptions apply in this order: neutral affixes at the word's
+edges leave the domain, the rule places stress in what remains, a root's fixed
+stress (the entry's `stress`, or a `root` exception) replaces it, and an
+attracting or pre-stressing affix moves it (the outermost wins). A
+consonant-only affix has no syllable of its own, so it cannot attract.
+The generator records each paradigm form's stress as it assembles the word, and
+the card's `ipa` line, `language stress`, `ink.lang.stress` and `language scan`
+all read that one result.
+
+**Tone in the word (LP-H).** Tone is mapped autosegmentally as the word is
+assembled. A morpheme can carry a melody (`tone: "L"`). Each melody (the
+root's, an affix's) maps left to right onto its own syllables. A shorter melody
+spreads its last tone (`H` on three syllables is `H H H`); in a `pitch_accent`
+system the rest are unaccented instead, taking the second label. A longer
+melody puts its extra tones on the last syllable, which is legal only when the
+result is a declared contour (`H` + `L` → `HL` with `HL` in `tones`). An affix
+with no vowel carries a **floating tone**: a suffix's docks on the syllable
+before it and a prefix's on the one after. A floating tone forms a contour
+with the host's tone when that contour is declared, and replaces it otherwise.
+Sandhi then runs over the whole assembled word.
 
 **Segmentation is case- and normalisation-insensitive.** Every word, headword,
 grapheme, class member and rule atom is NFC-normalised when loaded or typed, and
@@ -195,6 +236,45 @@ boundaries, and prints the form + Leipzig gloss.
 - **reduplication** — `process: "reduplication"` with `reduplicate`: `full` |
   `initial_cv` | `initial_syllable` | `final_syllable` (`kata` → `kakata`).
 
+**Root and pattern (3.26, LANG-PROSE LP-H).** A `root_pattern` process
+interleaves a consonantal root with a vocalic pattern. The root's consonants
+fill the `C` slots in order, and a digit names a radical by number, so a
+repeated digit geminates it:
+
+```hjson
+morphemes: [
+  { id: "pfv",  gloss: "PFV",  process: "root_pattern", pattern: "CaCaC" }    // ktb → katab
+  { id: "ptcp", gloss: "PTCP", process: "root_pattern", pattern: "maCCuuC" }  // ktb → maktuub
+  { id: "int",  gloss: "INT",  process: "root_pattern", pattern: "Ca22aC" }   // ktb → kattab
+  { id: "3sgf", gloss: "3SG.F", form: "at", position: "suffix" }              // katab-at
+]
+```
+
+The dictionary entry is the root (`word: "ktb"`); its consonants are the
+radicals. Prefixes and suffixes attach around the patterned stem as usual. A
+slot whose radical the root lacks stays empty. A pattern with no slot, or a
+`root_pattern` with no pattern, is a `language doctor` warning. So is a cell
+that names an undeclared morpheme.
+
+**Stress and tone as morphology (LP-H).** A cell can mark its category by a
+stress shift or a tone replacement, instead of or as well as an affix:
+
+```hjson
+{ features: { aspect: "pfv" }, morphemes: [], stress: "final" }   // kaˈlama → kalaˈma
+{ features: { tense: "pst" },  morphemes: ["pst"], tone: "L" }    // the melody replaces the root's
+```
+
+Such cells are often homographs in writing. The analyser returns every cell
+they could be.
+
+**Word classes (LP-H).** `word_classes` gives a part of speech its default
+paradigm, which is used for every entry of that class that names no
+`paradigm`. It also lists the categories every word of the class must mark:
+
+```hjson
+word_classes: [ { pos: "verb", paradigm: "verb", required: ["tense"] } ]
+```
+
 **`precedence`** controls how close a stacked affix sits to the root: `0` (the
 default) = any position (declared order kept); `1` = next to the root; `2` = the
 next slot out; … — so `kata` + DAT(1) + PL(2) → `katadi`, `stone-DAT-PL`,
@@ -214,6 +294,31 @@ copy `features` from its `head`, realised through a named `paradigm`:
 katat"` prints an aligned interlinear (the words over their Leipzig glosses).
 It recognises inflected *and* allophony-altered forms (`katat` → `stone-DAT`)
 by generating each entry's paradigm forward and matching.
+
+**The analyser (LP-H).** `inkhaven language parse <lang> --word W` (and the
+companion's `/parse`, the card, and the on-save check) reads the paradigms
+in reverse:
+- Every cell's prefix chain and suffix chain are stored in a trie over
+  segments, both as written and with allophony applied to the chain alone. The
+  word's edges therefore name the cells it could be.
+- The stem between the edges is undone through the cell's stem-internal
+  morphemes (a pattern, ablaut, reduplication, an infix or circumfix) to
+  candidate roots.
+- Each candidate is checked by generating only that cell for that root. A
+  verified parse prints its cell (`drs ‘study’ + 3SG.F + PFV  [verb: PFV.3SG.F]`).
+
+The older free affix stripping still runs beside it, for stacks no cell lists,
+and its parses are scored against the morphotactics:
+- slot order by `precedence`;
+- at most one affix per slot or per `category`;
+- the categories the word class `required` (a cell that has the feature but no
+  affix for it marks it with zero).
+
+Each violation is printed under the parse and sorts it last, and the card
+drops parses that have violations. A word that reaches no listed root but
+whose edges match a cell gets a **guess**: `guess: ?ROOT-PFV-3SG.F (root
+`s-l-m`)` in `parse`, and on the card. The guesses stay apart from the
+parses, so the on-save check still judges only listed roots (D3).
 
 **Derived forms.** A `derivations` list in the Morphology block coins new
 lexemes (agent nouns, diminutives, …):

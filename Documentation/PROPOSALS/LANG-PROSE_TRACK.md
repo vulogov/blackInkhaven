@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | **Proposed 2026-12-22 for 3.26.0** · phases LP-A … LP-I (LP-H and LP-I added 2026-12-22, which deepen the engine) (**LP-A built 2026-12-22**, `87d70b49`; **LP-B built 2026-12-22**, `a1d94acb`; **LP-C built 2026-12-22**, `e28a6bf6`; **LP-D built 2026-12-22**, `e54cd452`; **LP-E built 2026-12-22**, `2ce75850`; **LP-F built 2026-12-23**, `507414cd`; **LP-G built 2026-12-23**, `3045f65a`) · decisions D1–D8 **confirmed 2026-12-22** (all as proposed; D8, one track A–I for 3.26) |
+| **Status** | **Proposed 2026-12-22 for 3.26.0** · phases LP-A … LP-I (LP-H and LP-I added 2026-12-22, which deepen the engine) (**LP-A built 2026-12-22**, `87d70b49`; **LP-B built 2026-12-22**, `a1d94acb`; **LP-C built 2026-12-22**, `e28a6bf6`; **LP-D built 2026-12-22**, `e54cd452`; **LP-E built 2026-12-22**, `2ce75850`; **LP-F built 2026-12-23**, `507414cd`; **LP-G built 2026-12-23**, `3045f65a`; **LP-H built 2026-12-23**, `90bb566c`) · decisions D1–D8 **confirmed 2026-12-22** (all as proposed; D8, one track A–I for 3.26) |
 | **Builds on** | LANG-1 (the ConLang suite: phonology, morphology, lexicon, Oracle, writing systems), LANG-2 (varieties, contact), LANG-3 (Tier-1 RBMT + translation memory), LANG-IMPROVE-1 (cached `LanguageModel`, multi-segment rules), LING-1 (the `inkhaven linguistic` companion, the Inner Linguist chat), TIMELINE (calendar, `linked_paragraphs`), RESRCH-ANSWER (`/anachronism` dating) |
 | **Theme** | The conlang suite is broad, with 104 `language` verbs, but it lives beside the manuscript, not in it. A conlang word in a chapter is checked only for phonotactics and only when the paragraph already contains a listed word. It cannot be glossed where it stands or typed in its script in the editor. It has no history the Timeline can check, and a passage cannot say which language it is in. The companion's chat says forms it never verifies. LANG-PROSE brings the language into the prose: the word under the cursor explains itself, an impossible inflection is flagged with the nearest real one, a passage carries its language through to the export, a scene dated before a sound change hears the older form, and the Inner Linguist checks what it says. Behind it, the engine itself deepens: rules in features, stress and tone as real phonology, an analyser that reads morphology instead of guessing it, and syntax and translation wide enough for the sentences a novel actually contains. |
 | **New runtime crates** | **none**. Everything reuses `conlang::{parse, oracle, model, features, phonology::rewrite, writing::input, diachronic, variety}`, the Timeline `Calendar` and the existing provider path. No network. The LLM is used only in LP-F, which is the companion chat already. |
@@ -395,6 +395,52 @@
   African-style tone language with floating tones, a Semitic-style root-and-pattern language,
   and a stress-shift category. The analyser's results must match the generator's (generate
   every cell, analyse it back, get the same cell).
+
+> **LP-H built 2026-12-23** (`90bb566c`). `StressRule` gains `secondary`
+> (alternating, `direction`), `weight` (`heavy: [CVC, CVV]`, `attract`) and
+> `exceptions` (affix `attract` / `pre_stressing` / `neutral`, root `syllable`);
+> `stress_eval::pattern_in` applies them with the word's morphology. The new
+> `phonology::prosody` maps tone autosegmentally while the word is assembled:
+> - a melody spreads, and extra tones form a declared contour;
+> - a `pitch_accent` melody leaves the rest of the word unaccented;
+> - affixes carry `tone`, and a vowelless affix's tone floats and docks on its
+>   neighbour;
+> - sandhi runs over the whole word.
+>
+> Every `ParadigmRow` (and `FormHit`) carries its `Prosody`, which the card,
+> `language stress`, `ink.lang.stress` and `language scan` all read. LP-G's
+> count check now allows spreading. Morphology gains:
+> - a `root_pattern` process;
+> - cell `stress:` / `tone:`;
+> - `word_classes` (a default paradigm and `required` categories), with
+>   `Morphology::paradigm_for` used by the forms, the gloss index, reverse
+>   translation, diachronics and grounding;
+> - `Morphology::validate`, reported by `language doctor`.
+>
+> The `Analyzer` compiles every cell into prefix and suffix tries (each chain as
+> written and with its allophony surface), undoes the cell's stem-internal
+> morphemes and verifies the candidate by `paradigm::generate_cell`. Free stripping
+> remains for stacks no cell lists, and its parses carry morphotactic
+> `violations`. `ParseReport.guesses` holds `?ROOT` cells. The fixtures cover a
+> weight-sensitive stress system with an attracting affix, floating tones, a
+> Semitic root and pattern, a stress-shift category, and the concatenative
+> morphology with allophony. Each one round-trips: every cell is generated,
+> analysed back, and gives the same cell. Deviations:
+> 1. **A pattern is a morpheme** (`process: root_pattern`, `pattern: "CaCiC"`) that
+>    a cell lists, so it has a gloss like any morpheme, not a paradigm kind.
+>    Gemination is written with numbered slots (`Ca22aC`), because `CC` already
+>    means two radicals in `maCCuuC`.
+> 2. **Weight is syllable shape.** `heavy` takes `CVC` / `CVV`, the same criterion
+>    `metrics.rs` counts moras by; there is no separate mora table. Attraction looks at
+>    the three syllables at the stressed edge.
+> 3. **Guesses do not feed LP-C.** D3 was confirmed strict, so there is no looser
+>    setting: `?ROOT` guesses show on the card and in `parse` / `/parse` only.
+> 4. **The trie is not the only path.** The older free stripping runs beside it for
+>    affix stacks no cell lists, scored rather than replaced. Allophony that changes
+>    the stem itself at a boundary still defeats both.
+> 5. **Suprasegmental cells are homographs in writing.** The analyser returns every
+>    cell a stress-shifted or retoned form could be; it cannot read stress or tone
+>    from the spelling.
 
 ### LP-I — Syntax and translation wide enough for a novel
 - **Verb features.** `Clause` gains `tense`, `aspect`, `mood`, `evidential` and
