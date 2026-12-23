@@ -1820,8 +1820,14 @@ Commands (typed in the prompt; all run locally, no model call): `/trace <rule>`
 (preview a sound change), `/parse <word>`, `/check <word>` (the Oracle),
 `/tree <verb> <subject> [object] [indirect]`, `/clause …`, `/igt <sentence>`,
 `/texts`, `/settrans <name> = <translation>`, `/frequency`, `/kwic <word>`,
-`/coll <word>`, `/hypotheses`, `/hcheck <id>`. Anything else is a question to
-the Inner Linguist. The transcript is a named **session**
+`/coll <word>`, `/hypotheses`, `/hcheck <id>`. Into the **Preview** pane (3.26
+LP-F, each the `inkhaven language` command itself): `/paradigm <root> <template>
+[gloss]`, `/gloss <text>`, `/syllabify <word>`, `/romanize <text>`,
+`/sentence <subject> <verb> [object]`, `/harmony`, `/distribution`, `/sketch`,
+`/at <year | era> <text>`. Anything else is a question to the Inner Linguist,
+grounded in a capped summary of the selected language; the forms its answer
+proposes are checked, a failing one is marked `⚠ not a valid form: …`, and one
+automatic repair turn (`↻ …`) asks for the corrections. The transcript is a named **session**
 (`.inkhaven/linguistic-sessions/<name>.json`, default `default`) that replays on
 reopen; only completed answers are recorded — a failed or cancelled stream is
 shown in the chat but not saved. See [CONLANG.md](CONLANG.md#the-linguistic-companion-inkhaven-linguistic).

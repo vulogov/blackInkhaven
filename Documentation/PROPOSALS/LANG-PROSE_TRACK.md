@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | **Proposed 2026-12-22 for 3.26.0** · phases LP-A … LP-I (LP-H and LP-I added 2026-12-22, which deepen the engine) (**LP-A built 2026-12-22**, `87d70b49`; **LP-B built 2026-12-22**, `a1d94acb`; **LP-C built 2026-12-22**, `e28a6bf6`; **LP-D built 2026-12-22**, `e54cd452`; **LP-E built 2026-12-22**, `2ce75850`) · decisions D1–D8 **confirmed 2026-12-22** (all as proposed; D8, one track A–I for 3.26) |
+| **Status** | **Proposed 2026-12-22 for 3.26.0** · phases LP-A … LP-I (LP-H and LP-I added 2026-12-22, which deepen the engine) (**LP-A built 2026-12-22**, `87d70b49`; **LP-B built 2026-12-22**, `a1d94acb`; **LP-C built 2026-12-22**, `e28a6bf6`; **LP-D built 2026-12-22**, `e54cd452`; **LP-E built 2026-12-22**, `2ce75850`; **LP-F built 2026-12-23**, `507414cd`) · decisions D1–D8 **confirmed 2026-12-22** (all as proposed; D8, one track A–I for 3.26) |
 | **Builds on** | LANG-1 (the ConLang suite: phonology, morphology, lexicon, Oracle, writing systems), LANG-2 (varieties, contact), LANG-3 (Tier-1 RBMT + translation memory), LANG-IMPROVE-1 (cached `LanguageModel`, multi-segment rules), LING-1 (the `inkhaven linguistic` companion, the Inner Linguist chat), TIMELINE (calendar, `linked_paragraphs`), RESRCH-ANSWER (`/anachronism` dating) |
 | **Theme** | The conlang suite is broad, with 104 `language` verbs, but it lives beside the manuscript, not in it. A conlang word in a chapter is checked only for phonotactics and only when the paragraph already contains a listed word. It cannot be glossed where it stands or typed in its script in the editor. It has no history the Timeline can check, and a passage cannot say which language it is in. The companion's chat says forms it never verifies. LANG-PROSE brings the language into the prose: the word under the cursor explains itself, an impossible inflection is flagged with the nearest real one, a passage carries its language through to the export, a scene dated before a sound change hears the older form, and the Inner Linguist checks what it says. Behind it, the engine itself deepens: rules in features, stress and tone as real phonology, an analyser that reads morphology instead of guessing it, and syntax and translation wide enough for the sentences a novel actually contains. |
 | **New runtime crates** | **none**. Everything reuses `conlang::{parse, oracle, model, features, phonology::rewrite, writing::input, diachronic, variety}`, the Timeline `Calendar` and the existing provider path. No network. The LLM is used only in LP-F, which is the companion chat already. |
@@ -287,6 +287,31 @@
 - **Parity where it counts.** Companion commands `/paradigm`, `/gloss`, `/syllabify`,
   `/romanize`, `/sentence`, `/harmony`, `/distribution`, `/sketch`, `/rules` (LP-A) and `/at
   <year>` (LP-E), each a thin call into the existing CLI function, rendered in the Preview pane.
+
+> **Built 2026-12-23** (`507414cd`). `linguistic::grounding` holds the capped
+> summary (`GROUNDING_CAP` 4,000 chars; the status line shows size, cap and
+> passage count), `verify` / `mark` / `repair_prompt`. The companion verifies a
+> finished turn in `poll_async` and sends at most one repair (`repair_turn`
+> marks it). Every companion command reads `model::cached` through
+> `lang_model`, which reloads the hierarchy first; the corpus cache is keyed by
+> the language book's `ModelStamp`. The Preview-pane commands run the CLI
+> handlers themselves: `cli::language::capture` points their `open_lang_book` at
+> the companion's store and collects what they print (`out!` / `outn!` replace
+> `println!` / `eprintln!` in those handlers, so the CLI output is unchanged).
+> Deviations:
+> 1. **A coinage is not a failure.** The Oracle's morphology level calls every
+>    unlisted word "no analysis"; checking that would repair every new word, so
+>    a form fails only on phonotactics or on LP-C's impossible inflection.
+> 2. **Candidates are conservative:** a marked token counts only when it is made
+>    entirely of the inventory (an emphasised working-language word usually is
+>    not), and an unmarked one only when it parses to a listed root with
+>    affixes. A marked form with a sound outside the inventory is therefore not
+>    caught.
+> 3. **Marking is inline after the form**, `⚠ not a valid form: …`, and the
+>    repair turn is shown as `↻ <the findings prompt>`.
+> 4. `/rules` (LP-A) keeps rendering in the chat; the other commands go to the
+>    Preview pane. `/sentence` takes the short form `<subject> <verb> [object]`
+>    with the CLI defaults.
 
 ### LP-G — Leftovers the suite owes
 - **Translation negation and questions.** `EnglishClause` gains `negated` and `question`

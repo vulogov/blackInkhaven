@@ -873,10 +873,43 @@ node **Preview**, and the **Metrics** (`m`), **Universals** (`u`) and **Minimal
 pairs** (`p`) reports for the selected language. `i` or `/` opens the prompt;
 `Enter` sends a question or runs one of the local `/commands` (`/trace`,
 `/parse`, `/check`, `/tree`, `/clause`, `/igt`, `/texts`, `/settrans`,
-`/frequency`, `/kwic`, `/coll`, `/hypotheses`, `/hcheck`); `Esc` leaves the
+`/frequency`, `/kwic`, `/coll`, `/hypotheses`, `/hcheck`, and — into the
+Preview pane — `/paradigm`, `/gloss`, `/syllabify`, `/romanize`, `/sentence`,
+`/harmony`, `/distribution`, `/sketch`, `/at`); `Esc` leaves the
 prompt; `?` shows the key reference (3.22). The chat is a named session under `.inkhaven/linguistic-sessions/`
 that replays when you reopen it. The full key table is in
 [KEYBINDING.md](KEYBINDING.md#inkhaven-linguistic-170-ling-1).
+
+**The Inner Linguist checks what it says** (3.26, LANG-PROSE LP-F):
+
+- **Structured grounding.** Each question carries a compact summary of the
+  selected language, built from the cached model: the inventory (IPA and
+  spelling), classes, phonotactic constraints, stress, the allophony and the
+  dated sound changes by name, every paradigm's cells with one example, the
+  grammar (word order, alignment …) and the agreement rules. The RAG passages
+  come after it. The summary is capped at 4,000 characters, and the status line
+  shows its size and the passage count when you ask.
+- **Every proposed form is checked.** When an answer arrives, the forms it
+  proposes in the language are checked: a word it marks (`*…*`, `_…_`,
+  backticks, a fenced block) that is made entirely of the language's sounds,
+  and any word that parses to a listed root with affixes. A form fails when it
+  breaks the phonotactics or is no form its root's paradigm produces (the LP-C
+  check), and the answer is marked in place:
+  `*maranki* ⚠ not a valid form: not a form of `mara` (parsed as PL.DAT) —
+  nearest: `maraki` (DAT)`. A newly coined, well-formed word is not a failure.
+- **One repair turn.** When a form fails, the companion sends one automatic
+  follow-up (`↻ …`) with the findings and asks for corrected forms. The repair
+  is checked too but never repaired again, and it is counted in the session
+  cost like any answer.
+- **On the cached model.** Every companion command reads the cached language
+  model, rebuilt only when the language book changes (also when you edit it in
+  the editor while the companion is open); the corpus cache follows the same
+  stamp.
+- **The `language` commands in the Preview pane.** `/paradigm <root> <template>
+  [gloss]`, `/gloss <text>`, `/syllabify <word>`, `/romanize <text>`,
+  `/sentence <subject> <verb> [object]`, `/harmony`, `/distribution`, `/sketch`
+  and `/at <year | era> <text>` run the CLI command itself for the selected
+  language and show its output in the Preview pane (`/rules` stays in the chat).
 
 ## In the editor
 
