@@ -264,6 +264,9 @@ pub struct WordCard {
     /// LP-C — the parsed form is no form its listed root produces.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub form_check: Option<crate::conlang::oracle::FormFinding>,
+    /// LP-E — the form older / younger speakers use (`axis: age` varieties).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub by_age: Vec<(String, String)>,
 }
 
 impl WordCard {
@@ -286,6 +289,8 @@ pub struct Lang<'a> {
     pub analyzer: &'a Analyzer,
     pub forms: &'a FormIndex,
     pub font: Option<&'a FontConfig>,
+    /// LP-E — the language's varieties (the `axis: age` ones feed `by_age`).
+    pub varieties: &'a [crate::conlang::types::variety::Variety],
 }
 
 impl Lang<'_> {
@@ -411,7 +416,9 @@ pub fn explain(lang: &Lang<'_>, word: &str, conlang_context: bool) -> Option<Wor
 
     let form_check = crate::conlang::oracle::check_form(lang.phon, lang.analyzer, lang.forms, &word.to_lowercase());
 
-    Some(WordCard { word: word.to_string(), readings, pronunciation, script, phonotactics, paradigm, form_check })
+    let by_age = if lang.has_phonology() { crate::conlang::history::by_age(lang.phon, lang.varieties, word) } else { Vec::new() };
+
+    Some(WordCard { word: word.to_string(), readings, pronunciation, script, phonotactics, paradigm, form_check, by_age })
 }
 
 /// The pronunciation lines of `word`; `None` when it does not segment.
@@ -554,7 +561,7 @@ mod tests {
     }
 
     fn lang(f: &Fixture) -> Lang<'_> {
-        Lang { phon: &f.phon, morph: &f.morph, entries: &f.entries, analyzer: &f.analyzer, forms: &f.forms, font: None }
+        Lang { phon: &f.phon, morph: &f.morph, entries: &f.entries, analyzer: &f.analyzer, forms: &f.forms, font: None, varieties: &[] }
     }
 
     #[test]

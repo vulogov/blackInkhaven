@@ -63,6 +63,13 @@ pub struct DictionaryEntry {
     /// LANG-1 P2.4 — in-world era this word belongs to (time-layering).
     #[serde(default)]
     pub era: Option<String>,
+    /// 3.26 LP-E — when the word is first attested: a Timeline year, a range,
+    /// or an era name (`Meta/overview` `eras`).
+    #[serde(default, deserialize_with = "crate::conlang::dating::de_opt_when", skip_serializing_if = "Option::is_none")]
+    pub attested: Option<String>,
+    /// 3.26 LP-E — when the word falls out of use (same forms as `attested`).
+    #[serde(default, deserialize_with = "crate::conlang::dating::de_opt_when", skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
     /// LANG-1 P2.4 — free-form etymology note (structured cognates: P4).
     /// Often already present in hand-authored entries; now parsed.
     #[serde(default)]
@@ -172,6 +179,11 @@ pub struct MetaOverview {
     pub stemmer: String,
     #[serde(default)]
     pub example_corpus_ref: String,
+    /// 3.26 LP-E — named eras of the Timeline calendar, each a year range
+    /// (`third_age: { from: 3001, to: 3441 }`), so `era`, `since` and
+    /// `attested` can name an era.
+    #[serde(default)]
+    pub eras: std::collections::BTreeMap<String, crate::conlang::dating::EraSpan>,
 }
 
 /// Parse the Meta/overview body the same way as a

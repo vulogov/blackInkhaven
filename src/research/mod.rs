@@ -72,6 +72,7 @@ pub(crate) mod drift;
 pub(crate) mod upgrade;
 pub(crate) mod anachronism;
 pub(crate) mod anachronism_deep;
+pub(crate) mod anachronism_lang;
 pub(crate) mod check;
 mod scholar_report;
 mod socrates;
@@ -245,6 +246,8 @@ pub(crate) struct ResearchInvocation {
     pub anachronism: Option<String>,
     /// 3.25 READ-E — `--deep` with `--anachronism`: the per-chapter provider pass.
     pub deep: bool,
+    /// 3.26 LP-E — `--language` with `--anachronism`: the project languages' stage.
+    pub language_stage: bool,
     /// 3.24 RESRCH-ANSWER-F — `--check`: the health gate and its knobs.
     pub check: bool,
     pub probe: bool,
@@ -372,6 +375,9 @@ pub(crate) fn run(project: &Path, inv: ResearchInvocation) -> Result<()> {
     }
     if let Some(scope) = inv.anachronism.as_deref() {
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
+        if inv.language_stage {
+            return anachronism_lang::cli(&layout, &cfg, &store, scope, inv.json);
+        }
         return anachronism::anachronism_cli(&layout, &cfg, &store, scope, inv.deep, inv.max, inv.dry_run, inv.json);
     }
     if let Some(target) = inv.upgrade.as_deref() {

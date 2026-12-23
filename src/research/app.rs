@@ -1789,11 +1789,32 @@ impl ResearchApp {
             self.status_message = Some("anachronism: a run is still in progress".to_string());
             return;
         }
+        // 3.26 LP-E — `--language`: the project languages' stage (any calendar,
+        // no network), synchronous.
+        let words: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();
+        if words.contains(&"--language") {
+            let rest: Vec<&str> = words.into_iter().filter(|w| *w != "--language").collect();
+            let scope = if rest.is_empty() { "all".to_string() } else { rest.join(" ") };
+            let prompt = format!("/anachronism {scope} --language");
+            let body = match super::anachronism_lang::run(&self.store, &self.layout, &self.hierarchy, &self.cfg, &scope) {
+                Ok(r) => {
+                    self.status_message = Some(format!("anachronism --language: {} hit(s)", r.hits()));
+                    super::anachronism_lang::render(&r)
+                }
+                Err(e) => {
+                    self.status_message = Some("anachronism --language: skipped".to_string());
+                    format!("anachronism --language: {e}")
+                }
+            };
+            self.chat_history.push(ChatTurn::with_response(prompt, body));
+            self.chat_scroll = 0;
+            return;
+        }
         let (scope, deep, max, dry_run) = match deep_pass::parse_args(arg.unwrap_or("")) {
             Ok(v) => v,
             Err(why) => {
                 self.status_message =
-                    Some(format!("{why} — usage: /anachronism [book|book/chapter|all] [--deep [--max N]] [--dry-run]"));
+                    Some(format!("{why} — usage: /anachronism [book|book/chapter|all] [--deep [--max N]] [--dry-run] [--language]"));
                 return;
             }
         };

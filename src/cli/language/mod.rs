@@ -301,6 +301,9 @@ pub fn run(project: &Path, cmd: LanguageCommand) -> Result<()> {
             word,
             text,
         } => idiolect(project, &character, word.as_deref(), text.as_deref()),
+        LanguageCommand::At { language, year, text, variety, json } => {
+            language_at(project, &language, &year, &text.join(" "), variety.as_deref(), json)
+        }
         LanguageCommand::ScanManuscript { language, json } => {
             scan_manuscript(project, &language, json)
         }

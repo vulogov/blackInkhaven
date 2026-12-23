@@ -1398,6 +1398,15 @@ pub enum Command {
         /// `--dry-run` prints the plan. Exits 2 when a provider call failed.
         #[arg(long, requires = "anachronism")]
         deep: bool,
+        /// 3.26 LP-E — with `--anachronism`: the project languages' stage
+        /// instead of the Wikidata one. On any Timeline calendar, each dated
+        /// paragraph's words of a project language are judged against the scene:
+        /// a word attested later (or of a later era), a form that already shows a
+        /// sound change dated after the scene (with the older form), a variety
+        /// used before its `since`; a word already out of use is a softer row.
+        /// No network. Exits 1 on a hit.
+        #[arg(long = "language", requires = "anachronism", conflicts_with = "deep")]
+        anachronism_language: bool,
         /// 3.24 RESRCH-ANSWER — the research health gate: six counts
         /// (unsupported paragraphs, stale links, aging facts, dead sources,
         /// open contradictions, anachronism hits) in one headless run, no
@@ -5874,6 +5883,27 @@ pub enum LanguageCommand {
         provider: Option<String>,
     },
 
+    /// 3.26 LP-E — the words as they stood in a year of the Timeline calendar
+    /// (or a named era from `Meta/overview` `eras`): each word's proto form runs
+    /// through only the diachronic rules whose `since` is by then (undated rules
+    /// count as in effect), an inflected form is re-inflected by its cell, and
+    /// words not yet attested or already out of use are noted.
+    At {
+        /// Language name (case-insensitive).
+        language: String,
+        /// A year, a range (its start is used) or an era name.
+        year: String,
+        /// The words or text.
+        #[arg(required = true, num_args = 1..)]
+        text: Vec<String>,
+        /// Also apply this variety's sound changes dated by then.
+        #[arg(long)]
+        variety: Option<String>,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
+
     /// LANG-1 P2.7 — scan the manuscript for candidate **undefined** conlang
     /// words: words that look like the language (segment fully into its
     /// inventory + pass its phonotactics) but aren't in the dictionary.  Only
@@ -7622,6 +7652,7 @@ impl Cli {
                 dry_run,
                 anachronism,
                 deep,
+                anachronism_language,
                 check,
                 probe,
                 aging_days,
@@ -7682,6 +7713,7 @@ impl Cli {
                     dry_run,
                     anachronism,
                     deep,
+                    language_stage: anachronism_language,
                     check,
                     probe,
                     aging_days,

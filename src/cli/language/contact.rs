@@ -372,6 +372,8 @@ pub(crate) fn propose_dialect(
         .map(str::to_string)
         .unwrap_or_else(|| describe.split_whitespace().last().unwrap_or("variety").to_lowercase());
     let variety = Variety {
+        since: None,
+        generation: None,
         id: var_id.clone(),
         kind: "dialect".into(),
         axis: String::new(),

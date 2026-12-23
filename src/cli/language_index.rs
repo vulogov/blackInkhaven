@@ -34,7 +34,7 @@ pub const GROUPS: &[(&str, &[&str])] = &[
     ]),
     ("Corpus and texts", &["texts", "frequency", "concordance", "collocations", "corpus", "eval"]),
     ("Translation", &["translate", "reverse", "cross", "remember", "memory", "export-translation"]),
-    ("Diachronics", &["family-tree", "cognates", "sound-change", "reconstruct", "realism-check"]),
+    ("Diachronics", &["family-tree", "cognates", "sound-change", "reconstruct", "realism-check", "at"]),
     ("Varieties and contact", &[
         "varieties", "lect", "dialects", "propose-dialect", "borrow", "propose-loans", "areal",
         "areal-check", "idiolect", "link-place", "link-character", "speakers", "ecology",

@@ -94,7 +94,7 @@ impl App {
     /// `iso_code`, any case.
     pub(super) fn span_language(&self, key: &str) -> Option<Node> {
         let books = self.language_books();
-        let k = key.trim();
+        let k = crate::conlang::span::split_key(key).0;
         if let Some(b) = books.iter().find(|b| b.title.eq_ignore_ascii_case(k)) {
             return Some(b.clone());
         }
@@ -139,6 +139,7 @@ impl App {
                 analyzer: m.analyzer(),
                 forms: m.forms(),
                 font: font.as_ref(),
+                varieties: &m.varieties.varieties,
             };
             // A conlang context: some other word of the paragraph is a word
             // of this language (the on-save scan's guard).
@@ -185,6 +186,7 @@ impl App {
                 analyzer: m.analyzer(),
                 forms: m.forms(),
                 font: None,
+                varieties: &m.varieties.varieties,
             };
             let igt = hover::gloss_passage(&lang, text);
             if igt.recognised == 0 {
@@ -434,6 +436,9 @@ pub(super) fn gloss_card_lines(card: &WordCard, show_paradigm: bool) -> Vec<Card
         if let Some(n) = &e.notes {
             out.push(("notes", n.clone()));
         }
+    }
+    for (who, form) in &card.by_age {
+        out.push(("by age", format!("{who}: {form}")));
     }
     if let Some(f) = &card.form_check {
         out.push(("", String::new()));

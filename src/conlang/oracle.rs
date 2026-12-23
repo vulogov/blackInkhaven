@@ -459,7 +459,10 @@ pub fn scan_paragraph(
         out.words = scan_prose_with(phon, analyzer, forms, &outside);
     }
     let iso = model.overview.as_ref().map(|o| o.iso_code.trim().to_string()).unwrap_or_default();
-    let ours = |key: &str| key.trim().eq_ignore_ascii_case(language) || (!iso.is_empty() && key.trim().eq_ignore_ascii_case(&iso));
+    let ours = |key: &str| {
+        let k = crate::conlang::span::split_key(key).0;
+        k.eq_ignore_ascii_case(language) || (!iso.is_empty() && k.eq_ignore_ascii_case(&iso))
+    };
     for (key, inner) in crate::conlang::span::texts(body) {
         if !ours(&key) {
             continue;

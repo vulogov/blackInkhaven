@@ -509,6 +509,7 @@ mod tests {
             phonemes: [ { ipa: "a", kind: "vowel" }, { ipa: "i", kind: "vowel" }, { ipa: "e", kind: "vowel" } ]
         }"#);
         p.allophony.push(AllophonyRule {
+            since: None,
             name: "hand".into(),
             lhs: vec![PatternAtom::Symbol("ai".into())],
             rhs: vec![crate::conlang::types::RhsAtom::Literal("e".into())],

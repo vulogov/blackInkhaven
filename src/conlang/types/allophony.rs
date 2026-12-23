@@ -109,6 +109,9 @@ pub struct AllophonyRule {
     pub iterative: bool,
     /// The original SPE rule string (`k > tʃ / _ i`), for display.
     pub source: String,
+    /// 3.26 LP-E — when the change happened (a diachronic rule) or set in (a
+    /// variety's change): a Timeline year or an era name. `None` = undated.
+    pub since: Option<String>,
 }
 
 impl PatternAtom {
@@ -311,6 +314,8 @@ struct RawRule {
     direction: Option<String>,
     #[serde(default)]
     iterative: bool,
+    #[serde(default, deserialize_with = "crate::conlang::dating::de_opt_when")]
+    since: Option<String>,
 }
 
 impl TryFrom<RawRule> for AllophonyRule {
@@ -338,6 +343,7 @@ impl TryFrom<RawRule> for AllophonyRule {
             direction,
             iterative: r.iterative,
             source: r.rule.trim().to_string(),
+            since: r.since,
         })
     }
 }
@@ -361,6 +367,7 @@ impl AllophonyRule {
             optional: false,
             direction: None,
             iterative: false,
+            since: None,
         })
     }
 }

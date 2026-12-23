@@ -337,3 +337,128 @@ pub(crate) fn derive_lexicon_cmd(project: &Path, language: &str, yes: bool) -> R
     }
     Ok(())
 }
+
+/// 3.26 LP-E — `inkhaven language at <lang> <year> <text>`: the words as they
+/// stood in `year` (a Timeline year or an era name). Each word's proto form —
+/// from the proto language's lexicon, else the entry's `*etymology` — runs
+/// through only the diachronic rules dated by then (undated rules count as in
+/// effect); an inflected form is re-inflected on the older root by its cell.
+/// `--variety` adds that variety's changes dated by then.
+pub(crate) fn language_at(project: &Path, language: &str, year: &str, text: &str, variety: Option<&str>, json: bool) -> Result<()> {
+    use unicode_segmentation::UnicodeSegmentation;
+    use crate::conlang::history::{History, rules_at};
+    let (store, hierarchy, lang_book) = open_lang_book(project, language)?;
+    let model = crate::conlang::model::LanguageModel::load(&store, &hierarchy, &lang_book)?;
+    let proto_model = model
+        .diachronics
+        .as_ref()
+        .and_then(|d| d.proto.clone())
+        .and_then(|p| all_language_books(&hierarchy).into_iter().find(|b| b.title.eq_ignore_ascii_case(p.trim())))
+        .and_then(|b| crate::conlang::model::LanguageModel::load(&store, &hierarchy, &b).ok());
+    let history = History::new(&model, proto_model.as_ref());
+    let at = history.eras.start_of(year).ok_or_else(|| {
+        Error::Config(format!(
+            "`{year}` is not a year, a range or an era of {} (Meta/overview `eras`)",
+            lang_book.title
+        ))
+    })?;
+    let rules: &[crate::conlang::types::AllophonyRule] = model.diachronics.as_ref().map(|d| d.rules.as_slice()).unwrap_or(&[]);
+    let pending: Vec<String> = rules
+        .iter()
+        .filter_map(|r| {
+            let since = history.eras.start_of(r.since.as_deref()?)?;
+            (since > at).then(|| format!("{} (since {since})", r.source))
+        })
+        .collect();
+    let var = match variety {
+        Some(v) => Some(model.varieties.get(v).ok_or_else(|| Error::Config(format!("{} has no variety `{v}`", lang_book.title)))?),
+        None => None,
+    };
+    let mut notes: Vec<String> = Vec::new();
+    if let Some(v) = var
+        && let Some(since) = history.variety_since(v)
+        && since > at
+    {
+        notes.push(format!("the {} variety only arises in {since}", v.id));
+    }
+
+    let forms = model.forms();
+    let mut rows: Vec<(String, String, String)> = Vec::new();
+    for w in text.unicode_words() {
+        let Some(hit) = forms.lookup(w).first() else {
+            rows.push((w.to_string(), w.to_string(), "not a word of the lexicon".into()));
+            continue;
+        };
+        let Some(entry) = model.entries.get(hit.entry) else { continue };
+        let mut note = Vec::new();
+        let (from, until) = history.entry_dates(entry);
+        if let Some(f) = from.filter(|f| *f > at) {
+            note.push(format!("not attested until {f}"));
+        }
+        if let Some(u) = until.filter(|u| *u < at) {
+            note.push(format!("out of use after {u}"));
+        }
+        let mut then = match history.form_at(entry, at) {
+            Some(root) if hit.cell.is_empty() => root,
+            Some(root) => {
+                // Re-inflect the older root by the same cell.
+                let older = entry
+                    .paradigm
+                    .as_deref()
+                    .and_then(|p| model.morph().paradigm(p))
+                    .and_then(|t| {
+                        crate::conlang::morphology::paradigm::generate(model.phon(), model.morph(), t, &root, &entry.translation)
+                            .into_iter()
+                            .find(|r| r.features == hit.features && !hit.features.is_empty())
+                    })
+                    .map(|r| r.form);
+                match older {
+                    Some(f) => f,
+                    None => {
+                        note.push(format!("root then `{root}`; the inflection is not re-derived"));
+                        w.to_string()
+                    }
+                }
+            }
+            None => {
+                if !pending.is_empty() {
+                    note.push("no proto form (proto lexicon or `*etymology`) to derive from".into());
+                }
+                w.to_string()
+            }
+        };
+        if let Some(v) = var {
+            let changes = rules_at(&v.sound_changes, &history.eras, at);
+            then = crate::conlang::diachronic::apply::derive_form(model.phon(), &changes, &then);
+        }
+        rows.push((w.to_string(), then, note.join("; ")));
+    }
+
+    if json {
+        let v = serde_json::json!({
+            "language": lang_book.title,
+            "year": at,
+            "variety": var.map(|v| v.id.clone()),
+            "not_yet": pending,
+            "notes": notes,
+            "words": rows.iter().map(|(w, t, n)| serde_json::json!({ "word": w, "then": t, "note": n })).collect::<Vec<_>>(),
+        });
+        println!("{}", serde_json::to_string_pretty(&v).map_err(|e| Error::Store(format!("serialising: {e}")))?);
+        return Ok(());
+    }
+    let var_label = var.map(|v| format!(" ({})", v.id)).unwrap_or_default();
+    println!("{}{var_label} in {at}", lang_book.title);
+    let wl = rows.iter().map(|(w, _, _)| w.chars().count()).max().unwrap_or(0);
+    let tl = rows.iter().map(|(_, t, _)| t.chars().count()).max().unwrap_or(0);
+    for (w, t, n) in &rows {
+        let n = if n.is_empty() { String::new() } else { format!("  ({n})") };
+        println!("  {w:<wl$}  →  {t:<tl$}{n}");
+    }
+    if !pending.is_empty() {
+        println!("\n  not yet in effect: {}", pending.join(" · "));
+    }
+    for n in &notes {
+        println!("  note: {n}");
+    }
+    Ok(())
+}

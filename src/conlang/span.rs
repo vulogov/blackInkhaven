@@ -181,6 +181,16 @@ pub fn outside(body: &str) -> String {
     rewrite(body, false, &mut |_, _| " ".to_string())
 }
 
+/// LP-E — a key may name a variety after a `/` (`kel/lowland`): the language
+/// part and the variety part.
+pub fn split_key(key: &str) -> (&str, Option<&str>) {
+    match key.split_once('/') {
+        Some((l, v)) if !v.trim().is_empty() => (l.trim(), Some(v.trim())),
+        Some((l, _)) => (l.trim(), None),
+        None => (key.trim(), None),
+    }
+}
+
 // ── the project's languages ───────────────────────────────────────────────
 
 /// One project language, as the spans and the exporters see it.
@@ -292,7 +302,7 @@ impl LangTable {
 
     /// The language a span key names: a book title or an `iso_code`, any case.
     pub fn resolve(&self, key: &str) -> Option<&LangInfo> {
-        let k = key.trim();
+        let k = split_key(key).0;
         self.langs
             .iter()
             .find(|l| l.name.eq_ignore_ascii_case(k))

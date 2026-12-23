@@ -518,23 +518,27 @@ fn chapter_of(h: &Hierarchy, node: &Node) -> Option<Uuid> {
     h.ancestors(node).iter().find(|a| a.kind == NodeKind::Chapter).map(|c| c.id)
 }
 
-/// Date the scope's paragraphs and gather their nouns.
-pub(crate) fn plan(
-    store: &Store,
-    layout: &ProjectLayout,
-    h: &Hierarchy,
-    cfg: &Config,
-    scope: &str,
-) -> std::result::Result<Plan, String> {
-    if !real_world_calendar(cfg) {
-        return Err(format!(
-            "the Timeline calendar is `{}`, {NOT_GREGORIAN} — a fictional calendar has no real-world dates to meet (timeline.calendar.preset)",
-            cfg.timeline.calendar.preset.trim()
-        ));
-    }
+/// 3.26 LP-E — one scope paragraph and its scene dating.
+#[derive(Debug, Clone)]
+pub(crate) struct DatedPara {
+    pub id: Uuid,
+    pub path: String,
+    pub span: Span,
+}
+
+/// 3.26 LP-E — the Timeline dating of a scope, on **any** calendar (years in
+/// the project's own calendar): every paragraph with its span (linked events,
+/// else its chapter's), the undated chapters, and the `#anachronism-ok` count.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DatedScope {
+    pub paragraphs: Vec<DatedPara>,
+    pub undated: Vec<String>,
+    pub exempt: usize,
+}
+
+/// Date the scope's paragraphs from the Timeline.
+pub(crate) fn date_scope(h: &Hierarchy, cfg: &Config, scope: &str) -> std::result::Result<DatedScope, String> {
     let roots = ms::resolve_scan_roots(h, scope)?;
-    let allow = AllowList::load(layout)?;
-    let vocab = Vocabulary::build(store, layout, h, &allow);
     let calendar = Calendar::from_config(cfg.timeline.calendar.clone());
 
     // Spans from every event in every user book's Timeline chapter.
@@ -558,7 +562,7 @@ pub(crate) fn plan(
         }
     }
 
-    let mut out = Plan { scope: scope.to_string(), allow: allow.clone(), ..Plan::default() };
+    let mut out = DatedScope::default();
     let mut undated: BTreeSet<String> = BTreeSet::new();
     let mut seen: BTreeSet<Uuid> = BTreeSet::new();
     for root in roots {
@@ -585,27 +589,55 @@ pub(crate) fn plan(
                     }
                 },
             };
-            let text = ms::paragraph_text(store, layout, node).unwrap_or_default();
-            let mut terms = vocab.terms_in(&text);
-            let before = terms.len();
-            for t in terms.iter().filter(|t| allow.allows(&t.key)) {
-                out.allowed_seen.insert((id, t.key.clone()));
-            }
-            terms.retain(|t| !allow.allows(&t.key));
-            out.allowed += before - terms.len();
-            let chapter = chapter_of(h, node).or(node.parent_id);
-            let chapter_path = chapter.and_then(|c| h.get(c)).map(|c| h.slug_path(c)).unwrap_or_default();
-            let seq = out.candidates.len() + out.quiet_paras.len();
-            let c = Candidate { paragraph: id, path: h.slug_path(node), span, terms, chapter, chapter_path, text, seq };
-            if c.terms.is_empty() {
-                out.quiet += 1;
-                out.quiet_paras.push(c);
-                continue;
-            }
-            out.candidates.push(c);
+            out.paragraphs.push(DatedPara { id, path: h.slug_path(node), span });
         }
     }
     out.undated = undated.into_iter().collect();
+    Ok(out)
+}
+
+/// Date the scope's paragraphs and gather their nouns.
+pub(crate) fn plan(
+    store: &Store,
+    layout: &ProjectLayout,
+    h: &Hierarchy,
+    cfg: &Config,
+    scope: &str,
+) -> std::result::Result<Plan, String> {
+    if !real_world_calendar(cfg) {
+        return Err(format!(
+            "the Timeline calendar is `{}`, {NOT_GREGORIAN} — a fictional calendar has no real-world dates to meet (timeline.calendar.preset)",
+            cfg.timeline.calendar.preset.trim()
+        ));
+    }
+    let dated = date_scope(h, cfg, scope)?;
+    let allow = AllowList::load(layout)?;
+    let vocab = Vocabulary::build(store, layout, h, &allow);
+
+    let mut out = Plan { scope: scope.to_string(), allow: allow.clone(), exempt: dated.exempt, ..Plan::default() };
+    for dp in dated.paragraphs {
+        let (id, span) = (dp.id, dp.span);
+        let Some(node) = h.get(id) else { continue };
+        let text = ms::paragraph_text(store, layout, node).unwrap_or_default();
+        let mut terms = vocab.terms_in(&text);
+        let before = terms.len();
+        for t in terms.iter().filter(|t| allow.allows(&t.key)) {
+            out.allowed_seen.insert((id, t.key.clone()));
+        }
+        terms.retain(|t| !allow.allows(&t.key));
+        out.allowed += before - terms.len();
+        let chapter = chapter_of(h, node).or(node.parent_id);
+        let chapter_path = chapter.and_then(|c| h.get(c)).map(|c| h.slug_path(c)).unwrap_or_default();
+        let seq = out.candidates.len() + out.quiet_paras.len();
+        let c = Candidate { paragraph: id, path: dp.path, span, terms, chapter, chapter_path, text, seq };
+        if c.terms.is_empty() {
+            out.quiet += 1;
+            out.quiet_paras.push(c);
+            continue;
+        }
+        out.candidates.push(c);
+    }
+    out.undated = dated.undated;
     Ok(out)
 }
 
