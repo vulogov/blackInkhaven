@@ -89,3 +89,47 @@ impl std::fmt::Display for StressRule {
         self.primary.fmt(f)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn placements_parse_with_their_aliases() {
+        for (s, p) in [
+            ("initial", StressPlacement::Initial),
+            ("FIRST", StressPlacement::Initial),
+            ("final", StressPlacement::Final),
+            ("ultimate", StressPlacement::Final),
+            (" penult ", StressPlacement::Penultimate),
+            ("antepenultimate", StressPlacement::Antepenultimate),
+            ("quantity_sensitive", StressPlacement::LatinRule),
+        ] {
+            assert_eq!(StressPlacement::parse(s), Some(p), "{s}");
+        }
+        assert_eq!(StressPlacement::parse("second"), None);
+    }
+
+    #[test]
+    fn both_wire_forms_deserialize_and_a_bad_name_is_named() {
+        let short: StressRule = serde_hjson::from_str(r#""penultimate""#).unwrap();
+        let full: StressRule = serde_hjson::from_str(r#"{ primary: "penultimate" }"#).unwrap();
+        assert_eq!(short, full);
+        assert_eq!(short.primary, StressPlacement::Penultimate);
+        let e = serde_hjson::from_str::<StressRule>(r#""second""#).unwrap_err().to_string();
+        assert!(e.contains("unknown stress placement `second`"), "{e}");
+    }
+
+    #[test]
+    fn display_round_trips_through_parse() {
+        for p in [
+            StressPlacement::Initial,
+            StressPlacement::Final,
+            StressPlacement::Penultimate,
+            StressPlacement::Antepenultimate,
+        ] {
+            assert_eq!(StressPlacement::parse(&p.to_string()), Some(p));
+        }
+        assert!(StressRule { primary: StressPlacement::LatinRule }.to_string().starts_with("latin"));
+    }
+}

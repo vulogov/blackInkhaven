@@ -80,3 +80,38 @@ pub struct RomanizationScheme {
     #[serde(default)]
     pub contextual: Vec<ContextualRule>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scheme_deserializes_with_its_contextual_rules() {
+        let s: RomanizationScheme = serde_hjson::from_str(
+            r##"{
+              name: "latin"
+              mappings: [ { ipa: "k", roman: "c" }, { ipa: "s", roman: "c" } ]
+              contextual: [
+                { roman: "c", ipa: "s", before: "Front" },
+                { roman: "c", ipa: "k", after: "#" },
+                { roman: "c", ipa: "k", before: "  " }
+              ]
+            }"##,
+        )
+        .unwrap();
+        assert_eq!(s.name, "latin");
+        assert_eq!(s.mappings[1], Mapping { ipa: "s".into(), roman: "c".into() });
+        assert_eq!(s.contextual[0].before, Some(PatternAtom::Symbol("Front".into())));
+        assert_eq!(s.contextual[0].after, None);
+        // `#` is the word edge; a blank context is no context.
+        assert_eq!(s.contextual[1].after, Some(PatternAtom::Boundary));
+        assert_eq!(s.contextual[2].before, None);
+    }
+
+    #[test]
+    fn mappings_and_contextual_default_to_empty() {
+        let s: RomanizationScheme = serde_hjson::from_str(r#"{ name: "bare" }"#).unwrap();
+        assert!(s.mappings.is_empty() && s.contextual.is_empty());
+        assert!(serde_hjson::from_str::<RomanizationScheme>(r#"{ mappings: [] }"#).is_err(), "name is required");
+    }
+}

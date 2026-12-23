@@ -42,6 +42,12 @@ pub struct EnglishClause {
     /// pronoun, defaulting to `"3"`.
     pub verb_person: String,
     pub object: Option<EnglishNp>,
+    /// LP-G — the clause is negated (`do/does/did not`, an `n't` contraction,
+    /// `not`, `never`).
+    pub negated: bool,
+    /// LP-G — the clause is a polar question (a trailing `?`, or `do`-support
+    /// inversion: *does the bird see the stone*).
+    pub question: bool,
 }
 
 /// Articles dropped before analysis.
@@ -63,6 +69,70 @@ fn subject_pronoun(t: &str) -> Option<(&'static str, bool)> {
     })
 }
 
+/// Lowercased word tokens, with typographic apostrophes folded to `'` so
+/// *doesn’t* stays one token.
+fn tokenize(text: &str) -> Vec<String> {
+    text.replace('\u{2019}', "'")
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|t| !t.is_empty())
+        .map(|t| t.to_lowercase())
+        .filter(|t| !is_article(t))
+        .collect()
+}
+
+fn is_do(t: &str) -> bool {
+    matches!(t, "do" | "does" | "did")
+}
+
+/// A negative contraction (`don't`, `isn't`, `can't`, `won't`) or `cannot`.
+fn is_negative_contraction(t: &str) -> bool {
+    t.ends_with("n't") || t == "cannot"
+}
+
+/// LP-G — peel the polarity off a token stream, returning `(negated,
+/// question)`: a leading `do`/`does`/`did` (or its negative contraction) is
+/// question inversion; `not`, `never` and any negative contraction negate;
+/// a `do` that only supports `not` / `never` is dropped. What remains is the
+/// plain declarative clause the role assignment already handles.
+///
+/// Only `do`-support inverts: *is the bird …* / *can the bird …* are not
+/// read as questions (the clause model has no copula or modal), though a
+/// trailing `?` still marks them.
+fn strip_polarity(tokens: &mut Vec<String>) -> (bool, bool) {
+    let mut negated = false;
+    let mut question = false;
+    if let Some(first) = tokens.first() {
+        let lead_do = is_do(first);
+        let lead_neg_do = first
+            .strip_suffix("n't")
+            .is_some_and(|stem| matches!(stem, "do" | "does" | "did"));
+        if lead_do || lead_neg_do {
+            question = true;
+            negated |= lead_neg_do;
+            tokens.remove(0);
+        }
+    }
+    let mut out = Vec::with_capacity(tokens.len());
+    for (i, t) in tokens.iter().enumerate() {
+        if t == "not" || t == "never" || is_negative_contraction(t) {
+            negated = true;
+            continue;
+        }
+        if is_do(t) && tokens.get(i + 1).is_some_and(|n| n == "not" || n == "never") {
+            continue;
+        }
+        out.push(t.clone());
+    }
+    *tokens = out;
+    (negated, question)
+}
+
+/// A trailing `?` (after any closing quote or bracket).
+fn ends_in_question_mark(text: &str) -> bool {
+    text.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ')' | '\u{201d}' | '\u{2019}'))
+        .ends_with('?')
+}
+
 /// The article-stripped, pronoun-resolved token stream — the input a
 /// lexicon-aware structuring pass works over.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,18 +145,18 @@ pub struct Prepared {
     /// The remaining content tokens, lowercased, articles and any leading
     /// subject pronoun removed.
     pub tokens: Vec<String>,
+    /// LP-G — the clause's polarity (see [`EnglishClause::negated`]).
+    pub negated: bool,
+    pub question: bool,
 }
 
 /// Tokenize, lowercase, drop articles, and peel a leading subject pronoun
 /// (recording its person). The leftover tokens are handed to the structuring
 /// pass, which assigns roles using the lexicon's parts of speech.
 pub fn prepare(text: &str) -> Prepared {
-    let mut tokens: Vec<String> = text
-        .split(|c: char| !c.is_alphanumeric() && c != '\'')
-        .filter(|t| !t.is_empty())
-        .map(|t| t.to_lowercase())
-        .filter(|t| !is_article(t))
-        .collect();
+    let mut tokens = tokenize(text);
+    let (negated, question) = strip_polarity(&mut tokens);
+    let question = question || ends_in_question_mark(text);
     let mut person = "3".to_string();
     let mut pronoun_subject = false;
     if let Some(first) = tokens.first() {
@@ -96,7 +166,7 @@ pub fn prepare(text: &str) -> Prepared {
             tokens.remove(0);
         }
     }
-    Prepared { person, pronoun_subject, tokens }
+    Prepared { person, pronoun_subject, tokens, negated, question }
 }
 
 /// Reduce an English noun to `(singular_lemma, is_plural)`.
@@ -130,6 +200,11 @@ pub fn depluralize(noun: &str) -> (String, bool) {
 /// `-s` / `-es`). Leaves a bare-stem verb (plural subject: "birds *see*")
 /// untouched.
 pub fn delemmatize_verb(verb: &str) -> String {
+    // The -oes verbs ("does" → "do", "goes" → "go"), before the plain -s strip
+    // would leave "doe".
+    if matches!(verb, "does" | "goes") {
+        return verb[..verb.len() - 2].to_string();
+    }
     if let Some(stem) = verb.strip_suffix("ies") {
         if stem.len() >= 3 {
             return format!("{stem}y"); // "carries" → "carry"
@@ -159,14 +234,15 @@ pub fn delemmatize_verb(verb: &str) -> String {
 /// and an optional object — one content word each. Unrecognised input degrades
 /// to whatever slots can be filled, leaving the rest `None`.
 pub fn analyze(text: &str) -> EnglishClause {
-    let tokens: Vec<String> = text
-        .split(|c: char| !c.is_alphanumeric() && c != '\'')
-        .filter(|t| !t.is_empty())
-        .map(|t| t.to_lowercase())
-        .filter(|t| !is_article(t))
-        .collect();
+    let mut tokens = tokenize(text);
+    let (negated, question) = strip_polarity(&mut tokens);
 
-    let mut clause = EnglishClause { verb_person: "3".into(), ..Default::default() };
+    let mut clause = EnglishClause {
+        verb_person: "3".into(),
+        negated,
+        question: question || ends_in_question_mark(text),
+        ..Default::default()
+    };
     if tokens.is_empty() {
         return clause;
     }
@@ -275,5 +351,53 @@ mod tests {
     fn empty_is_empty() {
         let c = analyze("   ");
         assert!(c.subject.is_none() && c.verb.is_none() && c.object.is_none());
+    }
+
+    #[test]
+    fn negation_is_recovered_and_peeled() {
+        // LP-G: do-support, contractions (straight and typographic), never.
+        for text in [
+            "the bird does not see the stone",
+            "the bird doesn't see the stone",
+            "the bird doesn\u{2019}t see the stone",
+            "the bird never sees the stone",
+        ] {
+            let c = analyze(text);
+            assert!(c.negated, "{text}");
+            assert!(!c.question, "{text}");
+            assert_eq!(c.subject, Some(EnglishNp::bare("bird".into(), "sg".into())), "{text}");
+            assert_eq!(c.verb.as_deref(), Some("see"), "{text}");
+            assert_eq!(c.object, Some(EnglishNp::bare("stone".into(), "sg".into())), "{text}");
+        }
+        let c = analyze("I do not see the stone");
+        assert!(c.negated && c.subject.is_none());
+        assert_eq!((c.verb_person.as_str(), c.verb.as_deref()), ("1", Some("see")));
+        assert!(!analyze("the bird sees the stone").negated);
+    }
+
+    #[test]
+    fn questions_by_inversion_and_by_the_mark() {
+        let c = analyze("does the bird see the stone?");
+        assert!(c.question && !c.negated);
+        assert_eq!(c.subject, Some(EnglishNp::bare("bird".into(), "sg".into())));
+        assert_eq!(c.verb.as_deref(), Some("see"));
+        // Inversion alone, with no question mark.
+        assert!(analyze("do the birds see the stone").question);
+        // A pronoun subject after the inverted auxiliary still sets person.
+        let p = prepare("do you see the stone");
+        assert!(p.question && p.pronoun_subject);
+        assert_eq!((p.person.as_str(), p.tokens.clone()), ("2", vec!["see".to_string(), "stone".to_string()]));
+        // A negative inverted auxiliary is both.
+        let c = analyze("doesn't the bird see the stone?");
+        assert!(c.question && c.negated);
+        assert_eq!(c.verb.as_deref(), Some("see"));
+        // A trailing mark alone; and a declarative is neither.
+        assert!(analyze("the bird sees the stone?").question);
+        assert!(!analyze("the bird sees the stone.").question);
+        // A main-verb `do` that supports nothing is kept.
+        let c = analyze("the man does the work");
+        assert!(!c.negated && !c.question);
+        assert_eq!(c.verb.as_deref(), Some("do"));
+        assert_eq!(c.object, Some(EnglishNp::bare("work".into(), "sg".into())));
     }
 }

@@ -464,6 +464,9 @@ pub(super) fn gloss_card_lines(card: &WordCard, show_paradigm: bool) -> Vec<Card
         if let Some(r) = &p.romanized {
             out.push(("romanized", r.clone()));
         }
+        if let Some(t) = &p.tone {
+            out.push(("tone", t.clone()));
+        }
     }
     if let Some(s) = &card.script {
         let cps: Vec<String> = s.chars().take(8).map(|c| format!("U+{:04X}", c as u32)).collect();

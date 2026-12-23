@@ -3,10 +3,10 @@
 //! Mirrors the research layer's public-data fetch pattern: download the open
 //! WN-LMF distribution for a language, decompress it, parse it
 //! ([`parse_lmf`](super::parse_lmf)), and persist the built index under the user
-//! data directory. English (Open English WordNet, a plain `.xml.gz`) is
-//! supported here; the OMW languages ship as `.tar.xz` and arrive in a later
-//! release. Data is never bundled or redistributed — each user fetches it under
-//! its own licence.
+//! data directory. English (Open English WordNet) ships as a plain `.xml.gz`;
+//! French, German and Spanish (OMW, OdeNet) as `.tar.xz` archives, which
+//! `decompress` unpacks too. Data is never bundled or redistributed — each
+//! user fetches it under its own licence.
 
 use super::{parse_lmf, WordNet};
 
@@ -27,8 +27,8 @@ pub enum Format {
     TarXz,
 }
 
-/// The curated source list. English is fetchable today; the `.tar.xz` languages
-/// are listed so `wordnet list` shows the roadmap and their licences.
+/// The curated source list: every entry is fetchable, and `wordnet list` shows
+/// each one's licence.
 pub const SOURCES: &[Source] = &[
     Source {
         lang: "en",

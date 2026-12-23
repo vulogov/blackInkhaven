@@ -157,6 +157,7 @@ fn structure(idx: &GlossIndex, text: &str) -> english::EnglishClause {
     let Some(vi) = verb_idx else {
         return english::analyze(text);
     };
+    // (`prepare` already peeled the polarity off `toks`.)
 
     let build_np = |region: &[String]| -> Option<EnglishNp> {
         let head = region.last()?;
@@ -180,6 +181,8 @@ fn structure(idx: &GlossIndex, text: &str) -> english::EnglishClause {
         verb: Some(english::delemmatize_verb(&toks[vi])),
         verb_person: prep.person,
         object,
+        negated: prep.negated,
+        question: prep.question,
     }
 }
 
@@ -333,10 +336,13 @@ fn translate_clause(
     morph: &Morphology,
     typology: &BTreeMap<String, String>,
     text: &str,
+    terminator: &str,
     trace: &mut Vec<TraceEntry>,
     unresolved: &mut Vec<String>,
 ) -> RenderedClause {
-    let parse = structure(idx, text);
+    let mut parse = structure(idx, text);
+    // The splitter took the `?` off the clause text; it still marks a question.
+    parse.question |= terminator.contains('?');
     let first = trace.len();
 
     let subject = parse.subject.as_ref().map(|np| map_np(idx, np, "subject", trace, unresolved));
@@ -357,6 +363,32 @@ fn translate_clause(
         Word { root, gloss: v.clone() }
     });
 
+    // LP-G — polarity. The negator and the question particle are the
+    // lexicon's own function words (an entry glossed `not` / `Q`); without
+    // one, `assemble` marks the function in the gloss only, never coins a word.
+    let function = |glosses: &[&str], role: &'static str, source: &str, trace: &mut Vec<TraceEntry>| {
+        idx.function_word(glosses).map(|w| {
+            trace.push(TraceEntry {
+                source: source.to_string(),
+                role,
+                target: w.clone(),
+                decision: Decision::LexiconLookup { word: w.clone(), pos: "particle".into() },
+                confidence: 0.9,
+            });
+            Word { root: w, gloss: source.to_string() }
+        })
+    };
+    let negator = if parse.negated && verb.is_some() {
+        function(lexmap::NEGATOR_GLOSSES, "negation", "not", trace)
+    } else {
+        None
+    };
+    let question_particle = if parse.question && verb.is_some() {
+        function(lexmap::QUESTION_GLOSSES, "question", "Q", trace)
+    } else {
+        None
+    };
+
     let clause = Clause {
         subject,
         verb,
@@ -364,10 +396,22 @@ fn translate_clause(
         object,
         noun_paradigm: "noun".into(),
         verb_paradigm: "verb".into(),
-        ..Default::default()
+        negated: parse.negated,
+        negator,
+        question: parse.question,
+        question_particle,
     };
 
-    let rendered = syntax::assemble(phon, morph, typology, &clause);
+    let mut rendered = syntax::assemble(phon, morph, typology, &clause);
+    // `assemble` closes a question with `?`; the source's own terminator is
+    // re-attached by `join_clauses`, so drop it here rather than doubling it.
+    if clause.question {
+        for s in [&mut rendered.surface, &mut rendered.literal] {
+            if s.ends_with('?') {
+                s.pop();
+            }
+        }
+    }
     let own = &trace[first..];
     if rendered.surface.trim().is_empty() || own.is_empty() {
         // Nothing the analyser could place (an interjection, a stray
@@ -439,7 +483,16 @@ pub fn translate_with(
     let mut confidence: Option<f32> = None;
 
     for span in &spans {
-        let r = translate_clause(idx, phon, morph, typology, &span.text, &mut trace, &mut unresolved);
+        let r = translate_clause(
+            idx,
+            phon,
+            morph,
+            typology,
+            &span.text,
+            &span.terminator,
+            &mut trace,
+            &mut unresolved,
+        );
         surfaces.push(r.surface);
         literals.push(r.literal);
         words.extend(r.words);
@@ -647,6 +700,60 @@ mod tests {
         // Leading punctuation with no text is dropped.
         assert_eq!(split_clauses("... the bird")[0].text, "the bird");
         assert_eq!(join_clauses(&["a".into(), "b".into()], &split_clauses("x. y")), "a. b");
+    }
+
+    fn polar_lexicon() -> Vec<DictionaryEntry> {
+        let mut e = lexicon();
+        e.push(entry("na", "particle", "not"));
+        e.push(entry("ka", "particle", "Q"));
+        e
+    }
+
+    #[test]
+    fn negation_runs_the_language_strategy() {
+        // LP-G: a negated English clause reaches the generator's negation.
+        let phon = Phonology::default();
+        let morph = Morphology::default();
+        let mut typ = BTreeMap::new();
+        typ.insert("word_order".to_string(), "svo".to_string());
+        typ.insert("negation".to_string(), "particle".to_string());
+        let t = translate(&phon, &morph, &typ, &polar_lexicon(), "the bird does not see the stone.");
+        assert_eq!(t.target, "kira na nami pata.");
+        assert!(t.unresolved.is_empty(), "{:?}", t.unresolved);
+        assert!(t.trace.iter().any(|e| e.role == "negation" && e.target == "na"));
+        assert!(t.words.iter().any(|(w, g)| w == "na" && g == "NEG"));
+        assert_eq!(t.literal, "bird does not see stone.");
+        // Affix strategy fuses the negator.
+        typ.insert("negation".to_string(), "affix".to_string());
+        let t = translate(&phon, &morph, &typ, &polar_lexicon(), "the bird doesn't see the stone");
+        assert_eq!(t.target, "kira nanami pata");
+        // No negator in the lexicon: the gloss carries NEG, no word is coined.
+        typ.insert("negation".to_string(), "particle".to_string());
+        let t = translate(&phon, &morph, &typ, &lexicon(), "the bird never sees the stone");
+        assert_eq!(t.target, "kira nami pata");
+        assert!(t.words.iter().any(|(_, g)| g.starts_with("NEG")));
+        assert!(t.unresolved.is_empty());
+    }
+
+    #[test]
+    fn questions_run_the_language_strategy() {
+        let phon = Phonology::default();
+        let morph = Morphology::default();
+        let mut typ = BTreeMap::new();
+        typ.insert("word_order".to_string(), "svo".to_string());
+        typ.insert("question".to_string(), "particle".to_string());
+        // The particle sits at the clause edge; one `?`, the source's.
+        let t = translate(&phon, &morph, &typ, &polar_lexicon(), "does the bird see the stone?");
+        assert_eq!(t.target, "kira nami pata ka?");
+        assert!(t.trace.iter().any(|e| e.role == "question" && e.target == "ka"));
+        // Inversion strategy fronts the verb.
+        typ.insert("question".to_string(), "word_order".to_string());
+        let t = translate(&phon, &morph, &typ, &polar_lexicon(), "the bird sees the stone?");
+        assert_eq!(t.target, "nami kira pata?");
+        // Negated and interrogative together, in a two-sentence input.
+        typ.insert("question".to_string(), "particle".to_string());
+        let t = translate(&phon, &morph, &typ, &polar_lexicon(), "the bird sees the stone. doesn't the bird see the stone?");
+        assert_eq!(t.target, "kira nami pata. kira na nami pata ka?");
     }
 
     #[test]

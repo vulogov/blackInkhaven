@@ -55,6 +55,33 @@ pub(crate) fn block_findings(chapter: &str, paragraph: &str, body: &str) -> Vec<
     out
 }
 
+/// LP-G — the entries whose `tone` is wrong for the language: a tone on a
+/// language with no tone system, an undeclared label, a count that does not
+/// match the syllables, or a second pitch accent. Pure, for the tests.
+pub(crate) fn entry_tone_findings(
+    phon: &crate::conlang::Phonology,
+    entries: &[(String, crate::language_entry::DictionaryEntry)],
+) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for (title, e) in entries {
+        let Some(raw) = e.tone.as_deref() else { continue };
+        let loc = format!("Dictionary/{title}: tone");
+        match &phon.tone {
+            None => out.push(Finding {
+                severity: Severity::Warning,
+                location: loc,
+                message: "the entry has a tone, but the Phonology declares no `tone` system".into(),
+            }),
+            Some(system) => {
+                for m in crate::conlang::phonology::tone_eval::lexical_problems(system, phon, e.word.trim(), raw) {
+                    out.push(Finding { severity: Severity::Warning, location: loc.clone(), message: m });
+                }
+            }
+        }
+    }
+    out
+}
+
 /// health report for a language
 /// sub-book.  Walks every chapter, counts entries +
 /// rules + samples, computes coverage metrics, and
@@ -173,6 +200,12 @@ pub(crate) fn doctor(project: &Path, language: &str, json: bool) -> Result<()> {
             }
             _ => {}
         }
+    }
+
+    // LP-G — each entry's lexical tone against the tone system and its
+    // syllables.
+    if let Ok(Some(phon)) = load_phonology(&store, &hierarchy, &lang_book) {
+        findings.extend(entry_tone_findings(&phon, &dict_entries));
     }
 
     let total_entries = dict_entries.len();
@@ -446,6 +479,18 @@ mod tests {
     #[test]
     fn prose_paragraphs_are_not_blocks() {
         assert!(block_findings("Phonology", "notes", "The language favours open syllables.").is_empty());
+        // LP-G: entry tones.
+        let phon = crate::conlang::Phonology::from_hjson(
+            r#"{ phonemes: [ { ipa: "m", kind: "consonant" }, { ipa: "a", kind: "vowel" } ], tone: { kind: "register", tones: ["H", "L"] } }"#,
+        )
+        .unwrap()
+        .unwrap();
+        let e = |w: &str, t: &str| {
+            (w.to_string(), crate::language_entry::DictionaryEntry { word: w.into(), tone: Some(t.into()), ..Default::default() })
+        };
+        let f = entry_tone_findings(&phon, &[e("mama", "HL"), e("ma", "H L")]);
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert!(f[0].location == "Dictionary/ma: tone" && f[0].message.contains("2 tone(s) for 1"), "{f:?}");
         assert!(block_findings("Grammar", "notes", "").is_empty());
     }
 

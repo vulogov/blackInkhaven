@@ -88,6 +88,12 @@ pub struct DictionaryEntry {
     /// explicit stress mark; `None` → fall back to the language's stress rule.
     #[serde(default)]
     pub stress: Option<usize>,
+    /// 3.26 LP-G — the lexical tone of the citation form, one label per
+    /// syllable from the Phonology `tone.tones` (`"H L"`, `"3 3"`, or `"HL"`
+    /// when every label is one character). Sandhi runs over it, and the
+    /// pronunciation marks each syllable. `None` → the word carries no tone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<String>,
 }
 
 /// Accept either a single string (`"formal"`) or an array

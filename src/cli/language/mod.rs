@@ -1233,6 +1233,40 @@ fn warn_unknown_tokens(text: &str, entries: &[crate::language_entry::DictionaryE
 }
 
 
+/// [`pronounce`] for a dictionary entry: LP-G — its lexical tone, after
+/// sandhi, marks each syllable (`má.rà`).
+pub(crate) fn pronounce_entry(
+    phon: &crate::conlang::Phonology,
+    e: &crate::language_entry::DictionaryEntry,
+) -> Option<String> {
+    let Some((_, tones)) = crate::conlang::phonology::tone_eval::surface_tones(phon, e.tone.as_deref()) else {
+        return pronounce(phon, &e.word);
+    };
+    let seq = phon.segment(&e.word);
+    if seq.is_empty() || !seq.iter().all(|s| phon.phoneme(s).is_some()) {
+        return None;
+    }
+    let surface = crate::conlang::phonology::allophony_eval::surface_form(phon, &seq);
+    let sylls = crate::conlang::phonology::syllable::syllabify(phon, &surface);
+    if sylls.is_empty() {
+        return None;
+    }
+    Some(
+        sylls
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let (on, nu, co) = (s.onset.join(""), s.nucleus.join(""), s.coda.join(""));
+                match tones.get(i) {
+                    Some(t) if !nu.is_empty() => crate::conlang::phonology::tone_eval::mark_syllable(&on, &nu, &co, t),
+                    _ => format!("{on}{nu}{co}"),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("."),
+    )
+}
+
 /// Syllabified surface pronunciation of a headword (e.g. `ka.ta`), or `None`
 /// when it doesn't read as the language's phonemes.
 pub(crate) fn pronounce(phon: &crate::conlang::Phonology, word: &str) -> Option<String> {

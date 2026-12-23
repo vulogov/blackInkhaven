@@ -337,7 +337,7 @@ pub(crate) fn tutorial(
 
     let _ = writeln!(brief, "\nVOCABULARY (word | part-of-speech | meaning | pronunciation):");
     for e in &entries {
-        let pron = pronounce(&phon, &e.word).unwrap_or_default();
+        let pron = pronounce_entry(&phon, e).unwrap_or_default();
         let _ = writeln!(
             brief,
             "  {} | {} | {} | {}",
@@ -523,7 +523,7 @@ pub(crate) fn dictionary(
             RenderEntry {
                 headword: e.word.clone(),
                 conscript,
-                pronunciation: pronounce(&phon, &e.word),
+                pronunciation: pronounce_entry(&phon, e),
                 pos: e.pos.clone(),
                 gloss: e.translation.clone(),
                 registers: e.registers.clone(),

@@ -389,6 +389,40 @@ impl Phonology {
         }
 
         if let Some(t) = &self.tone {
+            // LP-G — the kind is checked. Every tone needs a tone-bearing
+            // unit (a syllable nucleus), and a contour system names its
+            // contours; a pitch accent contrasts an accent with its absence.
+            use super::tone::ToneKind;
+            let has_tbu = self.phonemes.iter().any(|p| p.kind == super::phoneme::PhonemeKind::Vowel);
+            if !has_tbu {
+                out.push(finding(
+                    Severity::Error,
+                    "tone",
+                    "a tone system needs tone-bearing units: the inventory declares no vowel to carry a tone",
+                ));
+            }
+            match (t.kind, t.tones.is_empty()) {
+                (ToneKind::Contour, true) => out.push(finding(
+                    Severity::Error,
+                    "tone.tones",
+                    "a contour system needs its contour labels in `tone.tones`",
+                )),
+                (_, true) => out.push(finding(
+                    Severity::Warning,
+                    "tone.tones",
+                    "the tone system declares no tones, so no entry tone can be checked",
+                )),
+                (ToneKind::PitchAccent, false) if t.tones.len() > 2 => out.push(finding(
+                    Severity::Warning,
+                    "tone.tones",
+                    format!(
+                        "a pitch-accent system contrasts an accent (`{}`) with its absence; {} labels read as a register or contour system",
+                        t.tones[0],
+                        t.tones.len()
+                    ),
+                )),
+                _ => {}
+            }
             let tones = Vocabulary {
                 units: t.tones.iter().map(String::as_str).collect(),
                 classes: t.classes.keys().map(String::as_str).collect(),
@@ -571,6 +605,27 @@ mod tests {
         assert_eq!(m.len(), 2, "{m:?}");
         assert!(m[0].starts_with("warning: tone.classes.T: member `M` is not in `tone.tones`"), "{}", m[0]);
         assert!(m[1].starts_with("error: tone.sandhi[0] \"L > H / R _\": context `R` is neither a declared tone nor a class"), "{}", m[1]);
+    }
+
+    #[test]
+    fn the_tone_kind_is_validated() {
+        // LP-G: no vowel → no tone-bearing unit.
+        let p = phon(r#"{
+            phonemes: [ { ipa: "t", kind: "consonant" } ],
+            tone: { kind: "register", tones: ["H", "L"] }
+        }"#);
+        let m = messages(&p);
+        assert!(m.iter().any(|x| x.starts_with("error: tone: a tone system needs tone-bearing units")), "{m:?}");
+        // A contour system without its labels is an error; a register one warns.
+        let p = phon(r#"{ phonemes: [ { ipa: "a", kind: "vowel" } ], tone: { kind: "contour", tones: [] } }"#);
+        assert_eq!(messages(&p), vec!["error: tone.tones: a contour system needs its contour labels in `tone.tones`".to_string()]);
+        let p = phon(r#"{ phonemes: [ { ipa: "a", kind: "vowel" } ], tone: { kind: "level" } }"#);
+        assert!(messages(&p)[0].starts_with("warning: tone.tones: the tone system declares no tones"));
+        // Pitch accent with a register-sized inventory warns; with two, clean.
+        let p = phon(r#"{ phonemes: [ { ipa: "a", kind: "vowel" } ], tone: { kind: "pitch_accent", tones: ["H", "M", "L"] } }"#);
+        assert!(messages(&p)[0].contains("a pitch-accent system contrasts an accent (`H`)"), "{:?}", messages(&p));
+        let p = phon(r#"{ phonemes: [ { ipa: "a", kind: "vowel" } ], tone: { kind: "pitch_accent", tones: ["H", "L"] } }"#);
+        assert!(messages(&p).is_empty());
     }
 
     #[test]

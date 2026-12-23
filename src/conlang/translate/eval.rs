@@ -142,4 +142,42 @@ mod tests {
         assert!(!items[0].covered); // "dragon" unresolved
         assert_eq!(coverage(&items), 0.0);
     }
+
+    #[test]
+    fn negated_and_interrogative_sentences_round_trip() {
+        // LP-G: polarity survives translate → reverse, per strategy.
+        let phon = Phonology::default();
+        let morph = Morphology::default();
+        let entries = vec![
+            entry("kira", "noun", "bird"),
+            entry("nami", "verb", "to see"),
+            entry("pata", "noun", "stone"),
+            entry("na", "particle", "not"),
+            entry("ka", "particle", "Q"),
+        ];
+        let cases: &[(&str, &str, &str, &str)] = &[
+            // (negation, question, source, recovered)
+            ("particle", "particle", "the bird does not see the stone", "the bird does not see the stone"),
+            ("affix", "particle", "the bird doesn't see the stone", "the bird does not see the stone"),
+            ("particle", "particle", "does the bird see the stone?", "does the bird see the stone?"),
+            ("particle", "word_order", "does the bird see the stone?", "does the bird see the stone?"),
+            ("particle", "particle", "doesn't the bird see the stone?", "does the bird not see the stone?"),
+        ];
+        for (neg, q, src, want) in cases {
+            let mut typ = BTreeMap::new();
+            typ.insert("word_order".to_string(), "svo".to_string());
+            typ.insert("negation".to_string(), neg.to_string());
+            typ.insert("question".to_string(), q.to_string());
+            let rt = round_trip(&phon, &morph, &typ, &entries, src);
+            assert!(rt.covered, "{src}: {rt:?}");
+            assert_eq!(rt.recovered, *want, "{src} ({neg}/{q}) via {}", rt.conlang);
+        }
+    }
+
+    #[test]
+    fn the_bundled_pool_carries_polar_cases() {
+        let pool = crate::conlang::translate::corpus::parse_pool(crate::conlang::translate::corpus::BUNDLED_POOL);
+        assert!(pool.iter().any(|s| crate::conlang::translate::english::analyze(s).negated));
+        assert!(pool.iter().any(|s| crate::conlang::translate::english::analyze(s).question));
+    }
 }

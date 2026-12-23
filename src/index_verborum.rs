@@ -143,12 +143,15 @@ pub fn build(lexicon: &[LexTerm], usages: &[TermUsage], sense_usages: &[SenseUsa
     entries
 }
 
-/// The localized `Index Verborum` heading (the Latin term is standard in en/fr/es
-/// scholarship; de/ru get native equivalents).
+/// The localized `Index Verborum` heading: the Latin term in English, a native
+/// "index of terms" in fr / es / de / ru (3.26 LP-G added fr and es, which
+/// fell through to the Latin before).
 pub fn heading_for_language(lang: &str) -> &'static str {
     match lang.trim().to_lowercase().as_str() {
         "ru" | "russian" | "русский" => "Указатель терминов",
         "de" | "german" | "deutsch" => "Wortregister",
+        "fr" | "french" | "français" | "francais" => "Index des termes",
+        "es" | "spanish" | "español" | "espanol" => "Índice de términos",
         _ => "Index Verborum",
     }
 }
@@ -344,7 +347,9 @@ mod tests {
     fn heading_localizes() {
         assert_eq!(heading_for_language("ru"), "Указатель терминов");
         assert_eq!(heading_for_language("de"), "Wortregister");
-        assert_eq!(heading_for_language("fr"), "Index Verborum");
+        assert_eq!(heading_for_language("fr"), "Index des termes");
+        assert_eq!(heading_for_language("es"), "Índice de términos");
+        assert_eq!(heading_for_language("Español"), "Índice de términos");
         assert_eq!(heading_for_language("en"), "Index Verborum");
     }
 }

@@ -7,7 +7,9 @@
 # the acceptance rate is itself a useful signal of lexicon maturity.
 #
 # Lines starting with '#' and blank lines are ignored. One sentence per line,
-# simple declarative (SVO / SV), present tense — what the Tier-1 RBMT handles.
+# simple declarative (SVO / SV), present tense — what the Tier-1 RBMT handles —
+# plus, at the end, negated and polar-question cases (LP-G), which run the
+# language's own negation and question strategies.
 # Supply a larger pool with `language corpus <lang> --pool <file>`.
 
 the man sees the bird
@@ -109,3 +111,11 @@ the dog eats the bird
 the man takes the fish
 the woman gives the bird
 the men see the mountains
+
+# Negated and interrogative cases (LP-G).
+the man does not see the bird
+the dog doesn't eat the fish
+the child never drinks the water
+does the woman see the child?
+does the bird drink the water?
+doesn't the man fear the fire?

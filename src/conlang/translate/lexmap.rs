@@ -144,7 +144,23 @@ impl GlossIndex {
         }
         Mapping::Missing
     }
+
+    /// LP-G — the headword for a grammatical function word: the first sense
+    /// whose whole gloss is one of `glosses` (`not`, `Q`, …), whatever its part
+    /// of speech, in the order the glosses are given. `None` when the lexicon
+    /// records none, so the caller marks the function in the gloss only.
+    pub fn function_word(&self, glosses: &[&str]) -> Option<String> {
+        glosses.iter().find_map(|g| {
+            let needle = g.to_lowercase();
+            self.carrying(&needle).find(|s| s.tokens.len() == 1).map(|s| s.word.clone())
+        })
+    }
 }
+
+/// LP-G — the glosses a lexicon may give its negator, most specific first.
+pub const NEGATOR_GLOSSES: &[&str] = &["not", "neg", "negation", "negative"];
+/// LP-G — the glosses a lexicon may give its polar-question particle.
+pub const QUESTION_GLOSSES: &[&str] = &["q", "interrogative", "question", "whether"];
 
 #[cfg(test)]
 mod tests {
@@ -177,6 +193,21 @@ mod tests {
             Mapping::Found { word: "nami".into(), pos: "verb".into() }
         );
         assert_eq!(idx.map("dragon", PosHint::Noun), Mapping::Missing);
+    }
+
+    #[test]
+    fn function_words_are_found_by_their_whole_gloss() {
+        let entries = vec![
+            entry("kira", "noun", "bird"),
+            entry("sona", "noun", "not a bird"),
+            entry("na", "particle", "not"),
+            entry("ka", "particle", "Q"),
+        ];
+        let idx = GlossIndex::build(&entries);
+        assert_eq!(idx.function_word(NEGATOR_GLOSSES).as_deref(), Some("na"));
+        assert_eq!(idx.function_word(QUESTION_GLOSSES).as_deref(), Some("ka"));
+        let bare = GlossIndex::build(&entries[..2]);
+        assert_eq!(bare.function_word(NEGATOR_GLOSSES), None);
     }
 
     #[test]

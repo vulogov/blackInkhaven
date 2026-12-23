@@ -233,6 +233,10 @@ pub struct Pronunciation {
     /// The romanized surface, when it differs from the word as written.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub romanized: Option<String>,
+    /// LP-G — the lexical tone and, when sandhi changed it, the surface tone
+    /// (`3 3 → 2 3`). The surface line carries the marks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tone: Option<String>,
 }
 
 /// A paradigm row for the `p` view.
@@ -407,7 +411,15 @@ pub fn explain(lang: &Lang<'_>, word: &str, conlang_context: bool) -> Option<Wor
         })
         .unwrap_or_default();
 
-    let pronunciation = lang.has_phonology().then(|| pronounce(lang.phon, word)).flatten();
+    // LP-G — the root's lexical tone, mapped left to right onto the form's
+    // syllables. An inflected form keeps the melody on its root syllables
+    // when it starts with the root; affix tone is LP-H's.
+    let tone = readings.first().and_then(|r| {
+        let e = lang.entry_by_root(&r.root)?;
+        let starts = word.to_lowercase().starts_with(&e.word.trim().to_lowercase());
+        starts.then_some(e.tone.as_deref()).flatten()
+    });
+    let pronunciation = lang.has_phonology().then(|| pronounce_toned(lang.phon, word, tone)).flatten();
     let script = lang
         .font
         .map(|f| crate::conlang::writing::input::to_script(f, word))
@@ -422,12 +434,15 @@ pub fn explain(lang: &Lang<'_>, word: &str, conlang_context: bool) -> Option<Wor
 }
 
 /// The pronunciation lines of `word`; `None` when it does not segment.
-pub fn pronounce(phon: &Phonology, word: &str) -> Option<Pronunciation> {
+/// LP-G — with the entry's lexical `tone`, sandhi runs over it and each
+/// syllable of the surface line carries its tone mark.
+pub fn pronounce_toned(phon: &Phonology, word: &str, tone: Option<&str>) -> Option<Pronunciation> {
     let underlying = phon.segment(word);
     if underlying.is_empty() {
         return None;
     }
     let surface = allophony_eval::surface_form(phon, &underlying);
+    let tones = crate::conlang::phonology::tone_eval::surface_tones(phon, tone);
     let mark = |seq: &[String]| -> String {
         let sylls = syllable::syllabify(phon, seq);
         if sylls.is_empty() {
@@ -438,12 +453,19 @@ pub fn pronounce(phon: &Phonology, word: &str) -> Option<Pronunciation> {
             .iter()
             .enumerate()
             .map(|(i, s)| {
-                let body: String = s.onset.iter().chain(&s.nucleus).chain(&s.coda).map(String::as_str).collect();
+                let (on, nu, co) = (s.onset.concat(), s.nucleus.concat(), s.coda.concat());
+                let body = match tones.as_ref().and_then(|(_, t)| t.get(i)) {
+                    Some(t) if !nu.is_empty() => crate::conlang::phonology::tone_eval::mark_syllable(&on, &nu, &co, t),
+                    _ => format!("{on}{nu}{co}"),
+                };
                 if Some(i) == stressed && sylls.len() > 1 { format!("ˈ{body}") } else { body }
             })
             .collect::<Vec<_>>()
             .join(".")
     };
+    let tone = tones.as_ref().map(|(lex, surf)| {
+        if lex == surf { lex.join(" ") } else { format!("{} → {} (sandhi)", lex.join(" "), surf.join(" ")) }
+    });
     let variants = rewrite::variants(&underlying, &phon.allophony, rewrite::Env::phonology(phon))
         .iter()
         .map(|v| mark(v))
@@ -456,7 +478,7 @@ pub fn pronounce(phon: &Phonology, word: &str) -> Option<Pronunciation> {
             .collect(),
     };
     let romanized = (romanized.to_lowercase() != word.to_lowercase()).then_some(romanized);
-    Some(Pronunciation { underlying: underlying.join(""), surface: mark(&surface), variants, romanized })
+    Some(Pronunciation { underlying: underlying.join(""), surface: mark(&surface), variants, romanized, tone })
 }
 
 /// The passage's interlinear in one language: a column per word (punctuation
@@ -581,6 +603,32 @@ mod tests {
         // The paradigm view lists both cells.
         let cells: Vec<&str> = card.paradigm.iter().map(|c| c.cell.as_str()).collect();
         assert_eq!(cells, ["PL", "DAT"]);
+    }
+
+    #[test]
+    fn a_lexical_tone_reaches_the_surface_and_the_card() {
+        // LP-G: tone on the entry, sandhi over it, a mark per syllable; an
+        // inflected form keeps the melody on its root syllables.
+        let mut f = fixture();
+        f.phon.tone = Some(
+            serde_hjson::from_str(r#"{ kind: "register", tones: ["H", "L"], sandhi: [ { rule: "L > H / _ L" } ] }"#).unwrap(),
+        );
+        f.entries[0].tone = Some("L L".into());
+        f.entries[1].tone = Some("HL".into());
+        let card = explain(&lang(&f), "sino", false).expect("card");
+        let p = card.pronunciation.expect("pronunciation");
+        assert_eq!(p.surface, "ˈsi\u{0301}.no\u{0300}");
+        assert_eq!(p.tone.as_deref(), Some("H L"));
+        let card = explain(&lang(&f), "kata", false).expect("card");
+        let p = card.pronunciation.expect("pronunciation");
+        assert_eq!(p.tone.as_deref(), Some("L L → H L (sandhi)"));
+        assert_eq!(p.surface, "ˈka\u{0301}.ta\u{0300}");
+        let p = explain(&lang(&f), "kataki", false).expect("card").pronunciation.unwrap();
+        assert_eq!(p.surface, "ka\u{0301}.ˈta\u{0300}.ki");
+        // No tone system → no marks.
+        f.phon.tone = None;
+        let p = explain(&lang(&f), "sino", false).expect("card").pronunciation.unwrap();
+        assert_eq!((p.surface.as_str(), p.tone.as_deref()), ("ˈsi.no", None));
     }
 
     #[test]
