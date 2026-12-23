@@ -365,6 +365,46 @@ defined on proto sounds).
 - `inkhaven language realism-check Eldar` — AI assessment of whether the
   language's sound-change chain is typologically plausible.
 
+### Dated history (3.26, LANG-PROSE LP-E)
+
+A language's history is written in the project's **Timeline calendar**: a year
+(`1200`, `-40`), a range (`1200..1350`), or a **named era** declared in the
+`Meta/overview` block, so the `era:` already on dictionary entries means
+something without a rewrite:
+
+```hjson
+{ name: "Kel"
+  eras: {
+    early_age: { from: 1, to: 1300 }
+    late_age:  { from: 1450 }          // an open end is fine
+} }
+```
+
+- A diachronic rule gains `since` (`{ rule: "d > t", since: "late_age" }`); a
+  variety gains `since` (`since: 1600`); an entry gains `attested` and `until`.
+  An entry with no `attested` is dated by the start of its `era`. Undated rules
+  count as already in effect.
+- **The language at a year.** `inkhaven language at Kel 1200 kata katan`
+  prints each word as it stood then: its proto form (the proto language's
+  lexicon, else the entry's `*etymology`) runs through only the rules dated by
+  1200; an inflected form is re-inflected on the older root by its cell. It
+  notes a word not attested yet or already out of use, lists the changes not yet
+  in effect, and `--variety lowland` adds that variety's changes dated by then.
+- **The check.** `/anachronism --language` in the research TUI, and
+  `inkhaven research --anachronism [scope] --language` headless, date every
+  paragraph from the Timeline (the same dating as `/anachronism`) on **any**
+  calendar, and judge the words of each project language in it: the words of
+  its `#lang` spans, and its lexicon's forms outside spans. A hit (✗) is a word
+  attested after the scene or of a later era; a form that already shows a sound
+  change dated after the scene, with the form it had then; a variety used
+  before its `since` (a span keyed `#lang("kel/lowland")[…]`, or a word only the
+  variety's lexicon has). A word already out of use (`until`) is a softer row
+  (·). `anachronism.hjson` `allow` and the `#anachronism-ok` tag suppress, as in
+  `/anachronism`; the headless run exits 1 on a hit. No network.
+- **Speakers by age.** A variety with `axis: age` and a `generation` (`-1`
+  older, `1` younger) gives the form an older or younger speaker would use. The
+  gloss card (`Ctrl+B ;`) shows it on a `by age` line; nothing is enforced.
+
 ## Varieties — dialects, registers, sociolects (LANG-2 P1)
 
 A language is not uniform. A **variety** is a *delta* on the base language —
@@ -528,6 +568,7 @@ per bucket and listing each move.
 | `language generate-lexicon --topic … --count … [--semantic] [--yes]` | AI generation behind the dedup gate (illegal / homophone / duplicate-meaning / near-synonym) |
 | `language audit [--json]` | phonotactic violations, homophones, duplicate meanings |
 | `language query [--register] [--domain] [--era] [--pos] [--text]` | filter by the rich fields |
+| `language at <lang> <year> <text> [--variety V] [--json]` | the words as they stood in a Timeline year or era (LP-E) |
 | `language scan-manuscript [--json]` | candidate undefined conlang words in the prose, plus the on-save findings (exit 1 on one) |
 
 ## Analysis
@@ -1311,6 +1352,7 @@ Every `inkhaven language` subcommand, one line each, generated from the CLI's ow
 - `sound-change` — Apply a language's diachronic sound-change chain to a proto-form and print the resulting daughter form · `--json`
 - `reconstruct` — AI comparative reconstruction: given cognate forms from daughter languages, propose the most plausible proto-form (with sound correspondences + reasoning)
 - `realism-check` — AI genealogical-realism check: assess whether a language's diachronic sound-change chain is typologically plausible (attested) or unnatural, rule by rule
+- `at` — 3.26 LP-E — the words as they stood in a year of the Timeline calendar (or a named era from `Meta/overview` `eras`): each word's proto form runs through only the diachronic rules whose `since` is by then (undated rules count as in effect), an inflected form is re-inflected by its cell, and words not yet attested or already out of use are noted · `--json`
 
 ### Varieties and contact
 

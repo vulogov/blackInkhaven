@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | **Proposed 2026-12-22 for 3.26.0** · phases LP-A … LP-I (LP-H and LP-I added 2026-12-22, which deepen the engine) (**LP-A built 2026-12-22**, `87d70b49`; **LP-B built 2026-12-22**, `a1d94acb`; **LP-C built 2026-12-22**, `e28a6bf6`; **LP-D built 2026-12-22**, `e54cd452`) · decisions D1–D8 **confirmed 2026-12-22** (all as proposed; D8, one track A–I for 3.26) |
+| **Status** | **Proposed 2026-12-22 for 3.26.0** · phases LP-A … LP-I (LP-H and LP-I added 2026-12-22, which deepen the engine) (**LP-A built 2026-12-22**, `87d70b49`; **LP-B built 2026-12-22**, `a1d94acb`; **LP-C built 2026-12-22**, `e28a6bf6`; **LP-D built 2026-12-22**, `e54cd452`; **LP-E built 2026-12-22**, `2ce75850`) · decisions D1–D8 **confirmed 2026-12-22** (all as proposed; D8, one track A–I for 3.26) |
 | **Builds on** | LANG-1 (the ConLang suite: phonology, morphology, lexicon, Oracle, writing systems), LANG-2 (varieties, contact), LANG-3 (Tier-1 RBMT + translation memory), LANG-IMPROVE-1 (cached `LanguageModel`, multi-segment rules), LING-1 (the `inkhaven linguistic` companion, the Inner Linguist chat), TIMELINE (calendar, `linked_paragraphs`), RESRCH-ANSWER (`/anachronism` dating) |
 | **Theme** | The conlang suite is broad, with 104 `language` verbs, but it lives beside the manuscript, not in it. A conlang word in a chapter is checked only for phonotactics and only when the paragraph already contains a listed word. It cannot be glossed where it stands or typed in its script in the editor. It has no history the Timeline can check, and a passage cannot say which language it is in. The companion's chat says forms it never verifies. LANG-PROSE brings the language into the prose: the word under the cursor explains itself, an impossible inflection is flagged with the nearest real one, a passage carries its language through to the export, a scene dated before a sound change hears the older form, and the Inner Linguist checks what it says. Behind it, the engine itself deepens: rules in features, stress and tone as real phonology, an analyser that reads morphology instead of guessing it, and syntax and translation wide enough for the sentences a novel actually contains. |
 | **New runtime crates** | **none**. Everything reuses `conlang::{parse, oracle, model, features, phonology::rewrite, writing::input, diachronic, variety}`, the Timeline `Calendar` and the existing provider path. No network. The LLM is used only in LP-F, which is the companion chat already. |
@@ -245,6 +245,32 @@
   Allowlist, `#anachronism-ok` and exit codes are shared with `/anachronism`.
 - **Speakers by age (light).** A variety with `axis: age` and a `generation` offset gives the
   form an older or younger speaker would use. It is shown in the hover card, not enforced.
+
+> **Built 2026-12-22** (`2ce75850`). `conlang::dating` resolves a year, a range
+> or an era name (`Meta/overview` `eras: { name: { from, to } }`); `since` sits
+> on `AllophonyRule` (so on diachronic rules and on a variety's changes) and on
+> `Variety`, `attested` / `until` on entries. `conlang::history` holds the
+> language at a year (`History::form_at`, `rules_at`), the language-stage check
+> (`check`) and `by_age`. `research::anachronism::date_scope` is the Timeline
+> dating factored out of `plan()` with no calendar gate; `plan()` keeps the
+> gregorian gate for the Wikidata stage. `research::anachronism_lang` is the
+> language stage (`/anachronism --language`, `research --anachronism --language`).
+> `inkhaven language at <lang> <year> <text> [--variety]`. Deviations:
+> 1. **`language at` takes the language** (`at <lang> <year> <text>`), and the
+>    year may be an era. A word goes back through its proto form: the proto
+>    language's lexicon (each proto entry run through the full chain), else the
+>    first `*form` of the entry's etymology. Without either, it is not derived.
+> 2. **Undated rules count as already in effect**; only a rule whose `since` is
+>    after the year is held back.
+> 3. **A variety in prose** is a span keyed `#lang("kel/lowland")[…]`, or a word
+>    only that variety's `lexicon` has. `span::split_key` reads the key.
+> 4. **The sound-change hit is reported on the root** (an inflected form names
+>    its root's change and older root); `language at` re-inflects the older root
+>    by the same paradigm cell.
+> 5. **An entry's era dates only its start**; the era's end is not read as
+>    `until` (a word of one age may outlive it).
+> 6. The language stage has no TUI Output rows of its own: like `/anachronism`
+>    it reports into the research chat, and headless it exits 1 on a hit.
 
 ### LP-F — The Inner Linguist checks what it says
 - **Structured grounding.** The companion's chat receives a compact summary of the cached model
