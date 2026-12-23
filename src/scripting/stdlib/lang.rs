@@ -915,14 +915,27 @@ fn do_stress(vm: &mut VM) -> Result<&mut VM> {
         .ok_or_else(|| anyhow!("{tag}: language `{name}` declares no `stress` rule"))?;
     let seq = phon.segment(&word);
     let sylls = syllable::syllabify(&phon, &seq);
-    let stressed = stress_eval::primary_stress(&rule, &sylls);
+    // LP-H — the same stress `language stress` prints: a paradigm form's
+    // assembled pattern first, then the rule.
+    let morph = langapi::load_morphology(store, &hierarchy, &book)
+        .map_err(|e| anyhow!("{tag}: {e}"))?
+        .unwrap_or_default();
+    let entries = langapi::load_dictionary(store, &hierarchy, &book).map_err(|e| anyhow!("{tag}: {e}"))?;
+    let forms = crate::conlang::hover::FormIndex::build(&phon, &morph, &entries);
+    let pattern = forms
+        .lookup(&word)
+        .iter()
+        .find_map(|h| h.prosody.as_ref().map(|p| p.stress.clone()))
+        .unwrap_or_else(|| stress_eval::pattern(&rule, &sylls));
     let marked = sylls
         .iter()
         .enumerate()
         .map(|(i, s)| {
             let body = format!("{}{}{}", s.onset.join(""), s.nucleus.join(""), s.coda.join(""));
-            if Some(i) == stressed {
+            if Some(i) == pattern.primary {
                 format!("ˈ{body}")
+            } else if pattern.secondary.contains(&i) {
+                format!("ˌ{body}")
             } else {
                 body
             }

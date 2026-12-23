@@ -402,10 +402,9 @@ pub(crate) fn language_at(project: &Path, language: &str, year: &str, text: &str
             Some(root) if hit.cell.is_empty() => root,
             Some(root) => {
                 // Re-inflect the older root by the same cell.
-                let older = entry
-                    .paradigm
-                    .as_deref()
-                    .and_then(|p| model.morph().paradigm(p))
+                let older = model
+                    .morph()
+                    .paradigm_for(entry.paradigm.as_deref(), &entry.pos)
                     .and_then(|t| {
                         crate::conlang::morphology::paradigm::generate(model.phon(), model.morph(), t, &root, &entry.translation)
                             .into_iter()

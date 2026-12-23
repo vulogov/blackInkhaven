@@ -68,7 +68,10 @@ pub(crate) fn summary(language: &str, model: &LanguageModel, cap: usize) -> (Str
     let morph = model.morph();
     for tmpl in &morph.paradigms {
         // One example: the first entry that inflects by this paradigm.
-        let example = model.entries.iter().find(|e| e.paradigm.as_deref() == Some(tmpl.name.as_str()));
+        let example = model
+            .entries
+            .iter()
+            .find(|e| morph.paradigm_for(e.paradigm.as_deref(), &e.pos).is_some_and(|t| t.name == tmpl.name));
         let rows = example
             .map(|e| crate::conlang::morphology::paradigm::generate(model.phon(), morph, tmpl, e.word.trim(), &e.translation))
             .unwrap_or_default();

@@ -436,7 +436,13 @@ impl LinguisticApp {
         let entries = self.lang_model(&book).entries.clone();
         let report = crate::conlang::parse::parse(&phon, &morph, &entries, &word);
         let response = if report.parses.is_empty() {
-            "no analysis — no root + affix combination reaches a dictionary word.".to_string()
+            let mut s = "no analysis — no root + affix combination reaches a dictionary word.".to_string();
+            // LP-H — the cells the word's edges match, around an unknown root.
+            for g in &report.guesses {
+                let tags = g.affixes.iter().rev().cloned().collect::<Vec<_>>().join("-");
+                s.push_str(&format!("\nguess: ?ROOT-{tags} (root `{}`)", g.root));
+            }
+            s
         } else {
             report
                 .parses

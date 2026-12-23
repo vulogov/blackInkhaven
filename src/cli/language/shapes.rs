@@ -61,6 +61,9 @@ pub(crate) struct StressedWord {
     pub syllables: Vec<String>,
     /// Index into `syllables`; `None` when the rule placed no stress.
     pub stressed: Option<usize>,
+    /// LP-H — the secondary stresses (indices into `syllables`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secondary: Vec<usize>,
     pub marked: String,
 }
 
@@ -310,7 +313,7 @@ mod tests {
         let v = roundtrip(&IpaSurface { word: "kaʃi".into(), underlying: "kaʃi".into(), surface: "kaʒi".into(), romanized: "kazhi".into(), variants: Vec::new() });
         assert_eq!(v["surface"], "kaʒi");
 
-        let v = roundtrip(&StressedWord { word: "kata".into(), syllables: vec!["ka".into(), "ta".into()], stressed: Some(0), marked: "ˈka.ta".into() });
+        let v = roundtrip(&StressedWord { word: "kata".into(), syllables: vec!["ka".into(), "ta".into()], stressed: Some(0), secondary: Vec::new(), marked: "ˈka.ta".into() });
         assert_eq!(v["stressed"], 0);
 
         let v = roundtrip(&Romanized { input: "k a".into(), scheme: "default".into(), direction: "ipa_to_text".into(), output: "ka".into() });

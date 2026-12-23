@@ -338,6 +338,7 @@ pub fn morpheme_kind(mo: &MorphemeSpec) -> &'static str {
     match mo.process {
         Some(MorphProcess::Ablaut) => "ablaut",
         Some(MorphProcess::Reduplication) => "reduplication",
+        Some(MorphProcess::Template) => "root and pattern",
         None => match mo.position {
             Some(AffixPosition::Prefix) => "prefix",
             Some(AffixPosition::Suffix) => "suffix",
@@ -356,6 +357,7 @@ pub fn morpheme_realization(mo: &MorphemeSpec) -> String {
             mo.rules.iter().map(|r| r.source.clone()).collect::<Vec<_>>().join(", ")
         }
         Some(MorphProcess::Reduplication) => mo.reduplicate.clone().unwrap_or_else(|| "full".into()),
+        Some(MorphProcess::Template) => mo.pattern.clone().unwrap_or_default(),
         None => mo.form.clone(),
     }
 }

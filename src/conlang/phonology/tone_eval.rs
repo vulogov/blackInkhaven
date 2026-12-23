@@ -40,8 +40,9 @@ pub fn tbu_count(phon: &Phonology, word: &str) -> usize {
 }
 
 /// LP-G — what is wrong with `raw` as the lexical tone of `word`: an
-/// undeclared label, a count that does not match the syllables, or (in a
-/// pitch-accent system) more than one accent. The accent is the first label
+/// undeclared label, more tones than syllables (LP-H: unless they form a
+/// declared contour; fewer spread), or (in a pitch-accent system) more than
+/// one accent. The accent is the first label
 /// in `tones`. Empty when the tone is fine.
 pub fn lexical_problems(system: &ToneSystem, phon: &Phonology, word: &str, raw: &str) -> Vec<String> {
     let tones = parse_lexical(system, raw);
@@ -57,12 +58,19 @@ pub fn lexical_problems(system: &ToneSystem, phon: &Phonology, word: &str, raw: 
             }
         }
     }
+    // LP-H — a shorter melody spreads (or, in a pitch-accent system, leaves
+    // the rest unaccented); a longer one is legal only when its extra tones
+    // form a declared contour on the last syllable.
     let tbus = tbu_count(phon, word);
-    if tbus > 0 && tones.len() != tbus {
-        out.push(format!(
-            "{} tone(s) for {tbus} tone-bearing syllable(s) — give one tone per syllable",
-            tones.len()
-        ));
+    if tbus > 0 && tones.len() > tbus {
+        let contour = tones[tbus - 1..].concat();
+        if system.kind == ToneKind::PitchAccent || !system.tones.contains(&contour) {
+            out.push(format!(
+                "{} tone(s) for {tbus} tone-bearing syllable(s), and `{contour}` is not a declared contour — \
+                 give at most one tone per syllable",
+                tones.len()
+            ));
+        }
     }
     if system.kind == ToneKind::PitchAccent
         && let Some(accent) = system.tones.first()
@@ -77,6 +85,7 @@ pub fn lexical_problems(system: &ToneSystem, phon: &Phonology, word: &str, raw: 
 
 /// LP-G — the tones `word` surfaces with: its lexical tone after sandhi.
 /// `None` when the language has no tone system or the entry no tone.
+#[cfg(test)]
 pub fn surface_tones(phon: &Phonology, raw: Option<&str>) -> Option<(Vec<String>, Vec<String>)> {
     let system = phon.tone.as_ref()?;
     let lexical = parse_lexical(system, raw?.trim());
@@ -211,9 +220,10 @@ mod tests {
         assert_eq!(parse_lexical(t, "HL"), seq(&["H", "L"]));
         assert_eq!(tbu_count(&p, "mara"), 2);
         assert!(lexical_problems(t, &p, "mara", "HL").is_empty());
-        // Wrong count, undeclared label.
-        let m = lexical_problems(t, &p, "mara", "H");
-        assert!(m[0].contains("1 tone(s) for 2"), "{m:?}");
+        // LP-H: a shorter melody spreads; a longer one needs a declared contour.
+        assert!(lexical_problems(t, &p, "mara", "H").is_empty());
+        let m = lexical_problems(t, &p, "mara", "H L H");
+        assert!(m[0].contains("3 tone(s) for 2") && m[0].contains("`LH` is not a declared contour"), "{m:?}");
         let m = lexical_problems(t, &p, "mara", "H X");
         assert!(m[0].contains("`X` is not in"), "{m:?}");
     }

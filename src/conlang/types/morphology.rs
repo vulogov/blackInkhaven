@@ -57,6 +57,10 @@ pub enum MorphProcess {
     Ablaut,
     /// Copying part (or all) of the stem; the `reduplicate` mode says how much.
     Reduplication,
+    /// LP-H — root-and-pattern (templatic) morphology: the root's consonants
+    /// fill the `C` slots of a vocalic `pattern` (`CaCiC`, `maCCuuC`). A digit
+    /// slot names a radical by number, so `Ca22aC` geminates the second.
+    Template,
 }
 
 impl<'de> Deserialize<'de> for MorphProcess {
@@ -68,8 +72,9 @@ impl<'de> Deserialize<'de> for MorphProcess {
         match s.trim().to_ascii_lowercase().as_str() {
             "ablaut" | "apophony" => Ok(Self::Ablaut),
             "reduplication" | "reduplicate" | "reduplicative" => Ok(Self::Reduplication),
+            "root_pattern" | "template" | "templatic" | "pattern" => Ok(Self::Template),
             other => Err(serde::de::Error::custom(format!(
-                "unknown morphological process `{other}` (ablaut | reduplication)"
+                "unknown morphological process `{other}` (ablaut | reduplication | root_pattern)"
             ))),
         }
     }
@@ -121,6 +126,14 @@ pub struct MorphemeSpec {
     /// default — i.e. after the first consonant) or `after_first_vowel`.
     #[serde(default)]
     pub anchor: Option<String>,
+    /// LP-H — the vocalic pattern of a `root_pattern` process (`CaCiC`).
+    #[serde(default)]
+    pub pattern: Option<String>,
+    /// LP-H — the affix's tone melody (`"H"`, `"L H"`), mapped onto its own
+    /// syllables; an affix with no vowel carries a floating tone that docks on
+    /// the nearest syllable of the stem.
+    #[serde(default)]
+    pub tone: Option<String>,
 }
 
 /// One cell of a paradigm: a feature bundle + the morphemes (by id) it
@@ -131,6 +144,29 @@ pub struct ParadigmCell {
     pub features: BTreeMap<String, String>,
     #[serde(default)]
     pub morphemes: Vec<String>,
+    /// LP-H — a stress shift that marks the cell (`stress: "final"`), alone or
+    /// with affixes.
+    #[serde(default, deserialize_with = "super::stress::de_opt_placement")]
+    pub stress: Option<super::stress::StressPlacement>,
+    /// LP-H — a tone replacement that marks the cell (`tone: "L"`): the
+    /// melody replaces the root's own.
+    #[serde(default)]
+    pub tone: Option<String>,
+}
+
+/// LP-H — a word class's morphology: its default paradigm (for entries that
+/// name none) and the categories every word of the class marks.
+#[derive(Debug, Clone, Deserialize)]
+pub struct WordClass {
+    /// The part of speech (`verb`), compared case-insensitively with an
+    /// entry's `type`.
+    pub pos: String,
+    #[serde(default)]
+    pub paradigm: Option<String>,
+    /// Categories (`tense`) a parse of this class must mark, by an affix or a
+    /// zero-marked cell.
+    #[serde(default)]
+    pub required: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -200,6 +236,9 @@ pub struct Morphology {
     /// Agreement / concord rules (P3.x).
     #[serde(default)]
     pub agreement: Vec<AgreementRule>,
+    /// LP-H — word classes: default paradigms and required categories.
+    #[serde(default)]
+    pub word_classes: Vec<WordClass>,
 }
 
 impl Morphology {
@@ -223,8 +262,107 @@ impl Morphology {
         self.paradigms.iter().find(|p| p.name.eq_ignore_ascii_case(name))
     }
 
+    /// LP-H — what in the block cannot work as written: a cell naming an
+    /// undeclared morpheme, a `root_pattern` with no pattern or no `C` slot,
+    /// a word class whose paradigm is not declared. `(location, message)`.
+    pub fn validate(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for (i, m) in self.morphemes.iter().enumerate() {
+            if m.process == Some(MorphProcess::Template) {
+                match m.pattern.as_deref().map(str::trim) {
+                    None | Some("") => out.push((
+                        format!("morphemes[{i}] `{}`", m.id),
+                        "a root_pattern morpheme needs a `pattern` (`CaCiC`)".to_string(),
+                    )),
+                    Some(p) if !p.chars().any(|c| c == 'C' || c.is_ascii_digit()) => out.push((
+                        format!("morphemes[{i}] `{}`", m.id),
+                        format!("the pattern `{p}` has no `C` (or numbered) slot for the root's consonants"),
+                    )),
+                    _ => {}
+                }
+            }
+        }
+        for t in &self.paradigms {
+            for (k, c) in t.cells.iter().enumerate() {
+                for id in &c.morphemes {
+                    if self.morpheme(id).is_none() {
+                        out.push((
+                            format!("paradigms `{}` cell {}", t.name, k + 1),
+                            format!("morpheme `{id}` is not declared in `morphemes`"),
+                        ));
+                    }
+                }
+            }
+        }
+        for wc in &self.word_classes {
+            if let Some(p) = &wc.paradigm
+                && self.paradigm(p).is_none()
+            {
+                out.push((format!("word_classes `{}`", wc.pos), format!("paradigm `{p}` is not declared")));
+            }
+        }
+        out
+    }
+
+    /// LP-H — the word class `pos` belongs to, if declared.
+    pub fn word_class(&self, pos: &str) -> Option<&WordClass> {
+        let pos = pos.trim();
+        self.word_classes.iter().find(|c| c.pos.trim().eq_ignore_ascii_case(pos))
+    }
+
+    /// LP-H — the paradigm an entry inflects by: its own `paradigm`, or its
+    /// word class's default.
+    pub fn paradigm_for(&self, entry_paradigm: Option<&str>, pos: &str) -> Option<&ParadigmTemplate> {
+        match entry_paradigm {
+            Some(p) => self.paradigm(p),
+            None => self.word_class(pos)?.paradigm.as_deref().and_then(|p| self.paradigm(p)),
+        }
+    }
+
     /// The agreement rule for a dependent part of speech, if any.
     pub fn agreement_for(&self, dependent: &str) -> Option<&AgreementRule> {
         self.agreement.iter().find(|a| a.dependent.eq_ignore_ascii_case(dependent))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_lp_h_fields_parse_and_validate() {
+        let m = Morphology::from_hjson(
+            r#"{
+                morphemes: [
+                    { id: "pfv", gloss: "PFV", process: "root_pattern", pattern: "CaCaC", tone: "H" }
+                    { id: "bad", process: "template" }
+                    { id: "flat", process: "pattern", pattern: "aa" }
+                ]
+                paradigms: [ { name: "verb", cells: [
+                    { features: { aspect: "pfv" }, morphemes: ["pfv"], stress: "final", tone: "L" }
+                    { features: {}, morphemes: ["nope"] }
+                ] } ]
+                word_classes: [ { pos: "Verb", paradigm: "verb", required: ["aspect"] }, { pos: "noun", paradigm: "noun" } ]
+            }"#,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(m.morphemes[0].process, Some(MorphProcess::Template));
+        assert_eq!(m.morphemes[0].tone.as_deref(), Some("H"));
+        let cell = &m.paradigms[0].cells[0];
+        assert_eq!(cell.stress, Some(super::super::stress::StressPlacement::Final));
+        assert_eq!(cell.tone.as_deref(), Some("L"));
+        assert_eq!(m.paradigm_for(None, "verb").map(|t| t.name.as_str()), Some("verb"));
+        assert_eq!(m.paradigm_for(Some("verb"), "noun").map(|t| t.name.as_str()), Some("verb"));
+        assert!(m.paradigm_for(None, "adjective").is_none());
+        assert_eq!(m.word_class("verb").unwrap().required, ["aspect"]);
+        let v: Vec<String> = m.validate().into_iter().map(|(at, msg)| format!("{at}: {msg}")).collect();
+        assert_eq!(v.len(), 4, "{v:?}");
+        assert!(v[0].contains("`bad`") && v[0].contains("needs a `pattern`"), "{v:?}");
+        assert!(v[1].contains("`flat`") && v[1].contains("no `C`"), "{v:?}");
+        assert!(v[2].contains("cell 2") && v[2].contains("`nope`"), "{v:?}");
+        assert!(v[3].contains("word_classes `noun`"), "{v:?}");
+        let e = Morphology::from_hjson(r#"{ paradigms: [ { name: "v", cells: [ { stress: "middle" } ] } ] }"#).unwrap_err();
+        assert!(e.contains("unknown stress placement `middle`"), "{e}");
     }
 }

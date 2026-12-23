@@ -454,6 +454,10 @@ pub(super) fn gloss_card_lines(card: &WordCard, show_paradigm: bool) -> Vec<Card
             }
         }
     }
+    // LP-H — an unlisted word whose edges match a paradigm cell.
+    for (i, g) in card.guesses.iter().enumerate() {
+        out.push((if i == 0 { "guess" } else { "" }, g.clone()));
+    }
     if let Some(p) = &card.pronunciation {
         out.push(("", String::new()));
         out.push(("ipa", format!("/{}/  [{}]", p.underlying, p.surface)));

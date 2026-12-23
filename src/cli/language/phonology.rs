@@ -69,7 +69,15 @@ pub(crate) fn romanize_text(
 pub(crate) fn stress_word(project: &Path, language: &str, word: &str, json: bool) -> Result<()> {
     use crate::conlang::phonology::{stress_eval, syllable};
 
-    let (_store, phonology) = open_phonology(project, language)?;
+    let (store, hierarchy, lang_book) = open_lang_book(project, language)?;
+    let phonology = load_phonology(&store, &hierarchy, &lang_book)?.ok_or_else(|| {
+        Error::Config(format!(
+            "language `{language}` has no phoneme block yet — add `phonemes` / `classes` / \
+             `templates` HJSON under its `Phonology` chapter (see Documentation/PROPOSALS/LANG-1_PLAN.md)"
+        ))
+    })?;
+    let morph = load_morphology(&store, &hierarchy, &lang_book)?.unwrap_or_default();
+    let entries = load_dictionary(&store, &hierarchy, &lang_book)?;
     let rule = phonology.stress.clone().ok_or_else(|| {
         Error::Config(format!(
             "language `{language}` declares no `stress` rule in its Phonology block \
@@ -79,7 +87,16 @@ pub(crate) fn stress_word(project: &Path, language: &str, word: &str, json: bool
 
     let seq = phonology.segment(word);
     let sylls = syllable::syllabify(&phonology, &seq);
-    let stressed = stress_eval::primary_stress(&rule, &sylls);
+    // LP-H — the same stress the card and the pronunciation show: a paradigm
+    // form's assembled pattern, the headword's, or the rule's.
+    let forms = crate::conlang::hover::FormIndex::build(&phonology, &morph, &entries);
+    let pattern = forms
+        .lookup(word)
+        .iter()
+        .find_map(|h| h.prosody.as_ref().map(|p| p.stress.clone()))
+        .unwrap_or_else(|| stress_eval::pattern(&rule, &sylls));
+    let stressed = pattern.primary;
+    let secondary = pattern.secondary.clone();
 
     let g = |ipa: &String| {
         phonology
@@ -94,10 +111,18 @@ pub(crate) fn stress_word(project: &Path, language: &str, word: &str, json: bool
     let marked = syllables
         .iter()
         .enumerate()
-        .map(|(i, body)| if Some(i) == stressed { format!("ˈ{body}") } else { body.clone() })
+        .map(|(i, body)| {
+            if Some(i) == stressed {
+                format!("ˈ{body}")
+            } else if secondary.contains(&i) {
+                format!("ˌ{body}")
+            } else {
+                body.clone()
+            }
+        })
         .collect::<Vec<_>>()
         .join(".");
-    let shape = shapes::StressedWord { word: word.to_string(), syllables, stressed, marked };
+    let shape = shapes::StressedWord { word: word.to_string(), syllables, stressed, secondary, marked };
     emit(json, &shape, |s| println!("{}", s.marked))
 }
 
@@ -114,8 +139,11 @@ pub(crate) fn scan_verse(project: &Path, language: &str, text: &str, json: bool)
         ))
     })?;
     let entries = load_dictionary(&store, &hierarchy, &lang_book)?;
-
-    let lines = scansion::scan_text(&phonology, &entries, text);
+    let morph = load_morphology(&store, &hierarchy, &lang_book)?.unwrap_or_default();
+    // LP-H — an inflected form scans with the stress its paradigm gave it.
+    let forms = crate::conlang::hover::FormIndex::build(&phonology, &morph, &entries);
+    let lookup = |w: &str| forms.lookup(w).iter().find_map(|h| h.prosody.as_ref().map(|p| p.stress.clone()));
+    let lines = scansion::scan_text_with(&phonology, &entries, &lookup, text);
     if lines.is_empty() {
         return Err(Error::Config("no verse to scan (the text is empty)".into()));
     }

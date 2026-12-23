@@ -1239,9 +1239,11 @@ pub(crate) fn pronounce_entry(
     phon: &crate::conlang::Phonology,
     e: &crate::language_entry::DictionaryEntry,
 ) -> Option<String> {
-    let Some((_, tones)) = crate::conlang::phonology::tone_eval::surface_tones(phon, e.tone.as_deref()) else {
+    let pros = crate::conlang::phonology::prosody::headword(phon, e);
+    if !pros.has_tone() {
         return pronounce(phon, &e.word);
-    };
+    }
+    let tones = pros.surface;
     let seq = phon.segment(&e.word);
     if seq.is_empty() || !seq.iter().all(|s| phon.phoneme(s).is_some()) {
         return None;
@@ -1257,7 +1259,7 @@ pub(crate) fn pronounce_entry(
             .enumerate()
             .map(|(i, s)| {
                 let (on, nu, co) = (s.onset.join(""), s.nucleus.join(""), s.coda.join(""));
-                match tones.get(i) {
+                match tones.get(i).and_then(|t| t.as_deref()) {
                     Some(t) if !nu.is_empty() => crate::conlang::phonology::tone_eval::mark_syllable(&on, &nu, &co, t),
                     _ => format!("{on}{nu}{co}"),
                 }

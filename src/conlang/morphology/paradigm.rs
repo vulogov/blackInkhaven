@@ -4,11 +4,17 @@
 //! underlying form (prefixes + root + suffixes), run the phonology's
 //! allophony rules across the affix boundaries (P1.3), and render the surface
 //! form + a Leipzig-style gloss. Pure and deterministic.
+//!
+//! 3.26 LP-H — a `root_pattern` process interleaves a consonantal root with a
+//! vocalic pattern; a cell may mark itself by a stress shift or a tone
+//! replacement; and every row carries its [`Prosody`] (stress and tone from
+//! how the word was assembled).
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::conlang::phonology::prosody::{self, Piece, Prosody, Role};
 use crate::conlang::phonology::{rewrite, syllable};
 use crate::conlang::types::morphology::{AffixPosition, MorphProcess, Morphology, ParadigmTemplate};
 use crate::conlang::types::phoneme::PhonemeKind;
@@ -44,6 +50,22 @@ pub struct ParadigmRow {
     /// Morpheme segmentation of `form`, aligned to `gloss`. Empty when allophony
     /// inserted or deleted segments and the boundaries could not be aligned.
     pub segments: Vec<MorphSeg>,
+    /// LP-H — the row's stress and tone.
+    pub prosody: Prosody,
+}
+
+/// LP-H — what the root's entry adds to generation: its `stress` and its
+/// `tone`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RootLex<'a> {
+    pub stress: Option<usize>,
+    pub tone: Option<&'a str>,
+}
+
+impl<'a> RootLex<'a> {
+    pub fn of(e: &'a crate::language_entry::DictionaryEntry) -> Self {
+        Self { stress: e.stress, tone: e.tone.as_deref() }
+    }
 }
 
 /// Generate the full paradigm of `root` (gloss `root_gloss`) under `template`.
@@ -57,128 +79,196 @@ pub fn generate(
     root: &str,
     root_gloss: &str,
 ) -> Vec<ParadigmRow> {
-    template
-        .cells
-        .iter()
-        .map(|cell| {
-            // The stem starts as the segmented root; stem-modifying morphemes
-            // (ablaut, reduplication, infix, circumfix) reshape it in cell order,
-            // and their glosses sit just after the root. Outer prefixes and
-            // suffixes wrap the finished stem, ordered by `precedence`.
-            let mut stem = phon.segment(root);
-            let mut inner_gloss: Vec<String> = Vec::new();
-            let mut prefixes = Vec::new();
-            let mut suffixes = Vec::new();
+    generate_with(phon, morph, template, root, root_gloss, RootLex::default())
+}
 
-            for mid in &cell.morphemes {
-                let Some(m) = morph.morpheme(mid) else { continue };
-                let gloss = (!m.gloss.is_empty()).then(|| m.gloss.clone());
-                match m.process {
-                    Some(MorphProcess::Ablaut) => {
-                        stem = rewrite::apply_in(&stem, &m.rules, rewrite::Env::phonology(phon));
-                        inner_gloss.extend(gloss);
-                    }
-                    Some(MorphProcess::Reduplication) => {
-                        stem = reduplicate(phon, &stem, m.reduplicate.as_deref());
-                        inner_gloss.extend(gloss);
-                    }
-                    None => match m.position {
-                        Some(AffixPosition::Prefix) => prefixes.push(m),
-                        Some(AffixPosition::Suffix) => suffixes.push(m),
-                        Some(AffixPosition::Infix) => {
-                            stem = apply_infix(phon, &stem, &m.form, m.anchor.as_deref());
-                            inner_gloss.extend(gloss);
-                        }
-                        Some(AffixPosition::Circumfix) => {
-                            stem = apply_circumfix(phon, &stem, &m.form);
-                            inner_gloss.extend(gloss);
-                        }
-                        None => {} // no position and no process — nothing to do.
-                    },
-                }
-                // Bail the moment a stem-growing process runs away (see
-                // `MAX_STEM_SEGMENTS`). Truncating bounds the one extra doubling
-                // that may have just happened before this check.
-                if stem.len() > MAX_STEM_SEGMENTS {
-                    stem.truncate(MAX_STEM_SEGMENTS);
-                    break;
-                }
+/// [`generate`] with the root entry's lexical stress and tone (LP-H).
+pub fn generate_with(
+    phon: &Phonology,
+    morph: &Morphology,
+    template: &ParadigmTemplate,
+    root: &str,
+    root_gloss: &str,
+    lex: RootLex<'_>,
+) -> Vec<ParadigmRow> {
+    template.cells.iter().map(|cell| generate_cell(phon, morph, cell, root, root_gloss, lex)).collect()
+}
+
+/// LP-H — order a cell's outer affixes by closeness to the root, as the
+/// generator places them (prefixes outermost first, suffixes innermost
+/// first). `0` ("any") sorts outermost; the stable sort keeps declared order
+/// among equals.
+pub fn order_affixes(
+    prefixes: &mut [&crate::conlang::types::morphology::MorphemeSpec],
+    suffixes: &mut [&crate::conlang::types::morphology::MorphemeSpec],
+) {
+    let key = |p: u8| if p == 0 { u32::MAX } else { p as u32 };
+    suffixes.sort_by_key(|m| key(m.precedence));
+    prefixes.sort_by_key(|m| std::cmp::Reverse(key(m.precedence)));
+}
+
+/// LP-H — realise one paradigm cell of `root` (the analyser verifies a
+/// candidate parse by generating only its cell).
+pub fn generate_cell(
+    phon: &Phonology,
+    morph: &Morphology,
+    cell: &crate::conlang::types::morphology::ParadigmCell,
+    root: &str,
+    root_gloss: &str,
+    lex: RootLex<'_>,
+) -> ParadigmRow {
+    // The stem starts as the segmented root; stem-modifying morphemes
+    // (ablaut, reduplication, infix, circumfix) reshape it in cell order,
+    // and their glosses sit just after the root. Outer prefixes and
+    // suffixes wrap the finished stem, ordered by `precedence`.
+    let mut stem = phon.segment(root);
+    let mut inner_gloss: Vec<String> = Vec::new();
+    // LP-H — a stem-internal morpheme's melody replaces the root's.
+    let mut inner_tone: Option<&str> = None;
+    let mut prefixes = Vec::new();
+    let mut suffixes = Vec::new();
+
+    for mid in &cell.morphemes {
+        let Some(m) = morph.morpheme(mid) else { continue };
+        let gloss = (!m.gloss.is_empty()).then(|| m.gloss.clone());
+        if m.position.is_none() || matches!(m.position, Some(AffixPosition::Infix | AffixPosition::Circumfix)) {
+            inner_tone = m.tone.as_deref().or(inner_tone);
+        }
+        match m.process {
+            Some(MorphProcess::Ablaut) => {
+                stem = rewrite::apply_in(&stem, &m.rules, rewrite::Env::phonology(phon));
+                inner_gloss.extend(gloss);
             }
-
-            // Order the outer affixes by closeness to the root. `0` ("any")
-            // sorts outermost; the stable sort keeps declared order among equals.
-            let key = |p: u8| if p == 0 { u32::MAX } else { p as u32 };
-            suffixes.sort_by_key(|m| key(m.precedence));
-            prefixes.sort_by_key(|m| std::cmp::Reverse(key(m.precedence)));
-
-            // Assemble the underlying form, recording each morpheme chunk as a
-            // `(segment count, gloss)` so the surface can be re-segmented after
-            // allophony. The stem (root + any inner morphemes) is one chunk.
-            let mut underlying: Vec<String> = Vec::new();
-            let mut chunks: Vec<(usize, String)> = Vec::new();
-            for m in &prefixes {
-                let segs = phon.segment(&m.form);
-                if !segs.is_empty() {
-                    chunks.push((segs.len(), m.gloss.clone()));
-                }
-                underlying.extend(segs);
+            Some(MorphProcess::Reduplication) => {
+                stem = reduplicate(phon, &stem, m.reduplicate.as_deref());
+                inner_gloss.extend(gloss);
             }
-            let stem_gloss = std::iter::once(root_gloss.to_string())
-                .chain(inner_gloss.iter().cloned())
-                .filter(|g| !g.is_empty())
-                .collect::<Vec<_>>()
-                .join("-");
-            chunks.push((stem.len(), stem_gloss));
-            underlying.extend(stem);
-            for m in &suffixes {
-                let segs = phon.segment(&m.form);
-                if !segs.is_empty() {
-                    chunks.push((segs.len(), m.gloss.clone()));
+            Some(MorphProcess::Template) => {
+                if let Some(pat) = m.pattern.as_deref() {
+                    stem = apply_template(phon, &stem, pat);
                 }
-                underlying.extend(segs);
+                inner_gloss.extend(gloss);
             }
-
-            // Morpheme boundaries between the chunks (LP-A `+`): rules can
-            // condition on them, and they come back moved through every
-            // insertion and deletion, so the surface re-segments even when
-            // allophony changed its length.
-            let mut bounds = vec![false; underlying.len() + 1];
-            let mut at = 0usize;
-            for (n, _) in chunks.iter().take(chunks.len().saturating_sub(1)) {
-                at += n;
-                bounds[at] = true;
-            }
-            let (surface, surface_bounds) =
-                rewrite::apply_marked(&underlying, &bounds, &phon.allophony, rewrite::Env::phonology(phon));
-            let form = render(phon, &surface);
-
-            let mut parts: Vec<String> =
-                prefixes.iter().filter(|m| !m.gloss.is_empty()).map(|m| m.gloss.clone()).collect();
-            parts.push(root_gloss.to_string());
-            parts.extend(inner_gloss);
-            parts.extend(suffixes.iter().filter(|m| !m.gloss.is_empty()).map(|m| m.gloss.clone()));
-
-            // Re-segment the surface at the carried boundaries. When a rule
-            // rewrote a span across a boundary (`a + i > e`), the boundary is
-            // gone, the pieces no longer line up with the glosses, and the
-            // segmentation is left empty.
-            let cuts: Vec<usize> = (1..surface.len()).filter(|&i| surface_bounds[i]).collect();
-            let segments: Vec<MorphSeg> = if cuts.len() + 1 == chunks.len() && !chunks.is_empty() {
-                let mut segs = Vec::with_capacity(chunks.len());
-                let mut start = 0usize;
-                for (k, (_, gloss)) in chunks.iter().enumerate() {
-                    let end = cuts.get(k).copied().unwrap_or(surface.len());
-                    segs.push(MorphSeg { surface: render(phon, &surface[start..end]), gloss: gloss.clone() });
-                    start = end;
+            None => match m.position {
+                Some(AffixPosition::Prefix) => prefixes.push(m),
+                Some(AffixPosition::Suffix) => suffixes.push(m),
+                Some(AffixPosition::Infix) => {
+                    stem = apply_infix(phon, &stem, &m.form, m.anchor.as_deref());
+                    inner_gloss.extend(gloss);
                 }
-                segs
-            } else {
-                Vec::new()
-            };
+                Some(AffixPosition::Circumfix) => {
+                    stem = apply_circumfix(phon, &stem, &m.form);
+                    inner_gloss.extend(gloss);
+                }
+                None => {} // no position and no process — nothing to do.
+            },
+        }
+        // Bail the moment a stem-growing process runs away (see
+        // `MAX_STEM_SEGMENTS`). Truncating bounds the one extra doubling
+        // that may have just happened before this check.
+        if stem.len() > MAX_STEM_SEGMENTS {
+            stem.truncate(MAX_STEM_SEGMENTS);
+            break;
+        }
+    }
 
-            ParadigmRow { features: cell.features.clone(), form, gloss: parts.join("-"), segments }
-        })
-        .collect()
+    order_affixes(&mut prefixes, &mut suffixes);
+
+    // Assemble the underlying form, recording each morpheme chunk as a
+    // `(segment count, gloss)` so the surface can be re-segmented after
+    // allophony. The stem (root + any inner morphemes) is one chunk.
+    let mut underlying: Vec<String> = Vec::new();
+    let mut chunks: Vec<(usize, String)> = Vec::new();
+    // LP-H — per chunk, its prosodic role, morpheme id and tone.
+    let mut roles: Vec<(Role, Option<String>, Option<String>)> = Vec::new();
+    for m in &prefixes {
+        let segs = phon.segment(&m.form);
+        if !segs.is_empty() {
+            chunks.push((segs.len(), m.gloss.clone()));
+            roles.push((Role::Prefix, Some(m.id.clone()), m.tone.clone()));
+        }
+        underlying.extend(segs);
+    }
+    let stem_gloss = std::iter::once(root_gloss.to_string())
+        .chain(inner_gloss.iter().cloned())
+        .filter(|g| !g.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    chunks.push((stem.len(), stem_gloss));
+    roles.push((Role::Stem, None, None));
+    underlying.extend(stem);
+    for m in &suffixes {
+        let segs = phon.segment(&m.form);
+        if !segs.is_empty() {
+            chunks.push((segs.len(), m.gloss.clone()));
+            roles.push((Role::Suffix, Some(m.id.clone()), m.tone.clone()));
+        }
+        underlying.extend(segs);
+    }
+
+    // Morpheme boundaries between the chunks (LP-A `+`): rules can
+    // condition on them, and they come back moved through every
+    // insertion and deletion, so the surface re-segments even when
+    // allophony changed its length.
+    let mut bounds = vec![false; underlying.len() + 1];
+    let mut at = 0usize;
+    for (n, _) in chunks.iter().take(chunks.len().saturating_sub(1)) {
+        at += n;
+        bounds[at] = true;
+    }
+    let (surface, surface_bounds) =
+        rewrite::apply_marked(&underlying, &bounds, &phon.allophony, rewrite::Env::phonology(phon));
+    let form = render(phon, &surface);
+
+    let mut parts: Vec<String> =
+        prefixes.iter().filter(|m| !m.gloss.is_empty()).map(|m| m.gloss.clone()).collect();
+    parts.push(root_gloss.to_string());
+    parts.extend(inner_gloss);
+    parts.extend(suffixes.iter().filter(|m| !m.gloss.is_empty()).map(|m| m.gloss.clone()));
+
+    // Re-segment the surface at the carried boundaries. When a rule
+    // rewrote a span across a boundary (`a + i > e`), the boundary is
+    // gone, the pieces no longer line up with the glosses, and the
+    // segmentation is left empty.
+    let cuts: Vec<usize> = (1..surface.len()).filter(|&i| surface_bounds[i]).collect();
+    let aligned = cuts.len() + 1 == chunks.len() && !chunks.is_empty();
+    let pieces: Vec<Piece> = if aligned {
+        let mut start = 0usize;
+        roles
+            .iter()
+            .enumerate()
+            .map(|(k, (role, id, tone))| {
+                let end = cuts.get(k).copied().unwrap_or(surface.len());
+                let p = Piece { start, end, role: *role, id: id.clone(), tone: tone.clone() };
+                start = end;
+                p
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let plex = prosody::Lexical {
+        word: Some(root),
+        stress: lex.stress,
+        tone: lex.tone,
+        cell_stress: cell.stress,
+        cell_tone: cell.tone.as_deref().or(inner_tone),
+    };
+    let prosody = prosody::word(phon, &surface, &pieces, &plex);
+    let segments: Vec<MorphSeg> = if aligned {
+        let mut segs = Vec::with_capacity(chunks.len());
+        let mut start = 0usize;
+        for (k, (_, gloss)) in chunks.iter().enumerate() {
+            let end = cuts.get(k).copied().unwrap_or(surface.len());
+            segs.push(MorphSeg { surface: render(phon, &surface[start..end]), gloss: gloss.clone() });
+            start = end;
+        }
+        segs
+    } else {
+        Vec::new()
+    };
+
+    ParadigmRow { features: cell.features.clone(), form, gloss: parts.join("-"), segments, prosody }
 }
 
 /// Inflect `root` through `template` and return the cell whose features match
@@ -196,6 +286,94 @@ pub fn realize_features(
             .iter()
             .all(|(k, v)| r.features.get(k).is_some_and(|rv| rv.eq_ignore_ascii_case(v)))
     })
+}
+
+/// LP-H — one slot of a root-and-pattern template.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PatternSlot {
+    /// The n-th radical (0-based).
+    Radical(usize),
+    /// Literal segments (the pattern's vowels and affixal consonants).
+    Literal(Vec<String>),
+}
+
+/// LP-H — compile a pattern: `C` is the next radical, a digit names one by
+/// number (`Ca22aC` → 1, 2, 2, 3), and everything else is literal.
+pub fn compile_pattern(phon: &Phonology, pattern: &str) -> Vec<PatternSlot> {
+    let mut out = Vec::new();
+    let mut lit = String::new();
+    let mut next = 0usize;
+    let flush = |lit: &mut String, out: &mut Vec<PatternSlot>| {
+        if !lit.is_empty() {
+            out.push(PatternSlot::Literal(phon.segment(lit)));
+            lit.clear();
+        }
+    };
+    for c in pattern.trim().chars() {
+        if c == 'C' {
+            flush(&mut lit, &mut out);
+            out.push(PatternSlot::Radical(next));
+            next += 1;
+        } else if let Some(d) = c.to_digit(10).filter(|&d| d > 0) {
+            flush(&mut lit, &mut out);
+            out.push(PatternSlot::Radical(d as usize - 1));
+            next = d as usize;
+        } else if !c.is_whitespace() {
+            lit.push(c);
+        }
+    }
+    flush(&mut lit, &mut out);
+    out
+}
+
+/// LP-H — the radicals of a root: its consonants, in order.
+pub fn radicals(phon: &Phonology, stem: &[String]) -> Vec<String> {
+    stem.iter().filter(|s| !matches!(phon.kind_of(s), Some(PhonemeKind::Vowel))).cloned().collect()
+}
+
+/// LP-H — interleave the root's radicals with `pattern`. A slot whose radical
+/// the root lacks stays empty.
+fn apply_template(phon: &Phonology, stem: &[String], pattern: &str) -> Vec<String> {
+    let rad = radicals(phon, stem);
+    let mut out = Vec::new();
+    for slot in compile_pattern(phon, pattern) {
+        match slot {
+            PatternSlot::Radical(i) => out.extend(rad.get(i).cloned()),
+            PatternSlot::Literal(segs) => out.extend(segs),
+        }
+    }
+    out
+}
+
+/// LP-H — undo a pattern: the radicals `segs` was built from, when it fits.
+pub fn match_pattern(phon: &Phonology, segs: &[String], slots: &[PatternSlot]) -> Option<Vec<String>> {
+    let n = slots.iter().filter_map(|s| if let PatternSlot::Radical(i) = s { Some(*i + 1) } else { None }).max()?;
+    let mut rad: Vec<Option<String>> = vec![None; n];
+    let mut at = 0usize;
+    for slot in slots {
+        match slot {
+            PatternSlot::Literal(lit) => {
+                if segs.get(at..at + lit.len())? != lit.as_slice() {
+                    return None;
+                }
+                at += lit.len();
+            }
+            PatternSlot::Radical(i) => {
+                let s = segs.get(at)?;
+                if matches!(phon.kind_of(s), Some(PhonemeKind::Vowel)) {
+                    return None;
+                }
+                match &rad[*i] {
+                    Some(r) if r != s => return None,
+                    Some(_) => {}
+                    None => rad[*i] = Some(s.clone()),
+                }
+                at += 1;
+            }
+        }
+    }
+    (at == segs.len()).then_some(())?;
+    rad.into_iter().collect()
 }
 
 /// Insert an infix's segments into the stem. The default anchor
@@ -384,6 +562,8 @@ mod tests {
             cells: vec![crate::conlang::types::morphology::ParadigmCell {
                 features: BTreeMap::new(),
                 morphemes: vec!["dat".into(), "pl".into()],
+                stress: None,
+                tone: None,
             }],
         };
         let rows = generate(&p, &m, &t, "kata", "stone");
@@ -465,6 +645,8 @@ mod tests {
             cells: vec![crate::conlang::types::morphology::ParadigmCell {
                 features: BTreeMap::new(),
                 morphemes: vec!["nope".into()],
+                stress: None,
+                tone: None,
             }],
         };
         let rows = generate(&p, &m, &t, "kata", "stone");

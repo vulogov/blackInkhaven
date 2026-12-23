@@ -99,8 +99,18 @@ const FEET: &[(&str, &[bool])] = &[
     ("amphibrach", &[false, true, false]),
 ];
 
+/// LP-H — a word's stress as the language assembles it (a paradigm form's
+/// own pattern), when known.
+pub type StressLookup<'a> = &'a dyn Fn(&str) -> Option<crate::conlang::phonology::stress_eval::StressPattern>;
+
 /// Scan one line against a language.
+#[cfg(test)]
 pub fn scan_line(phon: &Phonology, entries: &[DictionaryEntry], line: &str) -> ScannedLine {
+    scan_line_with(phon, entries, &|_| None, line)
+}
+
+/// [`scan_line`] with LP-H's assembled stress for inflected forms.
+pub fn scan_line_with(phon: &Phonology, entries: &[DictionaryEntry], lookup: StressLookup<'_>, line: &str) -> ScannedLine {
     let vowels = vowel_graphemes(phon);
     let mut words = Vec::new();
     for raw in line.split_whitespace() {
@@ -108,17 +118,18 @@ pub fn scan_line(phon: &Phonology, entries: &[DictionaryEntry], line: &str) -> S
         if word.chars().all(|c| !c.is_alphabetic()) {
             continue;
         }
-        words.push(scan_word(phon, entries, &vowels, word));
+        words.push(scan_word(phon, entries, lookup, &vowels, word));
     }
     let meter = detect_meter(&flatten(&words));
     ScannedLine { words, meter }
 }
 
 /// Scan every non-empty line of a (possibly multi-line) text.
-pub fn scan_text(phon: &Phonology, entries: &[DictionaryEntry], text: &str) -> Vec<ScannedLine> {
+/// LP-H — with the assembled stress for inflected forms.
+pub fn scan_text_with(phon: &Phonology, entries: &[DictionaryEntry], lookup: StressLookup<'_>, text: &str) -> Vec<ScannedLine> {
     text.lines()
         .filter(|l| !l.trim().is_empty())
-        .map(|l| scan_line(phon, entries, l))
+        .map(|l| scan_line_with(phon, entries, lookup, l))
         .collect()
 }
 
@@ -150,6 +161,7 @@ fn flatten(words: &[ScannedWord]) -> Vec<Beat> {
 fn scan_word(
     phon: &Phonology,
     entries: &[DictionaryEntry],
+    lookup: StressLookup<'_>,
     vowels: &[String],
     word: &str,
 ) -> ScannedWord {
@@ -160,13 +172,21 @@ fn scan_word(
     let sylls = syllable::syllabify(phon, &seq);
     let n = sylls.len().max(1);
 
-    // Resolve the stressed syllable index through the chain.
+    // Resolve the stressed syllable index through the chain: the explicit
+    // mark, the lexicon, (LP-H) the form as the paradigm assembled it, the
+    // rule. A secondary stress (LP-H) flexes to the metre.
+    let mut secondary: Vec<usize> = Vec::new();
     let (stressed, lexical) = if let Some(i) = marked_syllable {
         (Some(i.min(n - 1)), true)
     } else if let Some(i) = lexicon_stress(entries, &clean) {
         (Some((i.saturating_sub(1)).min(n - 1)), true)
+    } else if let Some(p) = lookup(&clean).filter(|p| p.primary.is_some()) {
+        secondary = p.secondary;
+        (p.primary.map(|i| i.min(n - 1)), false)
     } else if let Some(rule) = &phon.stress {
-        (stress_eval::primary_stress(rule, &sylls), false)
+        let p = stress_eval::pattern(rule, &sylls);
+        secondary = p.secondary;
+        (p.primary, false)
     } else {
         (None, false)
     };
@@ -192,6 +212,7 @@ fn scan_word(
             } else {
                 match stressed {
                     Some(k) if k == i => Beat::Stressed,
+                    Some(_) if secondary.contains(&i) => Beat::Flexible,
                     Some(_) => Beat::Unstressed,
                     None => Beat::Flexible,
                 }
@@ -396,7 +417,7 @@ mod tests {
     fn explicit_mark_sets_the_stressed_syllable() {
         let p = ru();
         // окно́ — stress on the 2nd (final) syllable.
-        let w = scan_word(&p, &[], &vowel_graphemes(&p), "окно\u{0301}");
+        let w = scan_word(&p, &[], &|_| None, &vowel_graphemes(&p), "окно\u{0301}");
         assert_eq!(w.syllables.len(), 2);
         assert_eq!(w.syllables[0].beat, Beat::Unstressed);
         assert_eq!(w.syllables[1].beat, Beat::Stressed);
@@ -410,7 +431,7 @@ mod tests {
             stress: Some(2),
             ..Default::default()
         }];
-        let w = scan_word(&p, &entries, &vowel_graphemes(&p), "окно");
+        let w = scan_word(&p, &entries, &|_| None, &vowel_graphemes(&p), "окно");
         assert_eq!(w.syllables[1].beat, Beat::Stressed);
         assert_eq!(w.syllables[0].beat, Beat::Unstressed);
     }
@@ -418,9 +439,9 @@ mod tests {
     #[test]
     fn stress_rule_is_the_last_resort() {
         let mut p = ru();
-        p.stress = Some(StressRule { primary: StressPlacement::Initial });
+        p.stress = Some(StressRule::of(StressPlacement::Initial));
         // молоко — three syllables; the Initial rule stresses the first.
-        let w = scan_word(&p, &[], &vowel_graphemes(&p), "молоко");
+        let w = scan_word(&p, &[], &|_| None, &vowel_graphemes(&p), "молоко");
         assert_eq!(w.syllables.len(), 3);
         assert_eq!(w.syllables[0].beat, Beat::Stressed);
         assert_eq!(w.syllables[1].beat, Beat::Unstressed);
@@ -430,7 +451,7 @@ mod tests {
     #[test]
     fn unmarked_monosyllable_is_flexible() {
         let p = ru();
-        let w = scan_word(&p, &[], &vowel_graphemes(&p), "дуб");
+        let w = scan_word(&p, &[], &|_| None, &vowel_graphemes(&p), "дуб");
         assert_eq!(w.syllables.len(), 1);
         assert_eq!(w.syllables[0].beat, Beat::Flexible);
     }

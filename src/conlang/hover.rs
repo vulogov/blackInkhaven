@@ -21,7 +21,8 @@ use serde::Serialize;
 use crate::conlang::igt::{Igt, IgtWord};
 use crate::conlang::morphology::paradigm::{self, MorphSeg};
 use crate::conlang::parse::Analyzer;
-use crate::conlang::phonology::{allophony_eval, rewrite, stress_eval, syllable};
+use crate::conlang::phonology::prosody::{self, Prosody};
+use crate::conlang::phonology::{allophony_eval, rewrite, syllable};
 use crate::conlang::types::Phonology;
 use crate::conlang::types::font::FontConfig;
 use crate::conlang::types::morphology::Morphology;
@@ -41,6 +42,9 @@ pub struct FormHit {
     /// LP-D — the paradigm cell's features (`number: pl`); empty for the
     /// headword and for an `inflection` form.
     pub features: std::collections::BTreeMap<String, String>,
+    /// LP-H — the form's stress and tone, from how it was assembled; `None`
+    /// for an `inflection` form (written by hand).
+    pub prosody: Option<Prosody>,
 }
 
 /// Lowercased surface → every entry form that produces it.
@@ -99,6 +103,7 @@ impl FormIndex {
                     gloss: base.clone(),
                     segments: vec![MorphSeg { surface: word.to_string(), gloss: base.clone() }],
                     features: Default::default(),
+                    prosody: (!phon.phonemes.is_empty()).then(|| prosody::headword(phon, e)),
                 },
             );
             for (cell, form) in &e.inflection {
@@ -111,13 +116,19 @@ impl FormIndex {
                         gloss: format!("{base}-{tag}"),
                         segments: Vec::new(),
                         features: Default::default(),
+                        prosody: None,
                     },
                 );
             }
-            if let Some(tmpl) = e.paradigm.as_deref().and_then(|p| morph.paradigm(p)) {
-                for row in paradigm::generate(phon, morph, tmpl, word, &base) {
+            // LP-H — an entry with no `paradigm` inflects by its word class's.
+            if let Some(tmpl) = morph.paradigm_for(e.paradigm.as_deref(), &e.pos) {
+                for row in paradigm::generate_with(phon, morph, tmpl, word, &base, paradigm::RootLex::of(e)) {
                     let cell = cell_of(&row.gloss, &base);
-                    push(&row.form, FormHit { entry: i, cell, gloss: row.gloss, segments: row.segments, features: row.features });
+                    let prosody = (!phon.phonemes.is_empty()).then_some(row.prosody);
+                    push(
+                        &row.form,
+                        FormHit { entry: i, cell, gloss: row.gloss, segments: row.segments, features: row.features, prosody },
+                    );
                 }
             }
         }
@@ -271,6 +282,10 @@ pub struct WordCard {
     /// LP-E — the form older / younger speakers use (`axis: age` varieties).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub by_age: Vec<(String, String)>,
+    /// LP-H — for a word no reading explains: the cells its edges match,
+    /// around an unknown root (`?ROOT-PST` from `kalit`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub guesses: Vec<String>,
 }
 
 impl WordCard {
@@ -313,7 +328,8 @@ impl Lang<'_> {
     pub fn knows(&self, word: &str) -> bool {
         self.forms.contains(word)
             || self.analyzer.is_known_surface(&word.to_lowercase())
-            || (self.has_phonology() && self.analyzer.analyze(self.phon, word).parses.iter().any(|p| !p.affixes.is_empty()))
+            || (self.has_phonology()
+                && self.analyzer.analyze(self.phon, word).parses.iter().any(|p| !p.affixes.is_empty() && p.violations.is_empty()))
     }
 
     fn entry_by_root(&self, root: &str) -> Option<&DictionaryEntry> {
@@ -355,7 +371,8 @@ pub fn explain(lang: &Lang<'_>, word: &str, conlang_context: bool) -> Option<Wor
     // its analyses are added when they say something the forms did not.
     if lang.has_phonology() {
         for p in lang.analyzer.analyze(lang.phon, word).parses {
-            if p.affixes.is_empty() {
+            // LP-H — a parse the morphotactic grammar rejects is no reading.
+            if p.affixes.is_empty() || !p.violations.is_empty() {
                 continue;
             }
             let Some(e) = lang.entry_by_root(&p.root) else { continue };
@@ -400,7 +417,7 @@ pub fn explain(lang: &Lang<'_>, word: &str, conlang_context: bool) -> Option<Wor
         .first()
         .and_then(|r| lang.entry_by_root(&r.root))
         .and_then(|e| {
-            let tmpl = lang.morph.paradigm(e.paradigm.as_deref()?)?;
+            let tmpl = lang.morph.paradigm_for(e.paradigm.as_deref(), &e.pos)?;
             let base = base_gloss(e);
             Some(
                 paradigm::generate(lang.phon, lang.morph, tmpl, e.word.trim(), &base)
@@ -411,15 +428,38 @@ pub fn explain(lang: &Lang<'_>, word: &str, conlang_context: bool) -> Option<Wor
         })
         .unwrap_or_default();
 
-    // LP-G — the root's lexical tone, mapped left to right onto the form's
-    // syllables. An inflected form keeps the melody on its root syllables
-    // when it starts with the root; affix tone is LP-H's.
-    let tone = readings.first().and_then(|r| {
-        let e = lang.entry_by_root(&r.root)?;
-        let starts = word.to_lowercase().starts_with(&e.word.trim().to_lowercase());
-        starts.then_some(e.tone.as_deref()).flatten()
-    });
-    let pronunciation = lang.has_phonology().then(|| pronounce_toned(lang.phon, word, tone)).flatten();
+    // LP-H — the form's prosody: the paradigm cell's own (stress and tone
+    // from how it was assembled), the headword's, or — for a parse — the
+    // root's melody on the root's syllables.
+    let prosody: Option<Prosody> = lang.has_phonology().then(|| {
+        lang.forms
+            .lookup(word)
+            .iter()
+            .find_map(|h| h.prosody.clone())
+            .or_else(|| {
+                let r = readings.first()?;
+                let e = lang.entry_by_root(&r.root)?;
+                let seq = allophony_eval::surface_form(lang.phon, &lang.phon.segment(word));
+                let root_len = lang.phon.segment(e.word.trim()).len();
+                let starts = word.to_lowercase().starts_with(&e.word.trim().to_lowercase()) && root_len < seq.len();
+                let pieces = if starts {
+                    vec![
+                        prosody::Piece { start: 0, end: root_len, role: prosody::Role::Stem, id: None, tone: None },
+                        prosody::Piece { start: root_len, end: seq.len(), role: prosody::Role::Suffix, id: None, tone: None },
+                    ]
+                } else {
+                    Vec::new()
+                };
+                let lex = prosody::Lexical {
+                    word: Some(e.word.trim()),
+                    stress: e.stress,
+                    tone: if starts { e.tone.as_deref() } else { None },
+                    ..Default::default()
+                };
+                Some(prosody::word(lang.phon, &seq, &pieces, &lex))
+            })
+    }).flatten();
+    let pronunciation = lang.has_phonology().then(|| pronounce_with(lang.phon, word, prosody.as_ref())).flatten();
     let script = lang
         .font
         .map(|f| crate::conlang::writing::input::to_script(f, word))
@@ -430,42 +470,69 @@ pub fn explain(lang: &Lang<'_>, word: &str, conlang_context: bool) -> Option<Wor
 
     let by_age = if lang.has_phonology() { crate::conlang::history::by_age(lang.phon, lang.varieties, word) } else { Vec::new() };
 
-    Some(WordCard { word: word.to_string(), readings, pronunciation, script, phonotactics, paradigm, form_check, by_age })
+    let guesses = if known || !lang.has_phonology() {
+        Vec::new()
+    } else {
+        lang.analyzer
+            .analyze(lang.phon, word)
+            .guesses
+            .iter()
+            .map(|g| {
+                let tags = g.affixes.iter().rev().cloned().collect::<Vec<_>>().join("-");
+                format!("?ROOT-{tags}  (root `{}`)", g.root)
+            })
+            .collect()
+    };
+
+    Some(WordCard { word: word.to_string(), readings, pronunciation, script, phonotactics, paradigm, form_check, by_age, guesses })
 }
 
 /// The pronunciation lines of `word`; `None` when it does not segment.
-/// LP-G — with the entry's lexical `tone`, sandhi runs over it and each
-/// syllable of the surface line carries its tone mark.
-pub fn pronounce_toned(phon: &Phonology, word: &str, tone: Option<&str>) -> Option<Pronunciation> {
+/// LP-H — `prosody` (the form's stress and tone, from how it was assembled)
+/// marks the surface: `ˈ` primary, `ˌ` secondary, and a tone mark on each
+/// syllable. With none, the language's stress rule alone places stress.
+pub fn pronounce_with(phon: &Phonology, word: &str, prosody: Option<&Prosody>) -> Option<Pronunciation> {
     let underlying = phon.segment(word);
     if underlying.is_empty() {
         return None;
     }
     let surface = allophony_eval::surface_form(phon, &underlying);
-    let tones = crate::conlang::phonology::tone_eval::surface_tones(phon, tone);
+    let plain;
+    let pros = match prosody {
+        Some(p) => p,
+        None => {
+            plain = prosody::word(phon, &surface, &[], &prosody::Lexical::default());
+            &plain
+        }
+    };
     let mark = |seq: &[String]| -> String {
         let sylls = syllable::syllabify(phon, seq);
         if sylls.is_empty() {
             return seq.join("");
         }
-        let stressed = phon.stress.as_ref().and_then(|r| stress_eval::primary_stress(r, &sylls));
         sylls
             .iter()
             .enumerate()
             .map(|(i, s)| {
                 let (on, nu, co) = (s.onset.concat(), s.nucleus.concat(), s.coda.concat());
-                let body = match tones.as_ref().and_then(|(_, t)| t.get(i)) {
+                let body = match pros.surface.get(i).and_then(|t| t.as_deref()) {
                     Some(t) if !nu.is_empty() => crate::conlang::phonology::tone_eval::mark_syllable(&on, &nu, &co, t),
                     _ => format!("{on}{nu}{co}"),
                 };
-                if Some(i) == stressed && sylls.len() > 1 { format!("ˈ{body}") } else { body }
+                if sylls.len() < 2 {
+                    body
+                } else if Some(i) == pros.stress.primary {
+                    format!("ˈ{body}")
+                } else if pros.stress.secondary.contains(&i) {
+                    format!("ˌ{body}")
+                } else {
+                    body
+                }
             })
             .collect::<Vec<_>>()
             .join(".")
     };
-    let tone = tones.as_ref().map(|(lex, surf)| {
-        if lex == surf { lex.join(" ") } else { format!("{} → {} (sandhi)", lex.join(" "), surf.join(" ")) }
-    });
+    let tone = pros.tone_line();
     let variants = rewrite::variants(&underlying, &phon.allophony, rewrite::Env::phonology(phon))
         .iter()
         .map(|v| mark(v))
@@ -615,6 +682,9 @@ mod tests {
         );
         f.entries[0].tone = Some("L L".into());
         f.entries[1].tone = Some("HL".into());
+        // LP-H — the forms carry their prosody, so they are rebuilt with the
+        // lexicon (as the model is, once per lexicon state).
+        f.forms = FormIndex::build(&f.phon, &f.morph, &f.entries);
         let card = explain(&lang(&f), "sino", false).expect("card");
         let p = card.pronunciation.expect("pronunciation");
         assert_eq!(p.surface, "ˈsi\u{0301}.no\u{0300}");
@@ -627,8 +697,70 @@ mod tests {
         assert_eq!(p.surface, "ka\u{0301}.ˈta\u{0300}.ki");
         // No tone system → no marks.
         f.phon.tone = None;
+        f.forms = FormIndex::build(&f.phon, &f.morph, &f.entries);
         let p = explain(&lang(&f), "sino", false).expect("card").pronunciation.unwrap();
         assert_eq!((p.surface.as_str(), p.tone.as_deref()), ("ˈsi.no", None));
+    }
+
+    #[test]
+    fn the_card_language_stress_and_scansion_read_one_prosody() {
+        // LP-H — weight-sensitive stress with alternating secondaries, an
+        // attracting suffix, and a floating tone that docks on the stem.
+        let phon = Phonology::from_hjson(
+            r#"{
+                phonemes: [
+                    { ipa: "k", kind: "consonant" }, { ipa: "t", kind: "consonant" },
+                    { ipa: "s", kind: "consonant" }, { ipa: "n", kind: "consonant" }, { ipa: "m", kind: "consonant" },
+                    { ipa: "a", kind: "vowel" }, { ipa: "i", kind: "vowel" }
+                ]
+                stress: { primary: "penultimate", secondary: "alternating",
+                          weight: { heavy: ["CVC"], attract: true },
+                          exceptions: [ { affix: "loc", kind: "attract" } ] }
+                tone: { kind: "register", tones: ["H", "L", "HL"] }
+            }"#,
+        )
+        .unwrap()
+        .unwrap();
+        let morph = Morphology::from_hjson(
+            r#"{
+                morphemes: [
+                    { id: "loc", form: "ma", gloss: "LOC", position: "suffix" }
+                    { id: "pst", form: "n", gloss: "PST", position: "suffix", tone: "L" }
+                ]
+                paradigms: [ { name: "noun", cells: [
+                    { features: { case: "loc" }, morphemes: ["loc"] }
+                    { features: { tense: "pst" }, morphemes: ["pst"] }
+                ] } ]
+            }"#,
+        )
+        .unwrap()
+        .unwrap();
+        let mut e = entry("katasina", "lake", Some("noun"));
+        e.tone = Some("H".into());
+        let entries = vec![e];
+        let analyzer = Analyzer::new(&phon, &morph, &entries);
+        let forms = FormIndex::build(&phon, &morph, &entries);
+        let f = Fixture { phon, morph, entries, analyzer, forms };
+
+        // The attracting LOC suffix takes the primary; the secondaries
+        // alternate back from it; the root's H spreads over the stem.
+        let card = explain(&lang(&f), "katasinama", false).expect("card");
+        let p = card.pronunciation.unwrap();
+        assert_eq!(p.surface, "ˌka\u{0301}.ta\u{0301}.ˌsi\u{0301}.na\u{0301}.ˈma");
+        let hit = f.forms.lookup("katasinama")[0].prosody.clone().unwrap();
+        assert_eq!((hit.stress.primary, hit.stress.secondary.clone()), (Some(4), vec![0, 2]));
+        // Scansion reads the same pattern (the secondaries flex to the metre).
+        let lookup = |w: &str| f.forms.lookup(w).iter().find_map(|h| h.prosody.as_ref().map(|p| p.stress.clone()));
+        let lines = crate::conlang::scansion::scan_text_with(&f.phon, &f.entries, &lookup, "katasinama");
+        use crate::conlang::scansion::Beat;
+        let beats: Vec<Beat> = lines[0].beats();
+        assert_eq!(beats, [Beat::Flexible, Beat::Unstressed, Beat::Flexible, Beat::Unstressed, Beat::Stressed]);
+
+        // PST: the closed final syllable draws the stress, and the floating
+        // L docks on it, forming the declared contour HL.
+        let p = explain(&lang(&f), "katasinan", false).expect("card").pronunciation.unwrap();
+        assert_eq!(p.tone.as_deref(), Some("H H H HL"));
+        assert!(p.surface.ends_with(".ˈnan^HL"), "{}", p.surface);
     }
 
     #[test]

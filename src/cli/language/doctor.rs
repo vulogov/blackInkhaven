@@ -43,8 +43,14 @@ pub(crate) fn block_findings(chapter: &str, paragraph: &str, body: &str) -> Vec<
             }
         }
         "grammar" | "morphology" => {
-            if let Err(e) = Morphology::from_hjson(body) {
-                out.push(err(e));
+            match Morphology::from_hjson(body) {
+                Err(e) => out.push(err(e)),
+                Ok(Some(m)) => {
+                    for (at, message) in m.validate() {
+                        out.push(Finding { severity: Severity::Warning, location: format!("{loc}: {at}"), message });
+                    }
+                }
+                Ok(None) => {}
             }
             if let Err(e) = GrammarSpec::from_hjson(body) {
                 out.push(err(e));

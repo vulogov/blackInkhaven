@@ -60,15 +60,14 @@ pub fn build_index(phon: &Phonology, morph: &Morphology, entries: &[DictionaryEn
             segments: vec![MorphSeg { surface: word.to_string(), gloss: base_gloss.clone() }],
         });
 
-        if let Some(pname) = &e.paradigm {
-            if let Some(tmpl) = morph.paradigm(pname) {
-                for row in paradigm::generate(phon, morph, tmpl, word, &base_gloss) {
-                    map.entry(row.form.to_lowercase()).or_insert_with(|| Indexed {
-                        root: word.to_string(),
-                        gloss: row.gloss,
-                        segments: row.segments,
-                    });
-                }
+        // LP-H — an entry with no `paradigm` inflects by its word class's.
+        if let Some(tmpl) = morph.paradigm_for(e.paradigm.as_deref(), &e.pos) {
+            for row in paradigm::generate(phon, morph, tmpl, word, &base_gloss) {
+                map.entry(row.form.to_lowercase()).or_insert_with(|| Indexed {
+                    root: word.to_string(),
+                    gloss: row.gloss,
+                    segments: row.segments,
+                });
             }
         }
     }

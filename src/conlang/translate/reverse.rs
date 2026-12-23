@@ -89,8 +89,11 @@ impl ReverseIndex {
             }
             // Generated paradigm forms first (lowest priority), tagging the
             // plural cells so number survives the round trip.
-            if let Some(name) = broad_paradigm(&e.pos) {
-                if let Some(tmpl) = morph.paradigm(name) {
+            // LP-H — the entry's own paradigm or its word class's default
+            // first, then the broad `noun` / `verb` one.
+            let declared = morph.paradigm_for(e.paradigm.as_deref(), &e.pos);
+            if let Some(tmpl) = declared.or_else(|| broad_paradigm(&e.pos).and_then(|n| morph.paradigm(n))) {
+                {
                     for row in paradigm::generate(phon, morph, tmpl, &e.word, &e.translation) {
                         let plural = row
                             .features

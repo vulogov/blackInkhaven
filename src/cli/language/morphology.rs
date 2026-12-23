@@ -371,13 +371,26 @@ pub(crate) fn parse_surface(project: &Path, language: &str, word: &str, json: bo
     println!("parse · {language} · {word}");
     if report.parses.is_empty() {
         println!("  no analysis — no root + affix combination reaches a dictionary word.");
+        // LP-H — the cells the word's edges match, around an unknown root.
+        for g in &report.guesses {
+            let tags = g.affixes.iter().rev().cloned().collect::<Vec<_>>().join("-");
+            println!("  guess: ?ROOT-{tags}  (root `{}`)", g.root);
+        }
         return Ok(());
     }
     for p in &report.parses {
         if p.affixes.is_empty() {
             println!("      {} ‘{}’  (bare root)", p.root, p.gloss);
         } else {
-            println!("      {} ‘{}’ + {}", p.root, p.gloss, p.affixes.join(" + "));
+            // LP-H — the verified cell, or what the morphotactics objects to.
+            let cell = match (&p.cell, &p.paradigm) {
+                (Some(c), Some(par)) if p.verified => format!("  [{par}: {c}]"),
+                _ => String::new(),
+            };
+            println!("      {} ‘{}’ + {}{cell}", p.root, p.gloss, p.affixes.join(" + "));
+            for v in &p.violations {
+                println!("          ⚠ {v}");
+            }
         }
     }
     Ok(())
