@@ -3577,6 +3577,46 @@ fn run_rigor_check(
     Ok(findings.len())
 }
 
+/// ORACLE + LP-C — post one prose finding: a phonotactic breach as an
+/// `oracle` row, an impossible inflection as a `conlang_form` row (whose
+/// `Enter` opens the gloss card). Both anchor to the paragraph. Returns the
+/// number of rows posted. Shared by the on-save scan and the review pass.
+pub(crate) fn emit_prose_finding(language: &str, para_id: Uuid, pf: &crate::conlang::oracle::ProseFinding) -> usize {
+    use crate::pane::output::{Lifetime, Message, Severity, kinds};
+    let mut n = 0;
+    if !pf.findings.is_empty() {
+        let detail = pf.findings.iter().map(|f| f.message.clone()).collect::<Vec<_>>().join("; ");
+        let text = format!("[{language}] `{}` breaks phonotactics — {detail}", pf.word);
+        let msg = Message::new(
+            kinds::ORACLE,
+            Severity::Info,
+            Lifetime::UntilActedOn,
+            serde_json::json!({ "text": text, "word": pf.word, "language": language }),
+        )
+        .with_source_paragraph(para_id)
+        .with_source_language(language.to_string());
+        crate::pane::output::emit(&msg);
+        n += 1;
+    }
+    if let Some(f) = &pf.form {
+        let text = format!("[{language}] `{}` is {}", pf.word, f.message());
+        let msg = Message::new(
+            kinds::CONLANG_FORM,
+            Severity::Warning,
+            Lifetime::UntilActedOn,
+            serde_json::json!({
+                "text": text, "word": pf.word, "language": language, "root": f.root,
+                "parsed": f.parsed, "nearest": f.nearest, "nearest_cell": f.nearest_cell,
+            }),
+        )
+        .with_source_paragraph(para_id)
+        .with_source_language(language.to_string());
+        crate::pane::output::emit(&msg);
+        n += 1;
+    }
+    n
+}
+
 /// ORACLE — the conlang phonotactic guardian over the whole manuscript in the
 /// review pass. For each defined language, scan every user-book paragraph for
 /// words that segment into that language's inventory but break its phonotactics,
@@ -3588,14 +3628,16 @@ fn run_oracle_check(
     cfg: &Config,
     _layout: &ProjectLayout,
 ) -> std::result::Result<usize, String> {
-    use crate::pane::output::{Lifetime, Message, Severity, kinds};
+    use crate::pane::output::kinds;
     use unicode_segmentation::UnicodeSegmentation;
 
     let clear = || {
         if let Some(s) = crate::pane::output::active() {
-            if let Ok(msgs) = s.by_kind(kinds::ORACLE) {
-                for m in &msgs {
-                    let _ = s.dismiss(m.id);
+            for kind in [kinds::ORACLE, kinds::CONLANG_FORM] {
+                if let Ok(msgs) = s.by_kind(kind) {
+                    for m in &msgs {
+                        let _ = s.dismiss(m.id);
+                    }
                 }
             }
         }
@@ -3614,17 +3656,14 @@ fn run_oracle_check(
         return Ok(0);
     };
 
-    // Preload each language's phonology / morphology / lexicon once.
+    // LP-C — the cached models, the same path the on-save scan takes.
     let langs: Vec<_> = h
         .children_of(Some(lang_root.id))
         .into_iter()
         .filter(|n| n.kind == NodeKind::Book)
         .filter_map(|lang| {
-            let phon = crate::cli::language::load_phonology(store, &h, lang).ok().flatten()?;
-            let morph =
-                crate::cli::language::load_morphology(store, &h, lang).ok().flatten().unwrap_or_default();
-            let entries = crate::cli::language::load_dictionary(store, &h, lang).unwrap_or_default();
-            Some((lang.title.clone(), phon, morph, entries))
+            let (m, _) = crate::conlang::model::cached(store, &h, lang).ok()?;
+            m.phonology.is_some().then(|| (lang.title.clone(), m))
         })
         .collect();
     if langs.is_empty() {
@@ -3662,20 +3701,9 @@ fn run_oracle_check(
         if words.is_empty() {
             continue;
         }
-        for (title, phon, morph, entries) in &langs {
-            for pf in crate::conlang::oracle::scan_prose(phon, morph, entries, &words) {
-                let detail = pf.findings.iter().map(|f| f.message.clone()).collect::<Vec<_>>().join("; ");
-                let text = format!("[{}] `{}` breaks phonotactics — {}", title, pf.word, detail);
-                let msg = Message::new(
-                    kinds::ORACLE,
-                    Severity::Info,
-                    Lifetime::UntilActedOn,
-                    serde_json::json!({ "text": text, "word": pf.word, "language": title }),
-                )
-                .with_source_paragraph(node.id)
-                .with_source_language(title.clone());
-                crate::pane::output::emit(&msg);
-                count += 1;
+        for (title, m) in &langs {
+            for pf in crate::conlang::oracle::scan_prose_with(m.phon(), m.analyzer(), m.forms(), &words) {
+                count += emit_prose_finding(title, node.id, &pf);
             }
         }
     }
@@ -10826,6 +10854,8 @@ impl App {
             self.insert_output_translation();
         } else if m.kind == kinds::CONLANG_IGT {
             self.insert_output_igt();
+        } else if m.kind == kinds::CONLANG_FORM {
+            self.open_output_form_card(&m);
         } else if m.kind == kinds::LEXICON_PROPOSAL {
             self.promote_output_message();
         } else if m.kind == kinds::AI_TASK_COMPLETE {
@@ -19956,22 +19986,26 @@ impl App {
     /// ORACLE (1.7.9+) — on save, the conlang phonotactic guardian. For each
     /// defined language, scan the just-saved paragraph for words that segment into
     /// that language's inventory but break its phonotactics, and emit each as an
-    /// advisory Output finding. Zero-AI; clears this paragraph's prior findings and
-    /// re-emits. Gated on `oracle.enabled && oracle.on_save`; a no-op for projects
-    /// with no languages (nothing anchors the scan).
+    /// advisory Output finding. LP-C — and a word whose listed root no paradigm
+    /// cell inflects that way, as a `conlang_form` row. Zero-AI; clears this
+    /// paragraph's prior findings and re-emits. Gated on `oracle.enabled &&
+    /// oracle.on_save`; a no-op for projects with no languages (nothing anchors
+    /// the scan).
     fn oracle_scan_saved_paragraph(&mut self, para_id: Uuid, body: &str) {
-        use crate::pane::output::{Lifetime, Message, Severity, kinds};
+        use crate::pane::output::kinds;
         use unicode_segmentation::UnicodeSegmentation;
 
         if !self.cfg.oracle.enabled || !self.cfg.oracle.on_save {
             return;
         }
 
-        // Clear this paragraph's prior Oracle findings (re-emitted below).
+        // Clear this paragraph's prior Oracle and form findings (re-emitted below).
         if let Some(s) = crate::pane::output::active() {
-            if let Ok(msgs) = s.by_kind(kinds::ORACLE) {
-                for m in msgs.iter().filter(|m| m.source_paragraph_id == Some(para_id)) {
-                    let _ = s.dismiss(m.id);
+            for kind in [kinds::ORACLE, kinds::CONLANG_FORM] {
+                if let Ok(msgs) = s.by_kind(kind) {
+                    for m in msgs.iter().filter(|m| m.source_paragraph_id == Some(para_id)) {
+                        let _ = s.dismiss(m.id);
+                    }
                 }
             }
         }
@@ -20009,18 +20043,8 @@ impl App {
             if m.phonology.is_none() {
                 continue;
             }
-            for pf in crate::conlang::oracle::scan_prose_with(m.phon(), m.analyzer(), &words) {
-                let detail = pf.findings.iter().map(|f| f.message.clone()).collect::<Vec<_>>().join("; ");
-                let text = format!("[{}] `{}` breaks phonotactics — {}", lang.title, pf.word, detail);
-                let msg = Message::new(
-                    kinds::ORACLE,
-                    Severity::Info,
-                    Lifetime::UntilActedOn,
-                    serde_json::json!({ "text": text, "word": pf.word, "language": lang.title }),
-                )
-                .with_source_paragraph(para_id)
-                .with_source_language(lang.title.clone());
-                crate::pane::output::emit(&msg);
+            for pf in crate::conlang::oracle::scan_prose_with(m.phon(), m.analyzer(), m.forms(), &words) {
+                emit_prose_finding(&lang.title, para_id, &pf);
             }
         }
     }

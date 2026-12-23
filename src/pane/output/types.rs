@@ -22,6 +22,8 @@ pub mod kinds {
     /// interlinear. `metadata.block` is the `para:igt` body; Enter / `i`
     /// inserts it after `metadata.paragraph`.
     pub const CONLANG_IGT: &str = "conlang_igt";
+    /// LP-C — a word whose listed root no paradigm cell inflects that way.
+    pub const CONLANG_FORM: &str = "conlang_form";
     pub const TRANSLATION_MEMORY_LISTING: &str = "translation_memory_listing";
     pub const TRANSLATION_CORPUS_PROGRESS: &str = "translation_corpus_progress";
     pub const TRANSLATION_EVAL_RESULT: &str = "translation_eval_result";

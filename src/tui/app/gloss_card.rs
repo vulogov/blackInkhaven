@@ -68,13 +68,22 @@ impl App {
             self.status = "gloss: put the cursor on a word (or select a passage)".into();
             return;
         }
+        let plain = crate::audiobook::typst_to_plain(&buffer);
+        self.open_gloss_card(&word, &plain);
+    }
+
+    /// Open the card for `word`; `context_text` is the surrounding paragraph
+    /// (plain text), whose other words decide whether an unlisted word is
+    /// judged as a word of the language.
+    pub(super) fn open_gloss_card(&mut self, word: &str, context_text: &str) {
+        use unicode_segmentation::UnicodeSegmentation;
+        let word = word.to_string();
         let langs = self.language_books();
         if langs.is_empty() {
             self.status = "gloss: this project has no language books — `inkhaven language init <Name>`".into();
             return;
         }
-        let plain = crate::audiobook::typst_to_plain(&buffer);
-        let para_words: Vec<&str> = plain.unicode_words().collect();
+        let para_words: Vec<&str> = context_text.unicode_words().collect();
         let mut entries = Vec::new();
         for book in &langs {
             let Ok((m, _)) = crate::conlang::model::cached(&self.store, &self.hierarchy, book) else { continue };
@@ -229,6 +238,22 @@ impl App {
         true
     }
 
+    /// LP-C — `Enter` on a `conlang_form` row: the card for the flagged word,
+    /// judged against the paragraph it was found in.
+    pub(super) fn open_output_form_card(&mut self, m: &crate::pane::output::Message) {
+        let word = m.metadata.get("word").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if word.is_empty() {
+            return;
+        }
+        let context = m
+            .source_paragraph_id
+            .and_then(|id| self.store.get_content(id).ok().flatten())
+            .and_then(|b| String::from_utf8(b).ok())
+            .map(|b| crate::audiobook::typst_to_plain(&b))
+            .unwrap_or_default();
+        self.open_gloss_card(&word, &context);
+    }
+
     pub(super) fn gloss_card_handle_key(&mut self, key: KeyEvent) {
         let (n, index, show_paradigm) = match &self.modal {
             Modal::GlossCard { entries, index, show_paradigm, .. } => (entries.len(), *index, *show_paradigm),
@@ -361,6 +386,10 @@ pub(super) fn gloss_card_lines(card: &WordCard, show_paradigm: bool) -> Vec<Card
         if let Some(n) = &e.notes {
             out.push(("notes", n.clone()));
         }
+    }
+    if let Some(f) = &card.form_check {
+        out.push(("", String::new()));
+        out.push(("verdict", f.message()));
     }
     if let Some(found) = &card.phonotactics {
         if found.is_empty() {

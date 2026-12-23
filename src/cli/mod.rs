@@ -5877,7 +5877,10 @@ pub enum LanguageCommand {
     /// inventory + pass its phonotactics) but aren't in the dictionary.  Only
     /// paragraphs that already contain a known conlang word are scanned, so
     /// working-language prose is skipped.  Heuristic — review the list, then
-    /// `add-word` the real ones or fix the typos.
+    /// `add-word` the real ones or fix the typos.  LP-C — also reports what
+    /// the on-save scan flags (phonotactic breaches; inflections no paradigm
+    /// cell of their listed root produces, with the nearest valid form) and
+    /// exits 1 when there is one.
     ScanManuscript {
         /// Language name (case-insensitive).
         language: String,

@@ -1,4 +1,4 @@
-//! LANG-PROSE probe (3.26, LP-B) — the gloss card and the passage
+//! LANG-PROSE probe (3.26, LP-B + LP-C) — the gloss card and the passage
 //! interlinear, driven through the real `App` on a temp project with one
 //! language (`Kel`: a phonology with stress and an allophony rule, a noun
 //! paradigm, two words):
@@ -10,7 +10,10 @@
 //!   verdict; on an English word: no card, the status says so;
 //! * on a selection: a `conlang_igt` Output row; `i` inserts a `para:igt`
 //!   paragraph right after the glossed one;
-//! * the card renders at three sizes.
+//! * the card renders at three sizes;
+//! * LP-C — on save, `katanki` (PL+DAT stacked, no cell of the paradigm) is a
+//!   `conlang_form` row naming the nearest valid form; `Enter` opens the card
+//!   with the verdict; the review pass posts the same; `katan` stays quiet.
 //!
 //! ```text
 //! cargo test --bin inkhaven -- --ignored --nocapture --exact tui::app::gloss_probe::gloss_probe
@@ -184,6 +187,65 @@ fn gloss_probe() {
         check!(next.as_ref().is_some_and(|n| n.tags.iter().any(|t| t == "para:igt")), "[IGT] i inserts a para:igt paragraph right after → {:?} / {}", next.as_ref().map(|n| (&n.title, &n.tags)), app.status);
         let stored = next.and_then(|n| app.store.get_content(n.id).ok().flatten()).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
         check!(stored.contains("// igt: Kel") && stored.contains("```text"), "[IGT] the stored body is the block → {stored:?}");
+
+        // ── 5. LP-C — an impossible inflection on save, Enter → card, review pass ──
+        let forms_of = |_: &App| {
+            crate::pane::output::active()
+                .and_then(|s| s.by_kind(crate::pane::output::kinds::CONLANG_FORM).ok())
+                .unwrap_or_default()
+        };
+        open_para(&mut app, pid);
+        if let Some(d) = app.opened.as_mut() {
+            d.textarea.cancel_selection();
+            d.textarea.move_cursor(tui_textarea::CursorMove::Bottom);
+            d.textarea.move_cursor(tui_textarea::CursorMove::End);
+            d.textarea.insert_str("Later he said katanki.");
+            d.dirty = true;
+        }
+        let saved = app.save_current();
+        check!(saved.is_ok(), "[FORMCHECK] save → {saved:?}");
+        let rows = forms_of(&app);
+        let text = rows.first().and_then(|m| m.metadata.get("text").and_then(|v| v.as_str()).map(str::to_string)).unwrap_or_default();
+        check!(rows.len() == 1 && rows[0].source_paragraph_id == Some(pid), "[FORMCHECK] one conlang_form row, anchored → {} rows", rows.len());
+        check!(
+            text.contains("`katanki`") && text.contains("not a form of `kata`") && text.contains("PL.DAT") && text.contains("nearest: `kataki` (DAT)"),
+            "[FORMCHECK] names the root, the parse and the nearest form → {text:?}"
+        );
+        check!(!text.contains("katan`"), "[FORMCHECK] the valid katan is not flagged");
+        app.change_focus(Focus::Ai);
+        app.right_pane = RightPane::Output;
+        let msgs = app.filtered_output_messages();
+        if let Some(i) = msgs.iter().position(|m| m.kind == crate::pane::output::kinds::CONLANG_FORM) {
+            app.set_output_cursor(&msgs, i);
+        }
+        check!(render(&mut app, 120, 40).is_ok(), "[FORMCHECK] Output renders the row");
+        app.output_primary_action();
+        let c = card(&app);
+        check!(
+            c.as_ref().is_some_and(|c| c.1.contains("form of kata") && c.1.contains("verdict not a form of `kata`")),
+            "[FORMCHECK] Enter opens the card with the verdict → {:?} / {}",
+            c.as_ref().map(|c| &c.1),
+            app.status
+        );
+        check!(render(&mut app, 80, 24).is_ok(), "[FORMCHECK] the verdict card renders");
+        let _ = send(&mut app, k(KeyCode::Esc));
+        let n = super::run_oracle_check(&app.store, &app.cfg, &app.layout);
+        let rows = forms_of(&app);
+        check!(n.is_ok() && rows.len() == 1, "[FORMCHECK] the review pass posts the same finding → {n:?}, {} rows", rows.len());
+
+        let kel_book = app.hierarchy.get(kel.id).cloned().unwrap();
+        let headless = crate::cli::language::lexicon::scan_manuscript_report(&app.store, &app.hierarchy, &kel_book, "Kel");
+        let (undef, found) = headless.expect("scan-manuscript report");
+        check!(
+            found.len() == 1 && found[0].1.form.as_ref().is_some_and(|f| f.nearest.as_deref() == Some("kataki")),
+            "[FORMCHECK] scan-manuscript reports the same finding headless → {:?}",
+            found.iter().map(|(p, f)| (p, &f.word)).collect::<Vec<_>>()
+        );
+        check!(
+            !undef.candidates.iter().any(|c| c.word == "katan" || c.word == "katanki"),
+            "[FORMCHECK] neither the valid form nor the flagged one is an undefined candidate → {:?}",
+            undef.candidates.iter().map(|c| &c.word).collect::<Vec<_>>()
+        );
 
         out.push(format!("PROBLEMS ({})", problems.len()));
         for p in &problems {

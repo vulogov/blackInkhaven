@@ -39,7 +39,7 @@ mod diachronic;
 mod doctor;
 mod expressions;
 mod import;
-mod lexicon;
+pub(crate) mod lexicon;
 mod metrics;
 mod morphology;
 mod phonology;

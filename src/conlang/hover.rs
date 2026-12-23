@@ -44,6 +44,9 @@ pub struct FormHit {
 #[derive(Debug, Default)]
 pub struct FormIndex {
     map: HashMap<String, Vec<FormHit>>,
+    /// LP-C — per entry, every inflected form it produces (`inflection` and
+    /// paradigm cells, not the headword) with its cell, in paradigm order.
+    by_entry: Vec<Vec<(String, String)>>,
 }
 
 /// The cell of a paradigm row: its Leipzig gloss with the root's own gloss
@@ -65,10 +68,14 @@ fn base_gloss(e: &DictionaryEntry) -> String {
 impl FormIndex {
     pub fn build(phon: &Phonology, morph: &Morphology, entries: &[DictionaryEntry]) -> Self {
         let mut map: HashMap<String, Vec<FormHit>> = HashMap::new();
+        let mut by_entry: Vec<Vec<(String, String)>> = vec![Vec::new(); entries.len()];
         let mut push = |form: &str, hit: FormHit| {
             let key = form.trim().to_lowercase();
             if key.is_empty() {
                 return;
+            }
+            if !hit.cell.is_empty() && !by_entry[hit.entry].iter().any(|(f, c)| *f == key && *c == hit.cell) {
+                by_entry[hit.entry].push((key.clone(), hit.cell.clone()));
             }
             let v = map.entry(key).or_default();
             if !v.contains(&hit) {
@@ -101,7 +108,22 @@ impl FormIndex {
                 }
             }
         }
-        Self { map }
+        Self { map, by_entry }
+    }
+
+    /// LP-C — every inflected form entry `i` produces, with its cell.
+    pub fn forms_of(&self, entry: usize) -> &[(String, String)] {
+        self.by_entry.get(entry).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// Every lowercased surface the lexicon produces.
+    pub fn surfaces(&self) -> impl Iterator<Item = &str> {
+        self.map.keys().map(String::as_str)
+    }
+
+    /// LP-C — the entry whose headword is `word` (any case).
+    pub fn headword_entry(&self, word: &str) -> Option<usize> {
+        self.lookup(word).iter().find(|h| h.cell.is_empty()).map(|h| h.entry)
     }
 
     /// Every form hit for `word` (any case).
@@ -226,6 +248,9 @@ pub struct WordCard {
     /// The full paradigm of the first reading's root, for the `p` view.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub paradigm: Vec<ParadigmCell>,
+    /// LP-C — the parsed form is no form its listed root produces.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub form_check: Option<crate::conlang::oracle::FormFinding>,
 }
 
 impl WordCard {
@@ -371,7 +396,9 @@ pub fn explain(lang: &Lang<'_>, word: &str, conlang_context: bool) -> Option<Wor
         .filter(|o| o.mapped > 0)
         .map(|o| o.script);
 
-    Some(WordCard { word: word.to_string(), readings, pronunciation, script, phonotactics, paradigm })
+    let form_check = crate::conlang::oracle::check_form(lang.phon, lang.analyzer, lang.forms, &word.to_lowercase());
+
+    Some(WordCard { word: word.to_string(), readings, pronunciation, script, phonotactics, paradigm, form_check })
 }
 
 /// The pronunciation lines of `word`; `None` when it does not segment.
