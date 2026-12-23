@@ -100,7 +100,8 @@ sense of a polysemous term was used where.
 **Output.** An `Index Verborum` chapter — each term with its original-language
 form(s) in italics, its numbered senses (label — gloss, with per-sense chapters
 where tagged), and a term-level "used in" chapter list. Heading localized
-(`Index Verborum` for en/fr/es, `Указатель терминов` for ru, `Wortregister` for de).
+(`Index Verborum` for en, `Index des termes` for fr, `Índice de términos` for es,
+`Указатель терминов` for ru, `Wortregister` for de).
 JSON carries `{index_verborum, terms}`.
 
 ---
@@ -181,7 +182,8 @@ is found**, so it drops into a CI step.
 
 Each command keys off the project language and matches Unicode-aware, so Cyrillic,
 Greek, and accented forms behave exactly as Latin ones do. The index headings are
-localized (Latin term for en/fr/es; native equivalents for de/ru). `index-locorum`
+localized: Index Locorum keeps the Latin term for en/fr/es with native equivalents
+for de/ru, and Index Verborum is native for fr/es/de/ru (Latin for en). `index-locorum`
 canonicalizes Russian Synodal book names to their canonical form alongside the
 English ones; `index-verborum` and `lexicon` match your own terms and synonyms in
 the project's script; `argue`'s prompt and quote guard are language-agnostic

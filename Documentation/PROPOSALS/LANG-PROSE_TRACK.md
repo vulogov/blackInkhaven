@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | **Proposed 2026-12-22 for 3.26.0** · phases LP-A … LP-I (LP-H and LP-I added 2026-12-22, which deepen the engine) (**LP-A built 2026-12-22**, `87d70b49`; **LP-B built 2026-12-22**, `a1d94acb`; **LP-C built 2026-12-22**, `e28a6bf6`; **LP-D built 2026-12-22**, `e54cd452`; **LP-E built 2026-12-22**, `2ce75850`; **LP-F built 2026-12-23**, `507414cd`) · decisions D1–D8 **confirmed 2026-12-22** (all as proposed; D8, one track A–I for 3.26) |
+| **Status** | **Proposed 2026-12-22 for 3.26.0** · phases LP-A … LP-I (LP-H and LP-I added 2026-12-22, which deepen the engine) (**LP-A built 2026-12-22**, `87d70b49`; **LP-B built 2026-12-22**, `a1d94acb`; **LP-C built 2026-12-22**, `e28a6bf6`; **LP-D built 2026-12-22**, `e54cd452`; **LP-E built 2026-12-22**, `2ce75850`; **LP-F built 2026-12-23**, `507414cd`; **LP-G built 2026-12-23**, `3045f65a`) · decisions D1–D8 **confirmed 2026-12-22** (all as proposed; D8, one track A–I for 3.26) |
 | **Builds on** | LANG-1 (the ConLang suite: phonology, morphology, lexicon, Oracle, writing systems), LANG-2 (varieties, contact), LANG-3 (Tier-1 RBMT + translation memory), LANG-IMPROVE-1 (cached `LanguageModel`, multi-segment rules), LING-1 (the `inkhaven linguistic` companion, the Inner Linguist chat), TIMELINE (calendar, `linked_paragraphs`), RESRCH-ANSWER (`/anachronism` dating) |
 | **Theme** | The conlang suite is broad, with 104 `language` verbs, but it lives beside the manuscript, not in it. A conlang word in a chapter is checked only for phonotactics and only when the paragraph already contains a listed word. It cannot be glossed where it stands or typed in its script in the editor. It has no history the Timeline can check, and a passage cannot say which language it is in. The companion's chat says forms it never verifies. LANG-PROSE brings the language into the prose: the word under the cursor explains itself, an impossible inflection is flagged with the nearest real one, a passage carries its language through to the export, a scene dated before a sound change hears the older form, and the Inner Linguist checks what it says. Behind it, the engine itself deepens: rules in features, stress and tone as real phonology, an analyser that reads morphology instead of guessing it, and syntax and translation wide enough for the sentences a novel actually contains. |
 | **New runtime crates** | **none**. Everything reuses `conlang::{parse, oracle, model, features, phonology::rewrite, writing::input, diachronic, variety}`, the Timeline `Calendar` and the existing provider path. No network. The LLM is used only in LP-F, which is the companion chat already. |
@@ -328,6 +328,37 @@
   - The Index Verborum heading needs fr and es (`index_verborum.rs:148`).
   - The `wordnet/fetch.rs:7` comment is stale.
   - `types/` gets unit tests for tone, stress, constraint, template and romanization.
+
+> **LP-G built 2026-12-23** (`3045f65a`). `EnglishClause` carries `negated` and
+> `question` (`strip_polarity`: `do/does/did not`, `n't`, `not`, `never`; a leading
+> `do`-form inverts; a trailing `?`, also from the clause terminator). The negator and
+> the question particle are the lexicon's own function words
+> (`GlossIndex::function_word` over `NEGATOR_GLOSSES` / `QUESTION_GLOSSES`), traced as
+> `negation` / `question`; `assemble`'s `?` is dropped so the source terminator is the
+> only one. `reverse` reads the particles back, un-fuses an affixed negator and emits
+> do-support English, so the eval round-trips them; the bundled pool ends with six
+> polar cases. The translation memory has an `Index` (`OnceLock`, rebuilt on load):
+> an exact hash over the token sequence and token buckets that score Jaccard from
+> shared counts, the same results as the linear scan (tested against it), and a
+> 20 000-pair seed in linear time. Tone: `ToneSystem.kind` is validated,
+> `DictionaryEntry.tone` is parsed per syllable (`tone_eval::parse_lexical`), checked
+> by `language doctor` (`entry_tone_findings`), run through sandhi and marked on the
+> card's surface line and a new `tone` line (`hover::pronounce_toned`), and in the
+> dictionary book (`pronounce_entry`). Housekeeping as listed; the Index Verborum is
+> `Index des termes` / `Índice de términos`, and the five `types/` files have tests.
+> Deviations:
+> 1. **TBU means syllable.** "A contour system requires tone-bearing units" is read
+>    as: every kind needs a vowel to bear tone (error), a contour system must list its
+>    contours (error), and a pitch accent has at most two labels (warning) and one
+>    accent per word (the first label). There is no `tbu: mora` setting.
+> 2. **The semantic scan is not prefiltered.** The token buckets serve the exact and
+>    lexical paths; a paraphrase can share no word with its match, so the cosine scan
+>    still reads every cached vector (linear per lookup, no longer quadratic to seed).
+> 3. **Only `do` inverts.** Copula and modal inversion (*is the bird …*) are not
+>    questions without the `?`; the clause model has no copula or modal to carry.
+> 4. **Inflected forms keep the root's melody** on the root syllables when the form
+>    starts with the root; affix tone and floating tones stay in LP-H. Tone marks are
+>    fixed (`H L M R F`, digits, else `^label`), not configurable.
 
 ### LP-H — Stress, tone and morphology as real phonology and grammar
 - **Stress.**

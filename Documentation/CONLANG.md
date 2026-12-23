@@ -123,6 +123,29 @@ ambiguous (`abc` over an inventory with both `ab` and `bc`: it is read greedily
 as `ab c`, and the warning shows the other reading — write it with spaces).
 Malformed HJSON under Phonology or Grammar is reported by paragraph title.
 
+**Tone is used (3.26, LANG-PROSE LP-G).** The tone block's `kind` is
+validated: every kind needs tone-bearing units (an inventory with no vowel is
+an error), a `contour` system must list its contours in `tones` (an error
+when empty; `register` / `level` and `pitch_accent` only warn), and a
+`pitch_accent` system with more than two labels warns, since a pitch accent
+contrasts an accent (the first label) with its absence. A dictionary entry
+carries its **lexical tone**, one label per syllable:
+
+```hjson
+{ word: "sino", type: "noun", translation: "river", tone: "H L" }   // or "HL", "3.3"
+```
+
+Sandhi runs over it, and the pronunciation marks each syllable: `H` acute,
+`L` grave, `M` macron, `R` (rising) caron, `F` (falling) circumflex, a
+numeric label in superscript (`ma²¹⁴`), anything else as `^label`. The hover
+card's `ipa` line shows the marked surface (`[ˈsí.nò]`) and a `tone` line
+(`L L → H L (sandhi)` when sandhi changed it); the rendered dictionary and
+the AI `tutorial`'s vocabulary brief show the marked form too. An inflected form
+keeps the melody on its root syllables (affix tone is LP-H). `language doctor`
+reports an entry tone with an undeclared label, the wrong number of labels
+for its syllables, a second pitch accent, or a tone in a language with no
+tone system.
+
 **Segmentation is case- and normalisation-insensitive.** Every word, headword,
 grapheme, class member and rule atom is NFC-normalised when loaded or typed, and
 the segmenter case-folds its input, so `Pata`, `pata`, and a decomposed `pãta`
@@ -1091,6 +1114,28 @@ stones` inflects to `kirai nami patai`, and reverse re-agrees English number and
 tense (`kirai nami patai` → *the birds see the stones*, `kira …` → *the bird
 **sees** …*).
 
+**Negation and questions (3.26, LANG-PROSE LP-G).** The analyser reads
+`do/does/did not`, an `n't` contraction, `not` and `never` as negation, and a
+trailing `?` or `do`-support inversion (*does the bird see the stone*) as a
+polar question. Both reach the syntax engine, so the language's own
+`negation` and `question` strategies run on translated text:
+
+```
+the bird does not see the stone.   →  kira na nami pata.     (negation: particle)
+the bird doesn't see the stone     →  kira nanami pata       (negation: affix)
+does the bird see the stone?       →  kira nami pata ka?     (question: particle)
+                                   →  nami kira pata?        (question: word_order)
+```
+
+The negator and the question particle are the lexicon's own: the entry whose
+whole gloss is `not` (or `neg`, `negation`, `negative`), and the one glossed
+`Q` (or `interrogative`, `question`, `whether`). With none, negation shows
+only in the gloss (`NEG see`) and no word is coined. `reverse` reads them
+back (*does the bird not see the stone?*), un-fusing an affixed negator, so
+`language eval` round-trips negated and interrogative sentences; the bundled
+pool ends with a few of each. Only `do` inverts: *is the bird …* and *can the
+bird …* are questions only with the `?`.
+
 ### Translation memory (Tier 2 — retrieval; LANG-3 Amendment A1)
 
 Tier 2 layers a **translation memory** over the rule-based result rather than a
@@ -1121,7 +1166,11 @@ toward the sun"* matches a remembered *"the warrior raises his sword to the sun"
 at 92% even with no shared content words. The exact path needs no embedding (a
 seeded sentence costs nothing), and the retrieval strategy (exact → semantic →
 lexical) lives in one place so the merge policy is identical however the match was
-found.
+found. The memory is indexed (3.26 LP-G): an exact match is one hash lookup,
+and the lexical match scores only the remembered sentences that share a word
+with the query, so seeding a large corpus no longer slows down with every
+pair added. The semantic scan still reads every cached vector, because a
+paraphrase may share no word with its match.
 
 You don't have to seed the memory by hand. **Corpus generation** translates a
 pool of English sentences with the RBMT and keeps the ones the language fully
