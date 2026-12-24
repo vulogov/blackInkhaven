@@ -340,6 +340,13 @@ pub fn run(project: &Path, cmd: LanguageCommand) -> Result<()> {
             negator,
             question,
             q_particle,
+            tense,
+            aspect,
+            mood,
+            evidential,
+            indirect,
+            obliques,
+            subject_possessor,
             json,
         } => sentence(
             project,
@@ -358,11 +365,17 @@ pub fn run(project: &Path, cmd: LanguageCommand) -> Result<()> {
             negator.as_deref(),
             question,
             q_particle.as_deref(),
+            &SentenceMore { tense, aspect, mood, evidential, indirect, obliques, subject_possessor },
             json,
         ),
-        LanguageCommand::Translate { language, text, trace, json } => {
-            translate(project, &language, &text, trace, json)
-        }
+        LanguageCommand::Translate { language, text, from, variety, at, trace, json } => translate(
+            project,
+            &language,
+            &text,
+            &TranslateFlags { from, variety, at },
+            trace,
+            json,
+        ),
         LanguageCommand::Reverse { language, text, json } => {
             reverse_translate(project, &language, &text, json)
         }
@@ -376,8 +389,8 @@ pub fn run(project: &Path, cmd: LanguageCommand) -> Result<()> {
         LanguageCommand::Corpus { language, pool, limit, yes, json } => {
             corpus(project, &language, pool.as_deref(), limit, yes, json)
         }
-        LanguageCommand::Eval { language, test_set, limit, json } => {
-            eval(project, &language, test_set.as_deref(), limit, json)
+        LanguageCommand::Eval { language, test_set, limit, from, variety, json } => {
+            eval(project, &language, test_set.as_deref(), limit, from.as_deref(), variety.as_deref(), json)
         }
         LanguageCommand::ExportTranslation { language, output } => {
             export_translation(project, &language, output.as_deref())

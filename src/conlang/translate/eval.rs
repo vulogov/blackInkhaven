@@ -22,6 +22,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::conlang::types::grammar::GrammarSpec;
 use crate::conlang::types::morphology::Morphology;
 use crate::conlang::Phonology;
 use crate::language_entry::DictionaryEntry;
@@ -62,9 +63,24 @@ pub fn round_trip_with(
     typology: &BTreeMap<String, String>,
     english: &str,
 ) -> RoundTrip {
-    let fwd = super::translate_with(gloss, phon, morph, typology, english);
+    round_trip_in(gloss, rev_idx, phon, morph, &GrammarSpec::of_typology(typology), &super::Options::default(), english)
+}
+
+/// 3.26 LP-I — [`round_trip_with`] against the whole Grammar chapter, from a
+/// chosen source language, optionally into a variety (whose forms the
+/// reverse engine, which reads the base language, may not recover).
+pub fn round_trip_in(
+    gloss: &super::lexmap::GlossIndex,
+    rev_idx: &super::reverse::ReverseIndex,
+    phon: &Phonology,
+    morph: &Morphology,
+    spec: &GrammarSpec,
+    opts: &super::Options<'_>,
+    english: &str,
+) -> RoundTrip {
+    let fwd = super::translate_in(gloss, phon, morph, spec, english, opts);
     let covered = fwd.unresolved.is_empty() && !fwd.target.trim().is_empty();
-    let rev = super::reverse::reverse_with(rev_idx, typology, &fwd.target);
+    let rev = super::reverse::reverse_with(rev_idx, &spec.grammar, &fwd.target);
     RoundTrip {
         english: english.to_string(),
         conlang: fwd.target,
@@ -74,6 +90,7 @@ pub fn round_trip_with(
 }
 
 /// Round-trip every sentence in `test_set`.
+#[cfg(test)]
 pub fn round_trip_all(
     phon: &Phonology,
     morph: &Morphology,
@@ -81,13 +98,25 @@ pub fn round_trip_all(
     entries: &[DictionaryEntry],
     test_set: &[String],
 ) -> Vec<RoundTrip> {
+    round_trip_all_in(phon, morph, &GrammarSpec::of_typology(typology), entries, test_set, &super::Options::default())
+}
+
+/// 3.26 LP-I — [`round_trip_all`] against the whole Grammar chapter.
+pub fn round_trip_all_in(
+    phon: &Phonology,
+    morph: &Morphology,
+    spec: &GrammarSpec,
+    entries: &[DictionaryEntry],
+    test_set: &[String],
+    opts: &super::Options<'_>,
+) -> Vec<RoundTrip> {
     // 3.18 LI-2 — both indexes once for the whole set, not twice per sentence.
     let gloss = super::lexmap::GlossIndex::build(entries);
     let rev = super::reverse::ReverseIndex::build(phon, morph, entries);
     test_set
         .iter()
         .filter(|s| !s.trim().is_empty())
-        .map(|s| round_trip_with(&gloss, &rev, phon, morph, typology, s.trim()))
+        .map(|s| round_trip_in(&gloss, &rev, phon, morph, spec, opts, s.trim()))
         .collect()
 }
 
@@ -177,7 +206,42 @@ mod tests {
     #[test]
     fn the_bundled_pool_carries_polar_cases() {
         let pool = crate::conlang::translate::corpus::parse_pool(crate::conlang::translate::corpus::BUNDLED_POOL);
-        assert!(pool.iter().any(|s| crate::conlang::translate::english::analyze(s).negated));
-        assert!(pool.iter().any(|s| crate::conlang::translate::english::analyze(s).question));
+        use crate::conlang::translate::source::{analyze, SourceLang, SrcSentence};
+        let idx = crate::conlang::translate::lexmap::GlossIndex::build(&[]);
+        let read = |s: &str| match analyze(SourceLang::En, &idx, s) {
+            SrcSentence::Simple(c) => (c.negated, c.question),
+            _ => (false, false),
+        };
+        assert!(pool.iter().any(|s| read(s).0));
+        assert!(pool.iter().any(|s| read(s).1));
+    }
+
+    #[test]
+    fn the_bundled_pool_carries_lp_i_cases() {
+        // Read against the pool's own core vocabulary.
+        use crate::conlang::translate::source::{analyze, SourceLang, SrcSentence};
+        let words: Vec<DictionaryEntry> = [
+            ("a", "noun", "man"), ("b", "noun", "woman"), ("c", "noun", "child"), ("d", "noun", "dog"),
+            ("e", "noun", "bird"), ("f", "noun", "fish"), ("g", "noun", "water"), ("h", "noun", "fire"),
+            ("i", "verb", "to see"), ("j", "verb", "to eat"), ("k", "verb", "to give"), ("l", "verb", "to drink"),
+            ("m", "verb", "to fear"), ("n", "verb", "to know"),
+        ]
+        .iter()
+        .map(|(w, p, t)| entry(w, p, t))
+        .collect();
+        let idx = crate::conlang::translate::lexmap::GlossIndex::build(&words);
+        let pool = crate::conlang::translate::corpus::parse_pool(crate::conlang::translate::corpus::BUNDLED_POOL);
+        let read: Vec<SrcSentence> = pool.iter().map(|s| analyze(SourceLang::En, &idx, s)).collect();
+        let simple = |f: &dyn Fn(&crate::conlang::translate::source::SrcClause) -> bool| {
+            read.iter().any(|s| matches!(s, SrcSentence::Simple(c) if f(c)))
+        };
+        assert!(simple(&|c| c.tense.as_deref() == Some("pst")), "past");
+        assert!(simple(&|c| c.tense.as_deref() == Some("fut")), "future");
+        assert!(simple(&|c| c.indirect.is_some()), "ditransitive");
+        assert!(simple(&|c| !c.obliques.is_empty()), "oblique");
+        assert!(simple(&|c| c.subject.as_ref().is_some_and(|s| s.possessor.is_some())), "possessive");
+        assert!(simple(&|c| c.subject.as_ref().is_some_and(|s| s.relative.is_some())), "relative");
+        assert!(read.iter().any(|s| matches!(s, SrcSentence::Complement { .. })), "complement");
+        assert!(read.iter().any(|s| matches!(s, SrcSentence::Coordinated { .. })), "coordinate");
     }
 }

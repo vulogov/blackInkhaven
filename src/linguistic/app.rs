@@ -891,6 +891,7 @@ impl LinguisticApp {
                 None,
                 false,
                 None,
+                &cli::SentenceMore::default(),
                 false,
             ),
             "/at" => cli::language_at(&root, &lang, &args[0], &args[1..].join(" "), None, false),

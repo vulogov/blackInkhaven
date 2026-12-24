@@ -22,6 +22,9 @@ pub enum IssueKind {
     DuplicateVerbClass,
     /// A typed block disagrees with the flat WALS feature answers.
     Inconsistency,
+    /// 3.26 LP-I — a `verb_features`, `split_ergativity` or verb-class
+    /// `subject` entry the syntax cannot use.
+    InvalidSyntaxBlock,
 }
 
 /// One validation finding.
@@ -138,6 +141,71 @@ pub fn check(spec: &GrammarSpec) -> GrammarCheck {
                 ),
             });
         }
+        let subj = vc.subject.trim();
+        if !subj.is_empty() && !matches!(subj.to_lowercase().as_str(), "agent" | "patient") {
+            c.issues.push(Issue {
+                kind: IssueKind::InvalidSyntaxBlock,
+                message: format!("verb class `{name}` subject `{subj}` — expected agent | patient"),
+            });
+        }
+    }
+
+    // ── 3.26 LP-I: verb features and split ergativity ──
+    let mut features: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for vf in &spec.verb_features {
+        let f = vf.feature.trim().to_lowercase();
+        if !matches!(f.as_str(), "tense" | "aspect" | "mood" | "evidential") {
+            c.issues.push(Issue {
+                kind: IssueKind::InvalidSyntaxBlock,
+                message: format!("verb feature `{}` — expected tense | aspect | mood | evidential", vf.feature),
+            });
+        } else if !features.insert(f.clone()) {
+            c.issues.push(Issue {
+                kind: IssueKind::InvalidSyntaxBlock,
+                message: format!("verb feature `{f}` is declared twice"),
+            });
+        }
+        let by = vf.by.trim().to_lowercase();
+        if !matches!(by.as_str(), "" | "affix" | "auxiliary" | "aux" | "particle" | "word") {
+            c.issues.push(Issue {
+                kind: IssueKind::InvalidSyntaxBlock,
+                message: format!("verb feature `{f}` by `{by}` — expected affix | auxiliary | particle"),
+            });
+        }
+        if vf.strategy() != "affix" && vf.word.as_deref().is_none_or(|w| w.trim().is_empty()) && vf.words.is_empty() {
+            c.issues.push(Issue {
+                kind: IssueKind::InvalidSyntaxBlock,
+                message: format!("verb feature `{f}` is marked by {} but names no `word` or `words`", vf.strategy()),
+            });
+        }
+        let pos = vf.position.trim().to_lowercase();
+        if !matches!(pos.as_str(), "" | "before" | "after") {
+            c.issues.push(Issue {
+                kind: IssueKind::InvalidSyntaxBlock,
+                message: format!("verb feature `{f}` position `{pos}` — expected before | after"),
+            });
+        }
+    }
+    if let Some(split) = &spec.split_ergativity {
+        let by = split.by.trim().to_lowercase();
+        if !matches!(by.as_str(), "aspect" | "tense" | "person") {
+            c.issues.push(Issue {
+                kind: IssueKind::InvalidSyntaxBlock,
+                message: format!("split_ergativity by `{}` — expected aspect | tense | person", split.by),
+            });
+        }
+        if split.ergative.is_empty() {
+            c.issues.push(Issue {
+                kind: IssueKind::InvalidSyntaxBlock,
+                message: "split_ergativity lists no `ergative` values".to_string(),
+            });
+        }
+        if !get(&spec.grammar, "alignment").is_some_and(|a| a.to_lowercase().contains("ergative")) {
+            c.issues.push(Issue {
+                kind: IssueKind::Inconsistency,
+                message: "split_ergativity is declared but the alignment is not ergative".to_string(),
+            });
+        }
     }
 
     c
@@ -154,8 +222,9 @@ mod tests {
             ug_parameters: params.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
             verb_classes: verbs
                 .iter()
-                .map(|(n, v)| VerbClass { name: n.to_string(), valence: v.to_string(), note: String::new() })
+                .map(|(n, v)| VerbClass { name: n.to_string(), valence: v.to_string(), ..Default::default() })
                 .collect(),
+            ..Default::default()
         }
     }
 
@@ -193,5 +262,44 @@ mod tests {
         let c = check(&s);
         assert!(c.issues.iter().any(|i| i.kind == IssueKind::DuplicateVerbClass));
         assert!(c.issues.iter().any(|i| i.kind == IssueKind::InvalidValence));
+    }
+
+    #[test]
+    fn lp_i_blocks_are_checked() {
+        let s = GrammarSpec::from_hjson(
+            r#"{ grammar: { alignment: "nominative_accusative" }
+                verb_classes: [ { name: "fall", valence: "intransitive", subject: "theme" } ]
+                verb_features: [
+                    { feature: "tense", by: "auxiliary" }
+                    { feature: "tense" }
+                    { feature: "voice", by: "prefix", position: "around" }
+                ]
+                split_ergativity: { by: "gender" } }"#,
+        )
+        .unwrap()
+        .unwrap();
+        let c = check(&s);
+        let msgs: Vec<&str> = c.issues.iter().map(|i| i.message.as_str()).collect();
+        for want in [
+            "subject `theme`",
+            "names no `word` or `words`",
+            "declared twice",
+            "verb feature `voice`",
+            "by `prefix`",
+            "position `around`",
+            "split_ergativity by `gender`",
+            "lists no `ergative` values",
+            "alignment is not ergative",
+        ] {
+            assert!(msgs.iter().any(|m| m.contains(want)), "{want}: {msgs:?}");
+        }
+        let ok = GrammarSpec::from_hjson(
+            r#"{ grammar: { alignment: "ergative_absolutive" }
+                verb_features: [ { feature: "aspect", by: "particle", word: "po" } ]
+                split_ergativity: { by: "aspect", ergative: ["pfv"] } }"#,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(check(&ok).ok(), "{:?}", check(&ok).issues);
     }
 }

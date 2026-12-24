@@ -115,17 +115,12 @@ pub fn prose(
             None
         };
         let clause = Clause {
-            subject: Some(NounPhrase {
-                head: word_of(subj),
-                number: "sg".into(),
-                adjective: None,
-            }),
+            subject: Some(NounPhrase::of(word_of(subj), "sg")),
             verb: Some(word_of(verb)),
             verb_person: "3".into(),
             object: object.map(|o| NounPhrase {
-                head: word_of(o),
-                number: "sg".into(),
-                adjective: adj.clone(),
+                adjectives: adj.clone().into_iter().collect(),
+                ..NounPhrase::of(word_of(o), "sg")
             }),
             noun_paradigm: "noun".into(),
             verb_paradigm: "verb".into(),

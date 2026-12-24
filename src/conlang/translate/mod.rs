@@ -13,8 +13,11 @@
 //! whose every headword records an English gloss. So translation is mostly
 //! *orchestration* over the LANG-1 engines:
 //!
-//! 1. [`english::analyze`] recovers a simple clause from the English source.
-//! 2. [`lexmap`] maps each English lemma to a conlang headword by its gloss.
+//! 1. A [`source::SourceAnalyzer`] (English, Russian, German, French or
+//!    Spanish, 3.26 LP-I) recovers the clause from the source: verb
+//!    categories, arguments, obliques, possessors and one level of
+//!    subordination or coordination.
+//! 2. [`lexmap`] maps each source lemma to a conlang headword by its gloss.
 //! 3. [`crate::conlang::syntax::assemble`] does the heavy lifting already built
 //!    for LANG-1 — ordering by `word_order`, case-marking by `alignment`,
 //!    inflecting via the morphology spec, running agreement, and applying
@@ -32,16 +35,19 @@ pub mod export;
 pub mod lexmap;
 pub mod memory;
 pub mod reverse;
+pub mod source;
 
 use std::collections::BTreeMap;
 
-use crate::conlang::syntax::{self, Clause, NounPhrase, Word};
+use crate::conlang::syntax::{self, Clause, ComplementSentence, NounPhrase, Oblique, RelativeClause, Word};
+use crate::conlang::types::grammar::GrammarSpec;
 use crate::conlang::types::morphology::Morphology;
+use crate::conlang::types::variety::Variety;
 use crate::conlang::Phonology;
 use crate::language_entry::DictionaryEntry;
 
-use english::EnglishNp;
 use lexmap::{GlossIndex, Mapping, PosHint};
+use source::{SourceLang, SrcClause, SrcNp, SrcSentence};
 
 /// Which tier produced a translation. Only Tier 1 (the rule-based spine) exists
 /// today; the neural tiers (`Nmt`, a per-language fine-tuned model) and the
@@ -92,7 +98,8 @@ pub struct Alternative {
 pub struct TraceEntry {
     /// The English lemma.
     pub source: String,
-    /// The constituent's role: `"subject"`, `"verb"`, or `"object"`.
+    /// The constituent's role: `"subject"`, `"verb"`, `"object"`,
+    /// `"recipient"`, `"oblique"`, `"possessor"`, `"adjective"`, … .
     pub role: &'static str,
     /// The conlang root chosen (before inflection).
     pub target: String,
@@ -124,6 +131,19 @@ pub struct Translation {
     pub alternatives: Vec<Alternative>,
     /// Which tier produced this.
     pub tier: Tier,
+    /// 3.26 LP-I — the language the source was read in.
+    pub source_language: SourceLang,
+    /// 3.26 LP-I — the variety the target was rendered in, if any.
+    pub variety: Option<String>,
+}
+
+/// 3.26 LP-I — how to translate: the source language (detected when
+/// `None`: Cyrillic is Russian, anything else English) and an optional
+/// variety to render the result in.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Options<'a> {
+    pub source: Option<SourceLang>,
+    pub variety: Option<&'a Variety>,
 }
 
 /// Resolve one English lemma to a conlang root, returning the root, the
@@ -138,94 +158,142 @@ fn resolve(idx: &GlossIndex, lemma: &str, hint: PosHint) -> (String, Decision, f
     }
 }
 
-/// Lexicon-aware structuring: classify each prepared token by the lexicon's
-/// parts of speech. The English source is SVO, so the subject precedes the verb
-/// and the object follows it; within each region the last word is the head noun
-/// and a preceding word the lexicon knows as an adjective is recovered as one.
-/// Falls back to the positional [`english::analyze`] when the verb is not in the
-/// lexicon (so an all-unknown sentence still produces a best-effort parse).
-fn structure(idx: &GlossIndex, text: &str) -> english::EnglishClause {
-    use english::{EnglishClause, EnglishNp};
-    let prep = english::prepare(text);
-    let toks = &prep.tokens;
-
-    // The verb is the first token carrying a verb sense (the subject precedes it).
-    let verb_idx = toks.iter().position(|t| {
-        idx.has_sense(&english::delemmatize_verb(t), PosHint::Verb)
-            || idx.has_sense(t, PosHint::Verb)
-    });
-    let Some(vi) = verb_idx else {
-        return english::analyze(text);
-    };
-    // (`prepare` already peeled the polarity off `toks`.)
-
-    let build_np = |region: &[String]| -> Option<EnglishNp> {
-        let head = region.last()?;
-        let (lemma, plural) = english::depluralize(head);
-        let number = if plural { "pl".to_string() } else { "sg".to_string() };
-        // An adjective is the head's immediate predecessor when the lexicon
-        // knows it as one.
-        let adjective = if region.len() >= 2 {
-            let cand = &region[region.len() - 2];
-            idx.has_sense(cand, PosHint::Adjective).then(|| cand.clone())
-        } else {
-            None
-        };
-        Some(EnglishNp { head: lemma, number, adjective })
-    };
-
-    let subject = if prep.pronoun_subject { None } else { build_np(&toks[..vi]) };
-    let object = build_np(&toks[vi + 1..]);
-    EnglishClause {
-        subject,
-        verb: Some(english::delemmatize_verb(&toks[vi])),
-        verb_person: prep.person,
-        object,
-        negated: prep.negated,
-        question: prep.question,
+/// 3.26 LP-I — the English equivalents a function word's gloss may be
+/// written with, by relation, after the source word itself.
+fn relation_glosses(relation: &str) -> &'static [&'static str] {
+    match relation {
+        "loc" => &["in", "at", "on", "loc", "locative"],
+        "ins" => &["with", "by", "ins", "instrumental"],
+        "com" => &["with", "com", "comitative"],
+        "abl" => &["from", "abl", "ablative"],
+        "all" => &["towards", "into", "all", "allative"],
+        "temp" => &["during", "when", "before", "after", "temp"],
+        "dat" => &["dat", "dative"],
+        _ => &[],
     }
 }
 
-/// Build a conlang [`NounPhrase`] from an English NP, resolving its head and any
-/// adjective and recording the trace.
-fn map_np(
-    idx: &GlossIndex,
-    np: &EnglishNp,
-    role: &'static str,
-    trace: &mut Vec<TraceEntry>,
-    unresolved: &mut Vec<String>,
-) -> NounPhrase {
-    let (root, decision, conf) = resolve(idx, &np.head, PosHint::Noun);
-    if matches!(decision, Decision::Untranslatable) {
-        unresolved.push(np.head.clone());
-    }
-    trace.push(TraceEntry {
-        source: np.head.clone(),
-        role,
-        target: root.clone(),
-        decision,
-        confidence: conf,
-    });
+/// `to see` and `see` name the same concept.
+fn concept(s: &str) -> String {
+    s.trim().to_lowercase().trim_start_matches("to ").trim().to_string()
+}
 
-    let adjective = np.adjective.as_ref().map(|adj| {
-        let (aroot, adecision, aconf) = resolve(idx, adj, PosHint::Adjective);
-        if matches!(adecision, Decision::Untranslatable) {
-            unresolved.push(adj.clone());
+/// Maps one source sentence onto the conlang's lexicon, recording the trace.
+struct Mapper<'a> {
+    idx: &'a GlossIndex,
+    variety: Option<&'a Variety>,
+    trace: &'a mut Vec<TraceEntry>,
+    unresolved: &'a mut Vec<String>,
+    /// The variety's suppletive words used, so its sound changes skip them.
+    overridden: Vec<String>,
+    /// Whether the language marks tense (else the unmarked present is dropped).
+    marks_tense: bool,
+}
+
+impl Mapper<'_> {
+    /// One content word: a headword, or `«lemma»` and listed as unresolved.
+    fn content(&mut self, lemma: &str, hint: PosHint, role: &'static str) -> Word {
+        let (mut root, decision, conf) = resolve(self.idx, lemma, hint);
+        if matches!(decision, Decision::Untranslatable) {
+            self.unresolved.push(lemma.to_string());
+        } else if let Some(v) = self.variety
+            && let Some((_, over)) = v.lexicon.iter().find(|(k, _)| concept(k) == concept(lemma))
+        {
+            // The variety's own word for the concept (suppletive).
+            root = over.clone();
+            self.overridden.push(over.clone());
         }
-        trace.push(TraceEntry {
-            source: adj.clone(),
-            role: "adjective",
-            target: aroot.clone(),
-            decision: adecision,
-            confidence: aconf,
-        });
-        Word { root: aroot, gloss: adj.clone() }
-    });
+        self.trace.push(TraceEntry { source: lemma.to_string(), role, target: root.clone(), decision, confidence: conf });
+        Word { root, gloss: lemma.to_string() }
+    }
 
-    NounPhrase {
-        head: Word { root, gloss: np.head.clone() },
-        number: np.number.clone(),
-        adjective,
+    /// A grammatical function word: the lexicon's entry whose whole gloss is
+    /// the source word or one of `glosses`, traced; `None` when there is none.
+    fn function(&mut self, src: &str, glosses: &[&str], role: &'static str, label: &str) -> Option<Word> {
+        let mut all: Vec<&str> = Vec::new();
+        if !src.trim().is_empty() {
+            all.push(src);
+        }
+        all.extend_from_slice(glosses);
+        self.idx.function_word(&all).map(|w| {
+            self.trace.push(TraceEntry {
+                source: if src.is_empty() { label.to_string() } else { src.to_string() },
+                role,
+                target: w.clone(),
+                decision: Decision::LexiconLookup { word: w.clone(), pos: "particle".into() },
+                confidence: 0.9,
+            });
+            Word { root: w, gloss: label.to_string() }
+        })
+    }
+
+    fn np(&mut self, np: &SrcNp, role: &'static str) -> NounPhrase {
+        let head = self.content(&np.head, PosHint::Noun, role);
+        let adjectives = np.adjectives.iter().map(|a| self.content(a, PosHint::Adjective, "adjective")).collect();
+        let numeral = np.numeral.as_ref().map(|n| self.content(n, PosHint::Adjective, "numeral"));
+        let demonstrative = np
+            .demonstrative
+            .as_ref()
+            .map(|d| self.function(d, &["this", "that", "dem"], "demonstrative", d).unwrap_or_else(|| self.content(d, PosHint::Adjective, "demonstrative")));
+        let possessor = np.possessor.as_ref().map(|p| Box::new(self.np(p, "possessor")));
+        let relative = np.relative.as_ref().map(|r| {
+            let verb = self.content(&r.verb, PosHint::Verb, "relative verb");
+            let other = r.other.as_ref().map(|o| self.content(o, PosHint::Noun, "relative argument"));
+            let relativizer = self.function(&r.word, &["that", "which", "who", "rel"], "relativizer", "REL");
+            let negator = if r.negated { self.function("", lexmap::NEGATOR_GLOSSES, "negation", "NEG") } else { None };
+            Box::new(RelativeClause {
+                head_is_subject: r.head_is_subject,
+                verb,
+                other,
+                relativizer,
+                noun_paradigm: "noun".into(),
+                verb_paradigm: "verb".into(),
+                tense: r.tense.clone().filter(|t| self.marks_tense || t != "prs"),
+                negated: r.negated,
+                negator,
+            })
+        });
+        NounPhrase { head, number: np.number.clone(), adjectives, numeral, demonstrative, possessor, relative }
+    }
+
+    /// One source clause as a syntax clause.
+    fn clause(&mut self, c: &SrcClause) -> Clause {
+        let subject = c.subject.as_ref().map(|np| self.np(np, "subject"));
+        let verb = c.verb.as_ref().map(|v| self.content(v, PosHint::Verb, "verb"));
+        let indirect_object = c.indirect.as_ref().map(|np| self.np(np, "recipient"));
+        let object = c.object.as_ref().map(|np| self.np(np, "object"));
+        let obliques = c
+            .obliques
+            .iter()
+            .map(|o| {
+                let np = self.np(&o.np, "oblique");
+                let adposition = self.function(&o.prep, relation_glosses(&o.relation), "adposition", &o.prep);
+                Oblique { relation: o.relation.clone(), np, adposition }
+            })
+            .collect();
+        let has_verb = verb.is_some();
+        let negator = if c.negated && has_verb { self.function(&c.neg_word, lexmap::NEGATOR_GLOSSES, "negation", "NEG") } else { None };
+        let question_particle = if c.question && has_verb { self.function("", lexmap::QUESTION_GLOSSES, "question", "Q") } else { None };
+        let verb_number = if c.subject.is_none() { c.number.clone() } else { String::new() };
+        Clause {
+            subject,
+            verb,
+            verb_person: c.person.clone(),
+            verb_number,
+            object,
+            indirect_object,
+            obliques,
+            tense: c.tense.clone().filter(|t| self.marks_tense || t != "prs"),
+            aspect: c.aspect.clone(),
+            mood: c.mood.clone(),
+            evidential: c.evidential.clone(),
+            noun_paradigm: "noun".into(),
+            verb_paradigm: "verb".into(),
+            negated: c.negated,
+            negator,
+            question: c.question,
+            question_particle,
+        }
     }
 }
 
@@ -330,87 +398,94 @@ struct RenderedClause {
 
 /// Translate one clause (no sentence terminators inside), appending its
 /// decisions to `trace` / `unresolved`.
+#[allow(clippy::too_many_arguments)]
 fn translate_clause(
     idx: &GlossIndex,
     phon: &Phonology,
     morph: &Morphology,
-    typology: &BTreeMap<String, String>,
+    spec: &GrammarSpec,
+    lang: SourceLang,
+    variety: Option<&Variety>,
     text: &str,
     terminator: &str,
     trace: &mut Vec<TraceEntry>,
     unresolved: &mut Vec<String>,
 ) -> RenderedClause {
-    let mut parse = structure(idx, text);
+    let mut parse = source::analyze(lang, idx, text);
     // The splitter took the `?` off the clause text; it still marks a question.
-    parse.question |= terminator.contains('?');
-    let first = trace.len();
-
-    let subject = parse.subject.as_ref().map(|np| map_np(idx, np, "subject", trace, unresolved));
-    let object = parse.object.as_ref().map(|np| map_np(idx, np, "object", trace, unresolved));
-
-    let verb = parse.verb.as_ref().map(|v| {
-        let (root, decision, conf) = resolve(idx, v, PosHint::Verb);
-        if matches!(decision, Decision::Untranslatable) {
-            unresolved.push(v.clone());
+    if terminator.contains('?') {
+        match &mut parse {
+            SrcSentence::Simple(c) => c.question = true,
+            SrcSentence::Coordinated { clauses, .. } => clauses.iter_mut().for_each(|c| c.question = true),
+            SrcSentence::Complement { complement, .. } => complement.question = true,
         }
-        trace.push(TraceEntry {
-            source: v.clone(),
-            role: "verb",
-            target: root.clone(),
-            decision,
-            confidence: conf,
-        });
-        Word { root, gloss: v.clone() }
-    });
+    }
+    let first = trace.len();
+    let marks_tense = spec.verb_feature("tense").is_some()
+        || spec.grammar.get("tense").is_some_and(|t| !t.trim().is_empty() && !t.trim().eq_ignore_ascii_case("none"));
+    let mut m = Mapper { idx, variety, trace, unresolved, overridden: Vec::new(), marks_tense };
 
-    // LP-G — polarity. The negator and the question particle are the
-    // lexicon's own function words (an entry glossed `not` / `Q`); without
-    // one, `assemble` marks the function in the gloss only, never coins a word.
-    let function = |glosses: &[&str], role: &'static str, source: &str, trace: &mut Vec<TraceEntry>| {
-        idx.function_word(glosses).map(|w| {
-            trace.push(TraceEntry {
-                source: source.to_string(),
-                role,
-                target: w.clone(),
-                decision: Decision::LexiconLookup { word: w.clone(), pos: "particle".into() },
-                confidence: 0.9,
-            });
-            Word { root: w, gloss: source.to_string() }
-        })
+    let mut rendered = match &parse {
+        SrcSentence::Simple(c) => syntax::assemble_in(phon, morph, spec, &m.clause(c)),
+        SrcSentence::Coordinated { clauses, conj, kind } => {
+            let parts: Vec<syntax::RenderedClause> =
+                clauses.iter().map(|c| syntax::assemble_in(phon, morph, spec, &m.clause(c))).collect();
+            let conjunction = m.function(conj, &[kind], "conjunction", kind);
+            let mut r = syntax::coordinate(&parts, conjunction.as_ref());
+            // Each conjunct closed its own question; keep one mark at the end.
+            if clauses.iter().any(|c| c.question) {
+                r.surface = r.surface.replace("? ", " ");
+            }
+            r
+        }
+        SrcSentence::Complement { matrix, comp, complement } => {
+            let mc = m.clause(matrix);
+            let comp_clause = m.clause(complement);
+            let complementizer = m.function(comp, &["that", "comp"], "complementizer", "COMP");
+            let cs = ComplementSentence {
+                matrix_subject: mc.subject.as_ref().map(|s| s.head.clone()),
+                matrix_verb: mc.verb.clone().unwrap_or_default(),
+                matrix_person: mc.verb_person.clone(),
+                matrix_number: if mc.verb_number.is_empty() { "sg".into() } else { mc.verb_number.clone() },
+                complementizer,
+                complement: comp_clause,
+                noun_paradigm: "noun".into(),
+                verb_paradigm: "verb".into(),
+                matrix_tense: mc.tense.clone(),
+                matrix_negated: mc.negated,
+                matrix_negator: mc.negator.clone(),
+            };
+            let mut r = syntax::complement_in(phon, morph, spec, &cs);
+            if complement.question {
+                r.surface.push('?');
+            }
+            r
+        }
     };
-    let negator = if parse.negated && verb.is_some() {
-        function(lexmap::NEGATOR_GLOSSES, "negation", "not", trace)
-    } else {
-        None
+    let overridden = std::mem::take(&mut m.overridden);
+    let question = match &parse {
+        SrcSentence::Simple(c) => c.question,
+        SrcSentence::Coordinated { clauses, .. } => clauses.iter().any(|c| c.question),
+        SrcSentence::Complement { complement, .. } => complement.question,
     };
-    let question_particle = if parse.question && verb.is_some() {
-        function(lexmap::QUESTION_GLOSSES, "question", "Q", trace)
-    } else {
-        None
-    };
-
-    let clause = Clause {
-        subject,
-        verb,
-        verb_person: parse.verb_person.clone(),
-        object,
-        noun_paradigm: "noun".into(),
-        verb_paradigm: "verb".into(),
-        negated: parse.negated,
-        negator,
-        question: parse.question,
-        question_particle,
-    };
-
-    let mut rendered = syntax::assemble(phon, morph, typology, &clause);
     // `assemble` closes a question with `?`; the source's own terminator is
     // re-attached by `join_clauses`, so drop it here rather than doubling it.
-    if clause.question {
+    if question {
         for s in [&mut rendered.surface, &mut rendered.literal] {
             if s.ends_with('?') {
                 s.pop();
             }
         }
+    }
+    // 3.26 LP-I — into a variety: its sound changes over every word but its
+    // own suppletive ones.
+    if let Some(v) = variety {
+        for (w, _) in rendered.words.iter_mut() {
+            if !overridden.iter().any(|o| w.contains(o.as_str())) {
+                *w = crate::conlang::variety::render_form(phon, v, w);
+            }
+        }
+        rendered.surface = rendered.words.iter().map(|(w, _)| w.as_str()).collect::<Vec<_>>().join(" ");
     }
     let own = &trace[first..];
     if rendered.surface.trim().is_empty() || own.is_empty() {
@@ -471,6 +546,20 @@ pub fn translate_with(
     typology: &BTreeMap<String, String>,
     text: &str,
 ) -> Translation {
+    translate_in(idx, phon, morph, &GrammarSpec::of_typology(typology), text, &Options::default())
+}
+
+/// 3.26 LP-I — translate against the whole Grammar chapter, from a chosen
+/// (or detected) source language, optionally into a variety.
+pub fn translate_in(
+    idx: &GlossIndex,
+    phon: &Phonology,
+    morph: &Morphology,
+    spec: &GrammarSpec,
+    text: &str,
+    opts: &Options<'_>,
+) -> Translation {
+    let lang = opts.source.unwrap_or_else(|| SourceLang::detect(text, "en"));
     let perf = crate::store::perf_trace_enabled();
     let t0 = std::time::Instant::now();
     let spans = split_clauses(text);
@@ -487,7 +576,9 @@ pub fn translate_with(
             idx,
             phon,
             morph,
-            typology,
+            spec,
+            lang,
+            opts.variety,
             &span.text,
             &span.terminator,
             &mut trace,
@@ -510,6 +601,8 @@ pub fn translate_with(
         unresolved,
         alternatives: Vec::new(),
         tier: Tier::Rbmt,
+        source_language: lang,
+        variety: opts.variety.map(|v| v.id.clone()),
     }
 }
 
@@ -722,7 +815,8 @@ mod tests {
         assert!(t.unresolved.is_empty(), "{:?}", t.unresolved);
         assert!(t.trace.iter().any(|e| e.role == "negation" && e.target == "na"));
         assert!(t.words.iter().any(|(w, g)| w == "na" && g == "NEG"));
-        assert_eq!(t.literal, "bird does not see stone.");
+        // The literal line uses Leipzig labels, not an English paraphrase.
+        assert_eq!(t.literal, "bird NEG see stone.");
         // Affix strategy fuses the negator.
         typ.insert("negation".to_string(), "affix".to_string());
         let t = translate(&phon, &morph, &typ, &polar_lexicon(), "the bird doesn't see the stone");
@@ -768,5 +862,142 @@ mod tests {
         assert!(t.target.contains("«dragon»"));
         // Confidence drops with an untranslatable word.
         assert!(t.confidence < 0.8);
+    }
+
+    // ── 3.26 LP-I ────────────────────────────────────────────────────────
+
+    fn wide_phon() -> Phonology {
+        let body = r#"{ phonemes: [
+            { ipa: "k", kind: "consonant" }, { ipa: "t", kind: "consonant" }, { ipa: "m", kind: "consonant" },
+            { ipa: "n", kind: "consonant" }, { ipa: "r", kind: "consonant" }, { ipa: "s", kind: "consonant" },
+            { ipa: "p", kind: "consonant" }, { ipa: "l", kind: "consonant" }, { ipa: "y", kind: "consonant" },
+            { ipa: "a", kind: "vowel" }, { ipa: "i", kind: "vowel" }, { ipa: "u", kind: "vowel" },
+            { ipa: "e", kind: "vowel" }, { ipa: "o", kind: "vowel" }
+        ] }"#;
+        Phonology::from_hjson(body).unwrap().unwrap()
+    }
+
+    fn wide_morph() -> Morphology {
+        let body = r#"{
+            morphemes: [
+                { id: "acc", gloss: "ACC", form: "n", position: "suffix" }
+                { id: "dat", gloss: "DAT", form: "ki", position: "suffix" }
+                { id: "loc", gloss: "LOC", form: "ra", position: "suffix" }
+                { id: "gen", gloss: "GEN", form: "su", position: "suffix" }
+                { id: "pst", gloss: "PST", form: "ta", position: "suffix" }
+            ]
+            paradigms: [
+                { name: "noun", cells: [
+                    { features: { case: "nom" }, morphemes: [] }
+                    { features: { case: "acc" }, morphemes: ["acc"] }
+                    { features: { case: "dat" }, morphemes: ["dat"] }
+                    { features: { case: "loc" }, morphemes: ["loc"] }
+                    { features: { case: "gen" }, morphemes: ["gen"] }
+                ] }
+                { name: "verb", cells: [
+                    { features: { tense: "past" }, morphemes: ["pst"] }
+                    { features: { tense: "present" }, morphemes: [] }
+                ] }
+            ]
+        }"#;
+        Morphology::from_hjson(body).unwrap().unwrap()
+    }
+
+    fn wide_spec() -> GrammarSpec {
+        GrammarSpec::from_hjson(r#"{ grammar: { word_order: "svo", tense: "past_present_future", negation: "particle" } }"#)
+            .unwrap()
+            .unwrap()
+    }
+
+    /// The test language's words, glossed in `lang`.
+    fn wide_lexicon(lang: &str) -> Vec<DictionaryEntry> {
+        let g: [&str; 10] = match lang {
+            "ru" => ["птица", "видеть", "камень", "мальчик", "дать", "река", "спать", "знать", "NEG", "и"],
+            "de" => ["vogel", "sehen", "stein", "kind", "geben", "fluss", "schlafen", "wissen", "NEG", "und"],
+            "fr" => ["oiseau", "voir", "pierre", "enfant", "donner", "rivière", "dormir", "savoir", "NEG", "et"],
+            "es" => ["pájaro", "ver", "piedra", "niño", "dar", "río", "dormir", "saber", "NEG", "y"],
+            _ => ["bird", "to see", "stone", "child", "to give", "river", "to sleep", "to know", "NEG", "and"],
+        };
+        let pos = ["noun", "verb", "noun", "noun", "verb", "noun", "verb", "verb", "particle", "conjunction"];
+        let roots = ["kira", "nami", "pata", "tiku", "sola", "muru", "susa", "tira", "na", "e"];
+        let mut out: Vec<DictionaryEntry> = (0..10).map(|i| entry(roots[i], pos[i], g[i])).collect();
+        out.push(entry("ya", "particle", "that"));
+        out.push(entry("en", "particle", "in"));
+        out
+    }
+
+    fn wide(text: &str) -> Translation {
+        let idx = GlossIndex::build(&wide_lexicon("en"));
+        translate_in(&idx, &wide_phon(), &wide_morph(), &wide_spec(), text, &Options::default())
+    }
+
+    #[test]
+    fn tense_arguments_obliques_and_possessors_reach_the_engine() {
+        let t = wide("the bird saw the stone");
+        assert_eq!(t.target, "kira namita patan");
+        assert_eq!(t.literal, "bird see.PST stone");
+        let t = wide("the bird gave the child the stone");
+        assert_eq!(t.target, "kira solata tikuki patan");
+        assert!(t.trace.iter().any(|e| e.role == "recipient" && e.target == "tiku"));
+        assert_eq!(wide("the bird will give the stone to the child").target, "kira sola tikuki patan");
+        assert_eq!(wide("the bird sees the stone in the river").target, "kira nami patan murura");
+        assert_eq!(wide("the child's bird sleeps").target, "tikusu kira susa");
+        assert_eq!(wide("the bird of the child sleeps").target, "tikusu kira susa");
+        assert!(wide("the bird saw the stone").unresolved.is_empty());
+    }
+
+    #[test]
+    fn subordinate_and_coordinate_clauses_stay_one_sentence() {
+        let t = wide("the bird that sees the stone sleeps");
+        assert_eq!(t.target, "kira ya nami patan susa");
+        assert!(t.unresolved.is_empty(), "{:?}", t.unresolved);
+        let t = wide("I know that the bird sees the stone");
+        assert_eq!(t.target, "tira ya kira nami patan");
+        assert!(t.words.iter().any(|(w, g)| w == "ya" && g == "COMP"));
+        let t = wide("the bird sees the stone and the child sleeps");
+        assert_eq!(t.target, "kira nami patan e tiku susa");
+        // A negated relative clause carries its own negator.
+        assert_eq!(wide("the bird that does not see the stone sleeps").target, "kira ya na nami patan susa");
+    }
+
+    #[test]
+    fn a_variety_renders_the_assembled_sentence() {
+        let vs = crate::conlang::types::variety::Varieties::from_hjson(
+            r#"{ varieties: [ { id: "lowland", sound_changes: [ { rule: "a > o" } ], lexicon: { "stone": "lit" } } ] }"#,
+        )
+        .unwrap()
+        .unwrap();
+        let v = vs.get("lowland").unwrap();
+        let idx = GlossIndex::build(&wide_lexicon("en"));
+        let opts = Options { source: None, variety: Some(v) };
+        let t = translate_in(&idx, &wide_phon(), &wide_morph(), &wide_spec(), "the bird sees the stone", &opts);
+        // Sound changes on every word; the variety's own word for "stone" is
+        // suppletive, so they leave it (and its case ending) alone.
+        assert_eq!(t.target, "kiro nomi litn");
+        assert_eq!(t.variety.as_deref(), Some("lowland"));
+    }
+
+    #[test]
+    fn each_source_language_translates_to_the_same_sentence() {
+        // D7: the same clause from each of the five languages, with a lexicon
+        // glossed in that language, gives the same conlang sentence.
+        let cases: &[(SourceLang, &str, &str, &str)] = &[
+            (SourceLang::En, "the bird does not see the stone", "the bird gave the child the stone", "the bird sees the stone in the river"),
+            (SourceLang::Ru, "птица не видит камень", "птица дала мальчику камень", "птица видит камень в реке"),
+            (SourceLang::De, "der Vogel sieht den Stein nicht", "der Vogel gab dem Kind den Stein", "der Vogel sieht den Stein im Fluss"),
+            (SourceLang::Fr, "l'oiseau ne voit pas la pierre", "l'oiseau a donné la pierre à l'enfant", "l'oiseau voit la pierre dans la rivière"),
+            (SourceLang::Es, "el pájaro no ve la piedra", "el pájaro dio la piedra al niño", "el pájaro ve la piedra en el río"),
+        ];
+        for (lang, neg, ditr, obl) in cases {
+            let idx = GlossIndex::build(&wide_lexicon(lang.code()));
+            let opts = Options { source: Some(*lang), variety: None };
+            let go = |text: &str| translate_in(&idx, &wide_phon(), &wide_morph(), &wide_spec(), text, &opts);
+            let t = go(neg);
+            assert_eq!(t.target, "kira na nami patan", "{lang:?}: {neg} — {:?}", t.trace);
+            assert!(t.unresolved.is_empty(), "{lang:?}: {:?}", t.unresolved);
+            assert_eq!(go(ditr).target, "kira solata tikuki patan", "{lang:?}: {ditr}");
+            assert_eq!(go(obl).target, "kira nami patan murura", "{lang:?}: {obl}");
+            assert_eq!(t.source_language, *lang);
+        }
     }
 }

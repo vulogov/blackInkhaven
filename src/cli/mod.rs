@@ -5474,6 +5474,29 @@ pub enum LanguageCommand {
         /// the language uses one.
         #[arg(long)]
         q_particle: Option<String>,
+        /// 3.26 LP-I — the verb's tense (`pst`, `prs`, `fut`), realised as
+        /// the Grammar chapter's `verb_features` declares.
+        #[arg(long)]
+        tense: Option<String>,
+        /// 3.26 LP-I — the verb's aspect (`pfv`, `ipfv`, `prog`, `prf`).
+        #[arg(long)]
+        aspect: Option<String>,
+        /// 3.26 LP-I — the verb's mood (`ind`, `sbjv`, `imp`, `cond`).
+        #[arg(long)]
+        mood: Option<String>,
+        /// 3.26 LP-I — the verb's evidential (`dir`, `rep`, `infr`).
+        #[arg(long)]
+        evidential: Option<String>,
+        /// 3.26 LP-I — a recipient (`tiku:child`), for a ditransitive.
+        #[arg(long)]
+        indirect: Option<String>,
+        /// 3.26 LP-I — an oblique phrase, `relation=noun` with an optional
+        /// adposition after `@` (`loc=muru:river@en:in`). Repeatable.
+        #[arg(long = "oblique")]
+        obliques: Vec<String>,
+        /// 3.26 LP-I — the subject's possessor (`tiku:child`).
+        #[arg(long)]
+        subject_possessor: Option<String>,
         /// Emit the result as JSON instead of text.
         #[arg(long)]
         json: bool,
@@ -5638,8 +5661,21 @@ pub enum LanguageCommand {
     Translate {
         /// Source language name (case-insensitive).
         language: String,
-        /// The English text to translate.
+        /// The text to translate.
         text: String,
+        /// 3.26 LP-I — the language the text is written in: `en`, `ru`,
+        /// `de`, `fr` or `es`. Default: Russian for Cyrillic text, else the
+        /// project language when it is one of these, else English.
+        #[arg(long)]
+        from: Option<String>,
+        /// 3.26 LP-I — render the translation in this variety (its sound
+        /// changes and its own words).
+        #[arg(long)]
+        variety: Option<String>,
+        /// 3.26 LP-I — translate into the language as it stood in this year
+        /// or era (LP-E), with `--variety`'s changes dated by then.
+        #[arg(long)]
+        at: Option<String>,
         /// Show the per-word decision trace.
         #[arg(long)]
         trace: bool,
@@ -5742,6 +5778,13 @@ pub enum LanguageCommand {
         /// Cap how many sentences to evaluate.
         #[arg(long)]
         limit: Option<usize>,
+        /// 3.26 LP-I — the test set's language (`en`, `ru`, `de`, `fr`, `es`).
+        #[arg(long)]
+        from: Option<String>,
+        /// 3.26 LP-I — measure coverage in this variety (the round trip reads
+        /// the base language, so it is not scored).
+        #[arg(long)]
+        variety: Option<String>,
         /// Emit JSON instead of the formatted display.
         #[arg(long)]
         json: bool,

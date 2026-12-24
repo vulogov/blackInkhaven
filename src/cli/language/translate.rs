@@ -214,31 +214,141 @@ pub(crate) fn emit_variety_rendering(
 }
 
 /// 1.3.23 LANG-3 P0 — translate English into the conlang (Tier 1, RBMT).
-pub(crate) fn translate(project: &Path, language: &str, text: &str, trace: bool, json: bool) -> Result<()> {
+/// 3.26 LP-I — `translate`'s source, variety and date flags.
+#[derive(Debug, Default)]
+pub(crate) struct TranslateFlags {
+    pub from: Option<String>,
+    pub variety: Option<String>,
+    pub at: Option<String>,
+}
+
+/// 3.26 LP-I — the free-translation label in the project language.
+pub(crate) fn free_label(project_language: &str) -> &'static str {
+    match crate::conlang::translate::source::SourceLang::from_label(project_language) {
+        Some(crate::conlang::translate::source::SourceLang::Ru) => "перевод",
+        Some(crate::conlang::translate::source::SourceLang::De) => "Übersetzung",
+        Some(crate::conlang::translate::source::SourceLang::Fr) => "traduction",
+        Some(crate::conlang::translate::source::SourceLang::Es) => "traducción",
+        _ => "free",
+    }
+}
+
+/// The source language a flag names, or the one detected from the text and
+/// the project language.
+pub(crate) fn source_language(
+    project: &Path,
+    from: Option<&str>,
+    text: &str,
+) -> Result<(crate::conlang::translate::source::SourceLang, String)> {
+    use crate::conlang::translate::source::SourceLang;
+    let project_language = Config::load_layered(&ProjectLayout::new(project).config_path())
+        .map(|c| c.language)
+        .unwrap_or_default();
+    let lang = match from {
+        Some(f) => SourceLang::from_label(f)
+            .ok_or_else(|| Error::Config(format!("--from `{f}`: expected en, ru, de, fr or es")))?,
+        None => SourceLang::detect(text, &project_language),
+    };
+    Ok((lang, project_language))
+}
+
+/// 3.26 LP-I — rewrite each word of a translated surface as it stood in
+/// `at` (LP-E), keeping the punctuation around it.
+pub(crate) fn surface_at(
+    model: &crate::conlang::model::LanguageModel,
+    history: &crate::conlang::history::History<'_>,
+    surface: &str,
+    at: i64,
+    variety: Option<&crate::conlang::types::variety::Variety>,
+) -> (String, Vec<String>) {
+    let mut notes: Vec<String> = Vec::new();
+    let mut out = String::new();
+    let mut word = String::new();
+    let flush = |word: &mut String, out: &mut String, notes: &mut Vec<String>| {
+        if word.is_empty() {
+            return;
+        }
+        let (then, n) = super::word_at(model, history, word, at, variety, false);
+        for x in n {
+            if x != "not a word of the lexicon" {
+                notes.push(format!("{word}: {x}"));
+            }
+        }
+        out.push_str(&then);
+        word.clear();
+    };
+    for c in surface.chars() {
+        if c.is_alphanumeric() || c == '\'' || c == '-' {
+            word.push(c);
+        } else {
+            flush(&mut word, &mut out, &mut notes);
+            out.push(c);
+        }
+    }
+    flush(&mut word, &mut out, &mut notes);
+    (out, notes)
+}
+
+pub(crate) fn translate(
+    project: &Path,
+    language: &str,
+    text: &str,
+    flags: &TranslateFlags,
+    trace: bool,
+    json: bool,
+) -> Result<()> {
     use crate::conlang::translate::{self, Decision};
     let (store, hierarchy, lang_book) = open_lang_book(project, language)?;
-    // Phonology is only needed for inflection/allophony; without it the engine
-    // still orders and concatenates the mapped roots.
-    let phon = load_phonology(&store, &hierarchy, &lang_book)?.unwrap_or_default();
-    let morph = load_morphology(&store, &hierarchy, &lang_book)?.unwrap_or_default();
-    let (grammar_spec, _) = load_grammar_spec(&store, &hierarchy, &lang_book)?;
-    let entries = load_dictionary(&store, &hierarchy, &lang_book)?;
+    let model = crate::conlang::model::LanguageModel::load(&store, &hierarchy, &lang_book)?;
+    let (source, project_language) = source_language(project, flags.from.as_deref(), text)?;
+    let variety = match flags.variety.as_deref() {
+        Some(v) => Some(model.varieties.get(v).ok_or_else(|| {
+            Error::Config(format!("language `{language}` has no variety `{v}` (try `inkhaven language varieties {language}`)"))
+        })?),
+        None => None,
+    };
 
     // Tier 2 (retrieval): layer the translation memory over the rule-based result.
     // A non-empty memory gets a semantic query embedding (an exact hit needs none).
+    // A variety or a date is not what the memory remembers, so it is skipped.
     let mem = translate::memory::TranslationMemory::load(project, language)
         .map_err(|e| Error::Store(format!("loading translation memory: {e}")))?;
-    let query_embedding: Option<Vec<f32>> = if mem.is_empty() {
+    let plain = variety.is_none() && flags.at.is_none();
+    let query_embedding: Option<Vec<f32>> = if mem.is_empty() || !plain {
         None
     } else {
         store.embed_batch(&[text]).ok().and_then(|mut v| (!v.is_empty()).then(|| v.remove(0)))
     };
-    let t = translate::apply_memory(
-        translate::translate(&phon, &morph, &grammar_spec.grammar, &entries, text),
-        &mem,
-        query_embedding.as_deref(),
-    );
+    // With `--at`, the variety's changes apply dated, after the older forms.
+    let opts = translate::Options { source: Some(source), variety: if flags.at.is_some() { None } else { variety } };
+    let mut t = translate::translate_in(model.gloss(), model.phon(), model.morph(), &model.grammar, text, &opts);
+    if plain {
+        t = translate::apply_memory(t, &mem, query_embedding.as_deref());
+    }
+    let mut at_notes: Vec<String> = Vec::new();
+    let mut at_year: Option<i64> = None;
+    if let Some(year) = flags.at.as_deref() {
+        let proto_model = model
+            .diachronics
+            .as_ref()
+            .and_then(|d| d.proto.clone())
+            .and_then(|p| all_language_books(&hierarchy).into_iter().find(|b| b.title.eq_ignore_ascii_case(p.trim())))
+            .and_then(|b| crate::conlang::model::LanguageModel::load(&store, &hierarchy, &b).ok());
+        let history = crate::conlang::history::History::new(&model, proto_model.as_ref());
+        let at = history.eras.start_of(year).ok_or_else(|| {
+            Error::Config(format!("`{year}` is not a year, a range or an era of {} (Meta/overview `eras`)", lang_book.title))
+        })?;
+        let (target, notes) = surface_at(&model, &history, &t.target, at, variety);
+        t.target = target;
+        for (w, _) in t.words.iter_mut() {
+            *w = surface_at(&model, &history, w, at, variety).0;
+        }
+        at_notes = notes;
+        at_year = Some(at);
+        t.variety = variety.map(|v| v.id.clone());
+    }
     emit_translation_output(language, text, &t.target, t.confidence, "forward", &t.unresolved, translation_trace_json(&t));
+    let grammar_spec = &model.grammar;
 
     if json {
         let trace_json: Vec<serde_json::Value> = t
@@ -269,6 +379,10 @@ pub(crate) fn translate(project: &Path, language: &str, text: &str, trace: bool,
             .collect();
         let out = serde_json::json!({
             "source": t.source,
+            "source_language": t.source_language.code(),
+            "variety": t.variety,
+            "at": at_year,
+            "at_notes": at_notes,
             "target": t.target,
             "literal": t.literal,
             "confidence": t.confidence,
@@ -306,7 +420,19 @@ pub(crate) fn translate(project: &Path, language: &str, text: &str, trace: bool,
         println!("{line1}");
         println!("{line2}");
     }
-    println!("  '{}'", t.literal);
+    // The literal line (Leipzig labels), then the free translation, which is
+    // the source as written.
+    println!("  {}", t.literal);
+    println!("  {}: '{}'", free_label(&project_language), t.source.trim());
+    if let Some(v) = &t.variety {
+        println!("  variety: {v}");
+    }
+    if let Some(at) = at_year {
+        println!("  as of {at}");
+        for n in &at_notes {
+            println!("    note: {n}");
+        }
+    }
 
     for a in &t.alternatives {
         println!("  alt: {}  ({})", a.text, a.rationale);
@@ -615,6 +741,8 @@ pub(crate) fn eval(
     language: &str,
     test_set: Option<&str>,
     limit: Option<usize>,
+    from: Option<&str>,
+    variety: Option<&str>,
     json: bool,
 ) -> Result<()> {
     use crate::conlang::translate::{corpus as corpusmod, eval as evalmod};
@@ -634,12 +762,22 @@ pub(crate) fn eval(
         sentences.truncate(n);
     }
 
-    let items = evalmod::round_trip_all(&phon, &morph, &grammar_spec.grammar, &entries, &sentences);
+    let (source, _) = source_language(project, from, sentences.first().map(String::as_str).unwrap_or(""))?;
+    let vs = load_varieties(&store, &hierarchy, &lang_book)?;
+    let var = match variety {
+        Some(v) => Some(vs.get(v).ok_or_else(|| Error::Config(format!("language `{language}` has no variety `{v}`")))?),
+        None => None,
+    };
+    let opts = crate::conlang::translate::Options { source: Some(source), variety: var };
+    let items = evalmod::round_trip_all_in(&phon, &morph, &grammar_spec, &entries, &sentences, &opts);
     let coverage = evalmod::coverage(&items);
     let covered: Vec<&evalmod::RoundTrip> = items.iter().filter(|i| i.covered).collect();
 
-    // Round-trip similarity: embed each source and its recovered English, cosine.
-    let round_trip: Option<f32> = if covered.is_empty() {
+    // Round-trip similarity: embed each source and its recovered English,
+    // cosine. The reverse engine reads the base language in English, so a
+    // variety or a non-English source is not scored.
+    let scorable = var.is_none() && source == crate::conlang::translate::source::SourceLang::En;
+    let round_trip: Option<f32> = if covered.is_empty() || !scorable {
         None
     } else {
         let mut texts: Vec<&str> = Vec::with_capacity(covered.len() * 2);
@@ -680,6 +818,18 @@ pub(crate) fn eval(
     Ok(())
 }
 
+/// 3.26 LP-I — the `sentence` flags beyond subject, verb and object.
+#[derive(Debug, Default)]
+pub(crate) struct SentenceMore {
+    pub tense: Option<String>,
+    pub aspect: Option<String>,
+    pub mood: Option<String>,
+    pub evidential: Option<String>,
+    pub indirect: Option<String>,
+    pub obliques: Vec<String>,
+    pub subject_possessor: Option<String>,
+}
+
 /// LANG-1 syntax — assemble a sentence from its parts and print the clause.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sentence(
@@ -699,9 +849,10 @@ pub(crate) fn sentence(
     negator: Option<&str>,
     question: bool,
     q_particle: Option<&str>,
+    more: &SentenceMore,
     json: bool,
 ) -> Result<()> {
-    use crate::conlang::syntax::{self, Clause, NounPhrase};
+    use crate::conlang::syntax::{self, Clause, NounPhrase, Oblique};
 
     if subject.is_none() && verb.is_none() && object.is_none() {
         return Err(Error::Config("give at least a --subject and a --verb".into()));
@@ -715,27 +866,45 @@ pub(crate) fn sentence(
     let (grammar_spec, _) = load_grammar_spec(&store, &hierarchy, &lang_book)?;
 
     let np = |w: Option<&str>, number: &str, adj: Option<&str>| -> Option<NounPhrase> {
-        w.map(|w| NounPhrase {
-            head: parse_word(w),
-            number: number.to_string(),
-            adjective: adj.map(parse_word),
-        })
+        w.map(|w| NounPhrase { adjectives: adj.map(parse_word).into_iter().collect(), ..NounPhrase::of(parse_word(w), number) })
     };
+    let mut obliques = Vec::new();
+    for o in &more.obliques {
+        let (relation, rest) = o
+            .split_once('=')
+            .ok_or_else(|| Error::Config(format!("--oblique `{o}`: write relation=noun (loc=muru:river)")))?;
+        let (noun, adp) = match rest.split_once('@') {
+            Some((n, a)) => (n, Some(parse_word(a))),
+            None => (rest, None),
+        };
+        obliques.push(Oblique { relation: relation.trim().to_lowercase(), np: NounPhrase::of(parse_word(noun), "sg"), adposition: adp });
+    }
+    let mut subject_np = np(subject, subject_number, subject_adj);
+    if let (Some(s), Some(p)) = (subject_np.as_mut(), more.subject_possessor.as_deref()) {
+        s.possessor = Some(Box::new(NounPhrase::of(parse_word(p), "sg")));
+    }
 
     let clause = Clause {
-        subject: np(subject, subject_number, subject_adj),
+        subject: subject_np,
         verb: verb.map(parse_word),
         verb_person: subject_person.to_string(),
         object: np(object, object_number, object_adj),
+        indirect_object: more.indirect.as_deref().map(|w| NounPhrase::of(parse_word(w), "sg")),
+        obliques,
+        tense: more.tense.clone(),
+        aspect: more.aspect.clone(),
+        mood: more.mood.clone(),
+        evidential: more.evidential.clone(),
         noun_paradigm: noun_paradigm.to_string(),
         verb_paradigm: verb_paradigm.to_string(),
         negated: negate,
         negator: negator.map(parse_word),
         question,
         question_particle: q_particle.map(parse_word),
+        ..Default::default()
     };
 
-    let rendered = syntax::assemble(&phon, &morph, &grammar_spec.grammar, &clause);
+    let rendered = syntax::assemble_in(&phon, &morph, &grammar_spec, &clause);
 
     let order = grammar_spec.grammar.get("word_order").map(String::as_str).unwrap_or("svo");
     // The keys `ink.lang.sentence` returns, plus the order and the word pairs.

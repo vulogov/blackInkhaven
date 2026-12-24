@@ -11249,7 +11249,14 @@ impl App {
             self.status = "translate: no paragraph open".into();
             return;
         };
-        let text = doc.textarea.lines().join("\n");
+        let buffer = doc.textarea.lines().join("\n");
+        // 3.26 LP-I — inside a `#lang("kel/lowland")[…]` span, translate the
+        // span's text into the language and variety it names.
+        let span = crate::conlang::span::span_at(&buffer, gloss_card::cursor_byte(doc));
+        let text = match &span {
+            Some(s) => s.inner(&buffer).to_string(),
+            None => crate::conlang::span::unwrap(&buffer),
+        };
         if text.trim().is_empty() {
             self.status = "translate: paragraph is empty".into();
             return;
@@ -11272,67 +11279,65 @@ impl App {
             return;
         };
         let lang_books = self.hierarchy.children_of(Some(lang_root_id));
-        let multiple = lang_books.len() > 1;
-        let Some(lang_book) = lang_books.into_iter().next() else {
-            self.status = "translate: no invented languages defined — \
-                           run `inkhaven language init <name>` first"
-                .into();
-            return;
+        let mut multiple = lang_books.len() > 1;
+        let mut variety_id: Option<String> = None;
+        let lang_book = match &span {
+            Some(s) => {
+                let Some(book) = self.span_language(&s.key) else {
+                    self.status = format!("translate: `#lang(\"{}\")` names no project language", s.key);
+                    return;
+                };
+                multiple = false;
+                variety_id = crate::conlang::span::split_key(&s.key).1.map(str::to_string);
+                book
+            }
+            None => {
+                let Some(book) = lang_books.into_iter().next() else {
+                    self.status = "translate: no invented languages defined — \
+                                   run `inkhaven language init <name>` first"
+                        .into();
+                    return;
+                };
+                book.clone()
+            }
         };
         let language = lang_book.title.clone();
 
-        // Load the engine inputs against the project's open store/hierarchy.
-        // Phonology is optional (inflection/allophony only); the rest default
-        // cleanly so a half-built language still produces a best-effort map.
-        macro_rules! bail {
-            ($e:expr) => {{
-                self.status = format!("translate: {}", $e);
+        // The cached model: phonology, morphology, the whole Grammar chapter,
+        // the gloss index and the varieties, built once per lexicon state.
+        let model = match crate::conlang::model::cached(&self.store, &self.hierarchy, &lang_book) {
+            Ok((m, _)) => m,
+            Err(e) => {
+                self.status = format!("translate: {e}");
                 return;
-            }};
-        }
-        let phon = match crate::cli::language::load_phonology(
-            &self.store,
-            &self.hierarchy,
-            &lang_book,
-        ) {
-            Ok(p) => p.unwrap_or_default(),
-            Err(e) => bail!(e),
+            }
         };
-        let morph = match crate::cli::language::load_morphology(
-            &self.store,
-            &self.hierarchy,
-            &lang_book,
-        ) {
-            Ok(m) => m.unwrap_or_default(),
-            Err(e) => bail!(e),
+        let variety = match variety_id.as_deref() {
+            Some(v) => match model.varieties.get(v) {
+                Some(var) => Some(var),
+                None => {
+                    self.status = format!("translate: {language} has no variety `{v}`");
+                    return;
+                }
+            },
+            None => None,
         };
-        let grammar = match crate::cli::language::load_grammar_spec(
-            &self.store,
-            &self.hierarchy,
-            &lang_book,
-        ) {
-            Ok((spec, _)) => spec.grammar,
-            Err(e) => bail!(e),
-        };
-        let entries = match crate::cli::language::load_dictionary(
-            &self.store,
-            &self.hierarchy,
-            &lang_book,
-        ) {
-            Ok(e) => e,
-            Err(e) => bail!(e),
-        };
+        let source = translate::source::SourceLang::detect(&text, &self.cfg.language);
 
         // Tier 2 (retrieval): layer translation memory over the rule-based
-        // result. A non-empty memory gets a semantic query embedding.
+        // result. A non-empty memory gets a semantic query embedding. A
+        // variety rendering is not what the memory remembers.
         let mem = match translate::memory::TranslationMemory::load(
             &self.layout.root,
             &language,
         ) {
             Ok(m) => m,
-            Err(e) => bail!(e),
+            Err(e) => {
+                self.status = format!("translate: {e}");
+                return;
+            }
         };
-        let query_embedding: Option<Vec<f32>> = if mem.is_empty() {
+        let query_embedding: Option<Vec<f32>> = if mem.is_empty() || variety.is_some() {
             None
         } else {
             self.store
@@ -11340,11 +11345,11 @@ impl App {
                 .ok()
                 .and_then(|mut v| (!v.is_empty()).then(|| v.remove(0)))
         };
-        let t = translate::apply_memory(
-            translate::translate(&phon, &morph, &grammar, &entries, &text),
-            &mem,
-            query_embedding.as_deref(),
-        );
+        let opts = translate::Options { source: Some(source), variety };
+        let mut t = translate::translate_in(model.gloss(), model.phon(), model.morph(), &model.grammar, &text, &opts);
+        if variety.is_none() {
+            t = translate::apply_memory(t, &mem, query_embedding.as_deref());
+        }
         let confidence = t.confidence;
         let target = t.target.clone();
         let trace = crate::cli::language::translation_trace_json(&t);
@@ -11365,11 +11370,14 @@ impl App {
         self.output_selected = 0;
         self.change_focus(Focus::Ai);
         self.right_pane = RightPane::Output;
-        let note = if multiple {
+        let mut note = if multiple {
             format!(" · multiple languages — used {language}")
         } else {
             String::new()
         };
+        if let Some(v) = &variety_id {
+            note.push_str(&format!(" · variety {v}"));
+        }
         let cov = if target.contains('«') { " (some words uncovered)" } else { "" };
         self.status = format!(
             "translated → {language} [{:.0}%]{cov} → Output (^B Tab){note}",

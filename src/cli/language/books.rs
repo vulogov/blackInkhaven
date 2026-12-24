@@ -123,10 +123,10 @@ pub(crate) fn build_example_sentence(
         gloss: e.translation.clone(),
     };
     let clause = Clause {
-        subject: Some(NounPhrase { head: w(subject), number: "sg".into(), adjective: None }),
+        subject: Some(NounPhrase::of(w(subject), "sg")),
         verb: Some(w(verb)),
         verb_person: "3".into(),
-        object: nouns.get(1).map(|o| NounPhrase { head: w(o), number: "sg".into(), adjective: None }),
+        object: nouns.get(1).map(|o| NounPhrase::of(w(o), "sg")),
         noun_paradigm: "noun".into(),
         verb_paradigm: "verb".into(),
         ..Default::default()

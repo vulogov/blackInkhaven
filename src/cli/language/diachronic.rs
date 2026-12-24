@@ -338,6 +338,70 @@ pub(crate) fn derive_lexicon_cmd(project: &Path, language: &str, yes: bool) -> R
     Ok(())
 }
 
+/// 3.26 LP-E — one word as it stood in `at`: its proto form run through the
+/// rules dated by then and re-inflected by its cell, then `variety`'s changes
+/// dated by then. Returns the older form and the notes on it. `rules_pending`:
+/// some rule is not yet in effect (so a missing proto form is worth a note).
+/// Shared with `translate --at` (LP-I).
+pub(crate) fn word_at(
+    model: &crate::conlang::model::LanguageModel,
+    history: &crate::conlang::history::History<'_>,
+    w: &str,
+    at: i64,
+    variety: Option<&crate::conlang::types::variety::Variety>,
+    rules_pending: bool,
+) -> (String, Vec<String>) {
+    use crate::conlang::history::rules_at;
+    let forms = model.forms();
+    let Some(hit) = forms.lookup(w).first() else {
+        return (w.to_string(), vec!["not a word of the lexicon".into()]);
+    };
+    let Some(entry) = model.entries.get(hit.entry) else {
+        return (w.to_string(), Vec::new());
+    };
+    let mut note = Vec::new();
+    let (from, until) = history.entry_dates(entry);
+    if let Some(f) = from.filter(|f| *f > at) {
+        note.push(format!("not attested until {f}"));
+    }
+    if let Some(u) = until.filter(|u| *u < at) {
+        note.push(format!("out of use after {u}"));
+    }
+    let mut then = match history.form_at(entry, at) {
+        Some(root) if hit.cell.is_empty() => root,
+        Some(root) => {
+            // Re-inflect the older root by the same cell.
+            let older = model
+                .morph()
+                .paradigm_for(entry.paradigm.as_deref(), &entry.pos)
+                .and_then(|t| {
+                    crate::conlang::morphology::paradigm::generate(model.phon(), model.morph(), t, &root, &entry.translation)
+                        .into_iter()
+                        .find(|r| r.features == hit.features && !hit.features.is_empty())
+                })
+                .map(|r| r.form);
+            match older {
+                Some(f) => f,
+                None => {
+                    note.push(format!("root then `{root}`; the inflection is not re-derived"));
+                    w.to_string()
+                }
+            }
+        }
+        None => {
+            if rules_pending {
+                note.push("no proto form (proto lexicon or `*etymology`) to derive from".into());
+            }
+            w.to_string()
+        }
+    };
+    if let Some(v) = variety {
+        let changes = rules_at(&v.sound_changes, &history.eras, at);
+        then = crate::conlang::diachronic::apply::derive_form(model.phon(), &changes, &then);
+    }
+    (then, note)
+}
+
 /// 3.26 LP-E — `inkhaven language at <lang> <year> <text>`: the words as they
 /// stood in `year` (a Timeline year or an era name). Each word's proto form —
 /// from the proto language's lexicon, else the entry's `*etymology` — runs
@@ -346,7 +410,7 @@ pub(crate) fn derive_lexicon_cmd(project: &Path, language: &str, yes: bool) -> R
 /// `--variety` adds that variety's changes dated by then.
 pub(crate) fn language_at(project: &Path, language: &str, year: &str, text: &str, variety: Option<&str>, json: bool) -> Result<()> {
     use unicode_segmentation::UnicodeSegmentation;
-    use crate::conlang::history::{History, rules_at};
+    use crate::conlang::history::History;
     let (store, hierarchy, lang_book) = open_lang_book(project, language)?;
     let model = crate::conlang::model::LanguageModel::load(&store, &hierarchy, &lang_book)?;
     let proto_model = model
@@ -382,54 +446,9 @@ pub(crate) fn language_at(project: &Path, language: &str, year: &str, text: &str
         notes.push(format!("the {} variety only arises in {since}", v.id));
     }
 
-    let forms = model.forms();
     let mut rows: Vec<(String, String, String)> = Vec::new();
     for w in text.unicode_words() {
-        let Some(hit) = forms.lookup(w).first() else {
-            rows.push((w.to_string(), w.to_string(), "not a word of the lexicon".into()));
-            continue;
-        };
-        let Some(entry) = model.entries.get(hit.entry) else { continue };
-        let mut note = Vec::new();
-        let (from, until) = history.entry_dates(entry);
-        if let Some(f) = from.filter(|f| *f > at) {
-            note.push(format!("not attested until {f}"));
-        }
-        if let Some(u) = until.filter(|u| *u < at) {
-            note.push(format!("out of use after {u}"));
-        }
-        let mut then = match history.form_at(entry, at) {
-            Some(root) if hit.cell.is_empty() => root,
-            Some(root) => {
-                // Re-inflect the older root by the same cell.
-                let older = model
-                    .morph()
-                    .paradigm_for(entry.paradigm.as_deref(), &entry.pos)
-                    .and_then(|t| {
-                        crate::conlang::morphology::paradigm::generate(model.phon(), model.morph(), t, &root, &entry.translation)
-                            .into_iter()
-                            .find(|r| r.features == hit.features && !hit.features.is_empty())
-                    })
-                    .map(|r| r.form);
-                match older {
-                    Some(f) => f,
-                    None => {
-                        note.push(format!("root then `{root}`; the inflection is not re-derived"));
-                        w.to_string()
-                    }
-                }
-            }
-            None => {
-                if !pending.is_empty() {
-                    note.push("no proto form (proto lexicon or `*etymology`) to derive from".into());
-                }
-                w.to_string()
-            }
-        };
-        if let Some(v) = var {
-            let changes = rules_at(&v.sound_changes, &history.eras, at);
-            then = crate::conlang::diachronic::apply::derive_form(model.phon(), &changes, &then);
-        }
+        let (then, note) = word_at(&model, &history, w, at, var, !pending.is_empty());
         rows.push((w.to_string(), then, note.join("; ")));
     }
 

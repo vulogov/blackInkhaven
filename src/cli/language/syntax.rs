@@ -61,6 +61,7 @@ pub(crate) fn relative(
         relativizer: relativizer.map(parse_word),
         noun_paradigm: noun_paradigm.to_string(),
         verb_paradigm: verb_paradigm.to_string(),
+        ..Default::default()
     };
     let head_word = parse_word(head);
     let rendered = syntax::relative_np(&phon, &morph, &grammar_spec.grammar, &head_word, &rc);
@@ -110,11 +111,7 @@ pub(crate) fn coordinate(
                     "--clause `{spec}` needs at least a subject and a verb"
                 )));
             }
-            let np = |t: &str| NounPhrase {
-                head: parse_word(t),
-                number: "sg".into(),
-                adjective: None,
-            };
+            let np = |t: &str| NounPhrase::of(parse_word(t), "sg");
             let c = Clause {
                 subject: Some(np(toks[0])),
                 verb: Some(parse_word(toks[1])),
@@ -162,11 +159,7 @@ pub(crate) fn complement(
     let morph = load_morphology(&store, &hierarchy, &lang_book)?.unwrap_or_default();
     let (grammar_spec, _) = load_grammar_spec(&store, &hierarchy, &lang_book)?;
 
-    let np = |w: &str| NounPhrase {
-        head: parse_word(w),
-        number: "sg".into(),
-        adjective: None,
-    };
+    let np = |w: &str| NounPhrase::of(parse_word(w), "sg");
     let complement_clause = Clause {
         subject: comp_subject.map(np),
         verb: Some(parse_word(comp_verb)),
@@ -185,6 +178,7 @@ pub(crate) fn complement(
         complement: complement_clause,
         noun_paradigm: noun_paradigm.to_string(),
         verb_paradigm: verb_paradigm.to_string(),
+        ..Default::default()
     };
     let rendered = syntax::complement_sentence(&phon, &morph, &grammar_spec.grammar, &cs);
 
