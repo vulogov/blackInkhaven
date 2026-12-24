@@ -350,6 +350,51 @@ inkhaven language grammar Eldar --set alignment=ergative_absolutive
 Answers are validated against the catalog and stored as a `{ grammar: { … } }`
 block in the Grammar chapter; the AI grammar book reads them.
 
+**What the syntax reads (3.26, LANG-PROSE LP-I).** Beside the feature map, the
+same block may declare how the language marks its verbs, which cases it has,
+and where an ergative language is ergative:
+
+```hjson
+{
+  grammar: {
+    word_order: "sov", alignment: "ergative_absolutive",
+    adposition: "postposition", possessive: "genitive", ditransitive: "secundative",
+    np_order: "dem num adj noun"
+  }
+  verb_features: [
+    { feature: "tense", by: "affix" }
+    { feature: "aspect", by: "auxiliary", words: { pfv: "esa" }, paradigm: "aux" }
+    { feature: "evidential", by: "particle", words: { rep: "mi" }, position: "after" }
+  ]
+  cases: [ "erg", "abs", "dat", { id: "loc", spellings: ["locative", "in"] } ]
+  split_ergativity: { by: "aspect", ergative: ["pfv"] }
+  verb_classes: [ { name: "fall", valence: "intransitive", subject: "patient", verbs: ["tasa"] } ]
+}
+```
+
+- `verb_features` names each category the language marks (`tense`, `aspect`,
+  `mood`, `evidential`) and how: `affix` (a cell of the verb's paradigm),
+  `auxiliary` (a separate word; with a `paradigm` it carries the value and the
+  subject agreement in its own cells, and the main verb stays bare) or
+  `particle`. `word` serves every value, `words` one per value; `position` is
+  `before` or `after` the verb (default: after in a verb-final language).
+  A category the language declares but cannot yet spell is marked in the gloss
+  only (`see.PFV`). One it does not declare is still tried as a paradigm cell,
+  silently.
+- `cases` is the language's whole case inventory: a bare id, or an id with the
+  spellings its paradigm cells use. Without it the default set applies (`nom`,
+  `acc`, `erg`, `abs`, `dat`, `gen`, `loc`, `ins`, `com`, `all`, `abl`,
+  `temp`, `agt`, `pat`). With it, a case the language lacks is simply not
+  marked.
+- `split_ergativity` makes an ergative language ergative only for the listed
+  aspects, tenses or agent persons, and accusative elsewhere.
+- A verb class's `subject` (`agent` or `patient`) and `verbs` drive
+  active–stative alignment.
+
+`inkhaven language grammar-check <lang>` flags an unknown category or
+strategy, a word-marked category with no word, a category declared twice, an
+unknown split, and a split on a language that is not ergative.
+
 ## Syntax (sentences)
 
 `inkhaven language sentence <lang>` assembles a clause from its parts and prints
@@ -434,6 +479,47 @@ complementizer (glossed `COMP`). The embedded clause runs through the same engin
 **object** slot, word order positions it correctly: an SVO language prints it
 after the matrix verb (`mi tira ya kira nami patan`), a verb-final language before
 it (`mi ya kira patan nami tira`).
+
+**Wider clauses (3.26, LANG-PROSE LP-I).** The clause gained everything a
+novel's sentences need beyond subject, verb and object:
+
+```
+inkhaven language sentence Eldar --subject kira:bird --verb sola:give \
+    --indirect tiku:child --object pata:stone --tense pst \
+    --oblique loc=muru:river@en:in --subject-possessor tiku:child
+```
+
+- **Verb categories.** `--tense`, `--aspect`, `--mood` and `--evidential`
+  take Leipzig values (`pst`, `fut`, `pfv`, `prog`, `sbjv`, `cond`, `rep`,
+  `infr` …); a cell spelled `past` or `perfective` matches. They are realised
+  as `verb_features` declares, together with subject agreement.
+- **Ditransitives.** The recipient (`--indirect`) is marked by the
+  `ditransitive` feature: `indirective` (the default; dative recipient),
+  `secundative` (the recipient takes the object case, the theme the
+  instrumental) or `double_object` (both take the object case). It sits just
+  before the object.
+- **Obliques.** `--oblique relation=noun[@adposition]` (repeatable) adds a
+  location (`loc`), instrument (`ins`), companion (`com`), direction (`all`,
+  `abl`) or time (`temp`). A case cell of that name marks it if the paradigm
+  has one; otherwise the adposition, before or after the noun by `adposition`
+  (or by head direction when unset); otherwise the gloss only (`river.INS`).
+  `adposition: preposition` / `postposition` prefers the adposition. Obliques
+  sit before a final verb, else at the end.
+- **Possessors.** `possessive: genitive` (the default) puts the possessor in
+  the genitive, before or after the head by `genitive_order`; `affix` marks
+  the head with a `possessor` cell (gloss `.POSS` when it has none) and leaves
+  the possessor bare; `construct` gives the head a `state: construct` cell.
+- **Noun phrases** take any number of adjectives, a numeral and a
+  demonstrative, each agreeing with the head. `np_order` (`"dem num adj
+  noun"`) orders them; without it the `demonstrative_order`, `numeral_order`
+  and `adjective_order` features do, mirror-image after the noun. A relative
+  clause can ride inside any noun phrase.
+- **Alignment** adds `tripartite` (A ergative, S nominative, P accusative),
+  `active_stative` (an agentive S is marked like A, a patientive one, by its
+  verb class, like P) and split ergativity.
+- **The literal line** is in the glosses' language with Leipzig labels, in
+  subject–verb–object order: `bird NEG see.PST child.DAT stone river.LOC`,
+  never an English paraphrase such as *does not see*.
 
 ## Creative text (compose)
 
@@ -1241,6 +1327,63 @@ back (*does the bird not see the stone?*), un-fusing an affixed negator, so
 pool ends with a few of each. Only `do` inverts: *is the bird …* and *can the
 bird …* are questions only with the `?`.
 
+**Five source languages, wider sentences (3.26, LANG-PROSE LP-I).** The
+analyser is now one `SourceAnalyzer` per language: English, Russian, German,
+French and Spanish, all at the same reach. Each knows its articles, pronouns,
+negation (`not`, `не`, `nicht`, `ne … pas`, `no`), auxiliaries, adpositions,
+conjunctions, relativizers, demonstratives, numerals and evidential adverbs,
+and offers lemma candidates for its inflected words (`видит` → `видеть`,
+`gab` → `geben`, `a donné` → `donner`, `dio` → `dar`), which the lexicon
+decides between. So a lexicon glossed in Russian translates Russian text:
+
+```
+inkhaven language translate Eldar "птица дала мальчику камень" --from ru
+inkhaven language translate Eldar "the bird gave the child the stone"
+    → kira solata tikuki patan          (either way)
+```
+
+`--from` names the source; without it, Cyrillic is read as Russian, and
+anything else in the project language when that is German, French or Spanish,
+else English. What the shared pass recovers:
+
+- tense, aspect, mood and evidential from endings and auxiliaries (*saw*,
+  *will see*, *has seen*, *is seeing*, *would*, *reportedly*; `будет`,
+  `hat … gesehen`, `a vu`, `va a ver`), passed into the verb's cell. The
+  unmarked present is passed only to a language that marks tense;
+- a recipient (*gave the child the stone*, *to the child*, `dem Kind`,
+  `à l'enfant`, `al niño`, a Russian dative) and oblique phrases by their
+  adposition (*in*, *with*, *from*, *during*; `в`, `im`, `dans`, `en` …),
+  marked in the conlang by its case or the lexicon's own adposition;
+- possessors (*the child's bird*, *the bird of the child*, `des`/`von`,
+  `de`, `del`, a Russian genitive);
+- any number of adjectives (before or after the noun), a numeral (which makes
+  the noun plural) and a demonstrative;
+- one relative clause (*the bird that sees the stone sleeps*, *the stone that
+  the bird sees*; `который`, `qui`, `que`, `welcher`), a complement clause
+  after a verb (*I know that …*; `что`, `dass`, `que`), and coordination with
+  *and* / *but*, where a conjunct without a subject shares the first one's.
+  A two-clause sentence is one sentence, not two unrelated ones. Deeper
+  nesting stays the neural tier's question.
+
+The relativizer, complementizer, conjunction and adpositions are the
+lexicon's own function words (found by the source word, or by `that`, `and`,
+`in` …); without one, the join is left unmarked rather than invented.
+
+The output shows the target, the interlinear words, the literal line in
+Leipzig labels, and the **free translation**, which is the source sentence as
+written, labelled in the project language (`перевод`, `Übersetzung`,
+`traduction`, `traducción`).
+
+**Into a variety, and into the past.** `--variety <id>` renders the assembled
+sentence in a variety: its own words for a concept (suppletive, so its sound
+changes leave them alone) and its sound changes over every other word.
+`--at <year|era>` (LP-E) then rewrites each word as it stood then, re-inflected
+by its cell, with the variety's changes dated by then; the notes say what was
+not yet attested. Translation memory is skipped for both, since it remembers
+the present base language. In the editor, `Ctrl+B D` inside a
+`#lang("kel/lowland")[…]` span translates the span's text into that language
+and variety.
+
 ### Translation memory (Tier 2 — retrieval; LANG-3 Amendment A1)
 
 Tier 2 layers a **translation memory** over the rule-based result rather than a
@@ -1308,6 +1451,12 @@ cosine) — a healthy language scores well above 0.7. **Coverage** is the fracti
 the lexicon can fully translate (the same maturity signal as `corpus`). The eval
 measures the rule-based engine (not the memory, which would echo confirmed pairs);
 scriptable as `lang.eval`.
+
+`--from <lang>` evaluates a test set written in Russian, German, French or
+Spanish, and `--variety <id>` measures coverage in a variety. The round trip
+reads the base language back into English, so it is scored only for English
+sources without a variety. The bundled pool now ends with tense, ditransitive,
+oblique, possessive, relative, complement and coordinate cases (LP-I).
 
 ### Shipping a translation pack (LANG-3 P3)
 
@@ -1480,7 +1629,7 @@ Every `inkhaven language` subcommand, one line each, generated from the CLI's ow
 
 - `paradigm` — Generate the full paradigm of a root: apply a paradigm template's morpheme sequence (from the `Morphology` chapter) to the root, run the language's allophony across the affix boundaries, and print the surface form + Leipzig gloss for every cell · `--json`
 - `agree` — Apply **agreement** (concord): inflect a dependent word (an adjective, a verb) to agree with the grammatical features of its head (its noun, its subject)
-- `sentence` — Assemble a **sentence** from a subject, verb, and object · `--json`
+- `sentence` — Assemble a **sentence** from a subject, verb, and object · `--tense`, `--aspect`, `--mood`, `--evidential`, `--indirect`, `--oblique`, `--subject-possessor`, `--json`
 - `relative` — Build a noun phrase with a **relative clause** ("the bird that sees the stone"), obeying the `relative_clause` typology (prenominal vs postnominal)
 - `complement` — Build a sentence with a **complement clause**: a whole clause serving as the object of a matrix verb of speech or cognition ("I know that the bird sees the stone")
 - `coordinate` — **coordinate** noun phrases or clauses with a conjunction ("the bird and the stone", "the bird sees and the river falls")
@@ -1521,11 +1670,11 @@ Every `inkhaven language` subcommand, one line each, generated from the CLI's ow
 - `concordance` — A KWIC concordance of a word across the stored texts: every occurrence with its context · `--json`
 - `collocations` — The collocates of a word: the neighbours that fall within its window across the stored texts, ranked by co-occurrence and scored by PMI (a distinctive collocate outranks a merely-frequent word) · `--json`
 - `corpus` — Generate a **synthetic corpus**: translate an English source pool with the RBMT and keep the sentences the language fully covers, seeding the translation memory (Amendment A1) · `--json`
-- `eval` — **evaluate** translation quality without a human reference (Amendment A1 / RFC §8.8): *round-trip* semantic similarity (translate then reverse, compared to the source by embedding cosine) and *coverage* (the fraction of the test set the lexicon fully translates) · `--json`
+- `eval` — **evaluate** translation quality without a human reference (Amendment A1 / RFC §8.8): *round-trip* semantic similarity (translate then reverse, compared to the source by embedding cosine) and *coverage* (the fraction of the test set the lexicon fully translates) · `--from`, `--variety`, `--json`
 
 ### Translation
 
-- `translate` — **translate** English into the conlang · `--json`
+- `translate` — **translate** English, Russian, German, French or Spanish into the conlang · `--from`, `--variety`, `--at`, `--trace`, `--json`
 - `reverse` — **reverse** a conlang sentence back into English (Tier 1 RBMT) · `--json`
 - `cross` — **cross-translate** one conlang into another by pivoting through English (reverse the source, then translate into the target) · `--json`
 - `remember` — **remember** a confirmed English→conlang translation (the correction loop, Amendment A1)

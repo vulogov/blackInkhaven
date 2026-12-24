@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | **Proposed 2026-12-22 for 3.26.0** · phases LP-A … LP-I (LP-H and LP-I added 2026-12-22, which deepen the engine) (**LP-A built 2026-12-22**, `87d70b49`; **LP-B built 2026-12-22**, `a1d94acb`; **LP-C built 2026-12-22**, `e28a6bf6`; **LP-D built 2026-12-22**, `e54cd452`; **LP-E built 2026-12-22**, `2ce75850`; **LP-F built 2026-12-23**, `507414cd`; **LP-G built 2026-12-23**, `3045f65a`; **LP-H built 2026-12-23**, `90bb566c`) · decisions D1–D8 **confirmed 2026-12-22** (all as proposed; D8, one track A–I for 3.26) |
+| **Status** | **Proposed 2026-12-22 for 3.26.0** · phases LP-A … LP-I (LP-H and LP-I added 2026-12-22, which deepen the engine) (**LP-A built 2026-12-22**, `87d70b49`; **LP-B built 2026-12-22**, `a1d94acb`; **LP-C built 2026-12-22**, `e28a6bf6`; **LP-D built 2026-12-22**, `e54cd452`; **LP-E built 2026-12-22**, `2ce75850`; **LP-F built 2026-12-23**, `507414cd`; **LP-G built 2026-12-23**, `3045f65a`; **LP-H built 2026-12-23**, `90bb566c`; **LP-I built 2026-12-23**, `87feaccc`; track complete) · decisions D1–D8 **confirmed 2026-12-22** (all as proposed; D8, one track A–I for 3.26) |
 | **Builds on** | LANG-1 (the ConLang suite: phonology, morphology, lexicon, Oracle, writing systems), LANG-2 (varieties, contact), LANG-3 (Tier-1 RBMT + translation memory), LANG-IMPROVE-1 (cached `LanguageModel`, multi-segment rules), LING-1 (the `inkhaven linguistic` companion, the Inner Linguist chat), TIMELINE (calendar, `linked_paragraphs`), RESRCH-ANSWER (`/anachronism` dating) |
 | **Theme** | The conlang suite is broad, with 104 `language` verbs, but it lives beside the manuscript, not in it. A conlang word in a chapter is checked only for phonotactics and only when the paragraph already contains a listed word. It cannot be glossed where it stands or typed in its script in the editor. It has no history the Timeline can check, and a passage cannot say which language it is in. The companion's chat says forms it never verifies. LANG-PROSE brings the language into the prose: the word under the cursor explains itself, an impossible inflection is flagged with the nearest real one, a passage carries its language through to the export, a scene dated before a sound change hears the older form, and the Inner Linguist checks what it says. Behind it, the engine itself deepens: rules in features, stress and tone as real phonology, an analyser that reads morphology instead of guessing it, and syntax and translation wide enough for the sentences a novel actually contains. |
 | **New runtime crates** | **none**. Everything reuses `conlang::{parse, oracle, model, features, phonology::rewrite, writing::input, diachronic, variety}`, the Timeline `Calendar` and the existing provider path. No network. The LLM is used only in LP-F, which is the companion chat already. |
@@ -478,6 +478,44 @@
   splits into two unrelated ones. Deeper nesting stays the neural tier's question (LANG-3).
 - **Tests.** `translate eval` gains negated, interrogative, ditransitive, oblique, possessive,
   relative-clause and variety cases, and a round-trip fixture for each source language.
+
+> **LP-I built 2026-12-23** (`87feaccc`). `Clause` gains `tense`, `aspect`,
+> `mood`, `evidential`, `indirect_object`, `obliques` and `verb_number`;
+> `NounPhrase` takes adjectives, a numeral, a demonstrative, a possessor and a
+> relative clause. The Grammar chapter gains `verb_features`, `cases` and
+> `split_ergativity`, and verb classes gain `subject` and `verbs`, all checked
+> by `grammar-check`. Alignment adds tripartite, active–stative and split
+> ergativity; `ditransitive`, `adposition`, `possessive`, `genitive_order` and
+> `np_order` are read. The literal line uses Leipzig labels. `translate/source.rs`
+> holds the `SourceAnalyzer` trait with English, Russian, German, French and
+> Spanish analysers and one shared structuring pass. `translate --from
+> --variety --at`, `eval --from --variety`, the new `sentence` flags, and
+> `Ctrl+B D` in a span. Suite 3603 passed. Deviations:
+> 1. **Polarity** is the existing `negated` flag; no separate field.
+> 2. **Glosses.** The grammatical labels are Leipzig, which are the same in
+>    every language; the lexical glosses are the lexicon's own (so the
+>    project language when the dictionary is written in it). The free
+>    translation is the source sentence as written, labelled in the project
+>    language; no free translation is generated.
+> 3. **Source reach.** Roles are positional subject–verb–object in all five
+>    languages. Articles and endings only break the tie between two bare
+>    objects (`dem Kind`, a Russian dative). Russian object-first order,
+>    German verb-final subordinate clauses and separable verbs, and French and
+>    Spanish object clitics are not read. Lemmas are suffix-stripping
+>    candidates checked against the lexicon, with a small irregular table per
+>    language.
+> 4. **Eval.** The round trip is scored only for English sources without a
+>    variety, since `reverse` reads the base language into English; a
+>    variety or another source reports coverage only. The variety and
+>    per-language cases live in the unit fixtures and the pool.
+> 5. **`--at`** rewrites the translated words after assembly through the same
+>    per-word step as `language at` (`word_at`), not inside the syntax engine.
+>    Translation memory is skipped with `--variety` or `--at`.
+> 6. **Inflection with nothing asked** now takes a featureless cell or the bare
+>    root, not the paradigm's first cell; the secundative theme takes the
+>    instrumental.
+> 7. **`Ctrl+B D` in a span** translates the span's own text (drafted inside
+>    the span) into the span's language and variety.
 
 ## Dependency and cost posture
 - **No new crates, no network.** The feature table, the analyser, the Timeline calendar and
