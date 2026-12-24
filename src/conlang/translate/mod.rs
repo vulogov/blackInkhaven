@@ -481,7 +481,10 @@ fn translate_clause(
     // own suppletive ones.
     if let Some(v) = variety {
         for (w, _) in rendered.words.iter_mut() {
-            if !overridden.iter().any(|o| w.contains(o.as_str())) {
+            // 3.26 (audit C22) — an override protects its own word and its
+            // inflections, not every word that merely contains two letters
+            // of it (`ka` froze `kata`, `aka`, …).
+            if !overridden.iter().any(|o| w == o || (o.chars().count() >= 3 && w.contains(o.as_str()))) {
                 *w = crate::conlang::variety::render_form(phon, v, w);
             }
         }

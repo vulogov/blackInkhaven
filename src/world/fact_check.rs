@@ -218,7 +218,7 @@ fn find_moon_count(s: &str, lang: Lang) -> Option<usize> {
     number_words.sort_by_key(|w| std::cmp::Reverse(w.len()));
     let num_alt = number_words.iter().map(|w| regex::escape(w)).collect::<Vec<_>>().join("|");
     let moon_alt = alternation(lang.moon_words());
-    let re = regex::Regex::new(&format!(r"(?i)(\d+|{num_alt})\s+({moon_alt})")).ok()?;
+    let re = cached_regex(format!(r"(?i)(\d+|{num_alt})\s+({moon_alt})\b"))?;
     let caps = re.captures(s)?;
     let w = caps.get(1)?.as_str().to_lowercase();
     if both.iter().any(|b| b.to_lowercase() == w) {
@@ -582,10 +582,11 @@ fn climate_conflict(zone: &str, weather: Weather) -> bool {
 fn find_population(s: &str, lang: Lang) -> Option<f32> {
     let thousand = alternation(lang.thousand_words());
     let million = alternation(lang.million_words());
-    let re = regex::Regex::new(&format!(
-        r"(?i)(\d[\d,. ]*\d|\d)\s*({thousand}|{million})?"
-    ))
-    .ok()?;
+    // 3.26 (audit C20) — a separator joins digits only as a thousands group
+    // (`3,000`, `3 000`): `In 1847, 3 thousand …` read as 18 473 thousand.
+    let re = cached_regex(format!(
+        r"(?i)(\d{{1,3}}(?:[, ]\d{{3}})+|\d+(?:\.\d+)?)(?:\s*({thousand}|{million})\b)?"
+    ))?;
     let mut best: Option<f32> = None;
     for caps in re.captures_iter(s) {
         let raw = caps.get(1)?.as_str().replace([',', ' '], "");
@@ -700,13 +701,30 @@ fn emit_finding_impl(f: &Finding, source: Option<uuid::Uuid>, timeline: bool) {
     crate::pane::output::emit(&msg);
 }
 
+/// 3.26 (audit P6) — these patterns are rebuilt per sentence but depend only
+/// on the language: compile each distinct pattern once per process.
+fn cached_regex(pattern: String) -> Option<regex::Regex> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<String, regex::Regex>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(re) = map.get(&pattern) {
+        return Some(re.clone());
+    }
+    let re = regex::Regex::new(&pattern).ok()?;
+    map.insert(pattern, re.clone());
+    Some(re)
+}
+
 /// Extract a distance from a sentence, normalised to km, using the language's
 /// units (km / miles / leagues + their translations).
 fn find_distance_km(s: &str, lang: Lang) -> Option<f32> {
     let groups = lang.distance_units();
     let all: Vec<&str> = groups.iter().flat_map(|(us, _)| us.iter().copied()).collect();
     let alt = alternation(&all);
-    let re = regex::Regex::new(&format!(r"(?i)(\d+(?:[.,]\d+)?)\s*({alt})")).ok()?;
+    // 3.26 (audit C20) — `\b`: `90 minutes` is not 90 miles.
+    let re = cached_regex(format!(r"(?i)(\d+(?:[.,]\d+)?)\s*({alt})\b"))?;
     let caps = re.captures(s)?;
     let n: f32 = caps.get(1)?.as_str().replace(',', ".").parse().ok()?;
     let unit = caps.get(2)?.as_str().to_lowercase();
@@ -726,7 +744,7 @@ fn find_duration_days(s: &str, lang: Lang) -> Option<f32> {
     let day_week: Vec<&str> =
         lang.day_words().iter().chain(lang.week_words()).copied().collect();
     let unit_alt = alternation(&day_week);
-    let re = regex::Regex::new(&format!(r"(?i)(\d+|{num_alt})\s+({unit_alt})")).ok()?;
+    let re = cached_regex(format!(r"(?i)(\d+|{num_alt})\s+({unit_alt})\b"))?;
     let caps = re.captures(s)?;
     let n = word_to_number(caps.get(1)?.as_str(), lang)?;
     let unit = caps.get(2)?.as_str().to_lowercase();
@@ -746,6 +764,15 @@ fn word_to_number(w: &str, lang: Lang) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn neighbouring_numbers_and_unit_prefixes_are_not_misread() {
+        // 3.26 (audit C20)
+        assert_eq!(find_population("In 1847, 3 thousand people lived in Rome", Lang::En), Some(3000.0));
+        assert_eq!(find_population("a city of 12,000 souls", Lang::En), Some(12000.0));
+        assert_eq!(find_distance_km("it took 90 minutes", Lang::En), None);
+        assert!(find_distance_km("90 miles away", Lang::En).is_some_and(|k| (k - 144.8).abs() < 1.0));
+    }
 
     fn empty_ledger() -> MagicLedger {
         MagicLedger::default()

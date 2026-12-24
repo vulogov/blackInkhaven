@@ -136,8 +136,8 @@ fn bootstrap(
         Ok(raw) => raw,
         Err(e) => {
             eprintln!();
-            eprintln!("inference error: {e}");
-            return Ok(());
+            // 3.26 (audit C21) — a failed run exits non-zero.
+            return Err(crate::error::Error::Store(format!("inference error: {e}")));
         }
     };
     eprintln!();
@@ -149,7 +149,7 @@ fn bootstrap(
             eprintln!("---- raw response ----");
             eprintln!("{raw}");
             eprintln!("---- end ----");
-            return Ok(());
+            return Err(crate::error::Error::Store(format!("could not parse model response: {why}")));
         }
     };
 

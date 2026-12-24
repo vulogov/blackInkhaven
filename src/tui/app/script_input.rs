@@ -70,6 +70,9 @@ impl App {
         let buffer = doc.textarea.lines().join("\n");
         let at = super::gloss_card::cursor_byte(doc);
         let span = crate::conlang::span::span_at(&buffer, at)
+            // 3.26 (audit C22) — on the head or just past `]` is not inside:
+            // committed glyphs would land outside the span.
+            .filter(|s| s.inner_start <= at && at <= s.inner_end)
             .ok_or("put the cursor inside a #lang(\"…\")[…] span")?;
         let book = self
             .span_language(&span.key)

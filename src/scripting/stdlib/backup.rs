@@ -108,6 +108,13 @@ fn do_make(vm: &mut VM) -> Result<&mut VM> {
     // against the project root, so a non-canonical root would fail.
     let root = std::fs::canonicalize(store.project_root())
         .map_err(|e| anyhow!("{tag}: canonicalize project root: {e}"))?;
+    // 3.26 (audit C25) — flush the vector index and checkpoint DuckDB first,
+    // as the TUI's manual backup does: copying a live WAL captured a
+    // mid-write store.
+    store
+        .sync()
+        .and_then(|_| store.checkpoint())
+        .map_err(|e| anyhow!("{tag}: flush the store before backing up: {e}"))?;
     let out = crate::store::default_user_backup_dir(&root);
     let skip = crate::cli::backup::skip_dirs_for(&root, &out);
     let archive = crate::backup::create_backup(&root, &out, &skip, None)

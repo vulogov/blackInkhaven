@@ -150,11 +150,20 @@ pub fn fact_check(
             eprintln!("timeline checks need --paragraph <id> (a linked paragraph), not --text");
         }
     }
+    let mut slow_failed = false;
     if slow {
         match run_slow_track(project, &prose, def.as_ref(), &ledger, &places, &moons, &minerals, &findings, max_cost, force) {
             Ok(mut slow_findings) => findings.append(&mut slow_findings),
-            Err(e) => eprintln!("slow track skipped: {e}"),
+            Err(e) => {
+                eprintln!("slow track skipped: {e}");
+                slow_failed = true;
+            }
         }
+    }
+    // 3.26 (audit C21) — `--slow` was asked for and did not run: no ✓, and a
+    // non-zero exit.
+    if findings.is_empty() && slow_failed {
+        return Err(crate::error::Error::Store("the slow track failed; only the fast checks ran (no issues there)".into()));
     }
     if findings.is_empty() {
         println!("✓ no issues found");

@@ -68,16 +68,23 @@ pub fn write(target: &Path, body: &[u8]) -> std::io::Result<()> {
     };
     let tmp = parent.join(tmp_name);
 
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(&tmp)?;
-    f.write_all(body)?;
-    f.sync_all()?;
-    drop(f);
-
-    std::fs::rename(&tmp, target)?;
+    // 3.26 (audit C25) — a failed write, sync or rename removes its own
+    // uniquely named temp file instead of leaving it behind.
+    let staged = (|| -> std::io::Result<()> {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&tmp)?;
+        f.write_all(body)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, target)
+    })();
+    if let Err(e) = staged {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
 
     #[cfg(unix)]
     {

@@ -34787,7 +34787,8 @@ impl App {
         timeout_ms: i64,
     ) -> std::result::Result<Option<String>, String> {
         self.ink_ai_send(prompt)?;
-        let timeout = std::time::Duration::from_millis(timeout_ms.max(0) as u64);
+        // 3.26 (audit C8) — this blocks the UI thread: at most five minutes.
+        let timeout = std::time::Duration::from_millis(timeout_ms.clamp(0, 300_000) as u64);
         let started = std::time::Instant::now();
         loop {
             // Pull whatever's accumulated in the stream channel.
@@ -34821,11 +34822,28 @@ impl App {
         // Borrow the existing input-driven path: pre-load
         // `ai_input` then call `start_inference`. Same code
         // path the AI prompt input field uses.
+        // 3.26 (audit C8) — `start_inference` can decline silently (a graph
+        // walk running, an unknown `/prompt`, no provider, no selection) and
+        // leave the PREVIOUS inference in place, whose `Done` a blocking
+        // caller then returned as this prompt's answer. Refuse while one is
+        // streaming, and fail unless a new inference actually started.
+        if self.inference.as_ref().is_some_and(|i| matches!(i.status, InferenceStatus::Streaming)) {
+            return Err("an AI request is already streaming".into());
+        }
+        let before = self.inference.as_ref().map(|i| i.started_at);
         self.ai_input.clear();
         for c in prompt.chars() {
             self.ai_input.insert_char(c);
         }
         self.start_inference();
+        let after = self.inference.as_ref().map(|i| i.started_at);
+        if after.is_none() || after == before {
+            return Err(if self.status.is_empty() {
+                "the AI request did not start".into()
+            } else {
+                format!("the AI request did not start: {}", self.status)
+            });
+        }
         Ok(())
     }
 
