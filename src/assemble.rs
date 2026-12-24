@@ -92,6 +92,14 @@ pub fn assemble_book(
     // chapters, paragraphs, or PDFs from previous runs don't linger
     // and confuse a follow-up `typst compile`.
     if out_book.exists() {
+        // 3.26 (audit S3) — never wipe the manuscript, the store or a
+        // directory that holds the project, whatever the config says.
+        if let Some(why) = crate::store::artefacts_root_conflict(layout, &out_book, false) {
+            return Err(Error::Config(format!(
+                "refusing to clear the build directory {}: {why}",
+                out_book.display()
+            )));
+        }
         std::fs::remove_dir_all(&out_book).map_err(Error::Io)?;
     }
     std::fs::create_dir_all(&out_book_subtree).map_err(Error::Io)?;

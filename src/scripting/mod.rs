@@ -243,8 +243,8 @@ pub fn init_adam_with(hierarchy: Option<&crate::store::hierarchy::Hierarchy>) ->
             tracing::warn!(
                 target: "inkhaven::security",
                 "scripting.bootstrap NOT run — trust_decision is not \"trust\". \
-                 Create `<project>/.inkhaven/trust` (marker line `trust`) or set \
-                 `scripting.trust_decision: \"trust\"` in inkhaven.hjson if you \
+                 Run `inkhaven trust --grant` (or set `scripting.trust_decision: \
+                 \"trust\"` in ~/.config/inkhaven/config.hjson) if you \
                  authored / audited this project."
             );
         }
@@ -264,7 +264,7 @@ pub fn init_adam_with(hierarchy: Option<&crate::store::hierarchy::Hierarchy>) ->
 ///
 /// 1.2.15+ Phase S.6 (H1) — scripts are gated by
 /// the project-trust decision (`scripting.
-/// trust_decision` + `<project>/.inkhaven/trust`
+/// trust_decision` + the author's trust store (`inkhaven trust --grant`)
 /// file).  Opening an untrusted project no longer
 /// silently runs arbitrary Bund code.
 /// Returns whether any script was evaluated.
@@ -309,10 +309,8 @@ fn load_store_scripts(bund: &mut Bund, snapshot: Option<&crate::store::hierarchy
         TrustOutcome::PendingOptIn => {
             tracing::warn!(
                 target: "inkhaven::security",
-                "{} script(s) pending opt-in.  Create `<project>/.inkhaven/trust` \
-                 (with the marker line `trust`) to enable, or set \
-                 `scripting.trust_decision: \"trust\"` in inkhaven.hjson if you \
-                 authored / audited these scripts.",
+                "{} script(s) pending opt-in.  Run `inkhaven trust --grant` \
+                 to enable if you authored / audited these scripts.",
                 script_count,
             );
             return false;
@@ -373,7 +371,7 @@ pub(crate) enum TrustOutcome {
 
 /// 3.23 (audit S2) — the one-line form of [`trust_decision`] for callers that
 /// hold a project root and want "may project-authored Bund run right now?":
-/// the active policy's `trust_decision` plus the `.inkhaven/trust` marker.
+/// the active policy's `trust_decision` plus the author's trust store.
 /// Used by the editor before it evaluates a `bund:` snippet, whose program
 /// comes from the project's `inkhaven.hjson`.
 pub(crate) fn scripts_trusted_for(project_root: &std::path::Path) -> bool {
@@ -384,7 +382,7 @@ pub(crate) fn scripts_trusted_for(project_root: &std::path::Path) -> bool {
 /// Decide whether to auto-load scripts in this
 /// project.  HJSON `trust_decision` is the
 /// override; absent or `"ask"` falls back to the
-/// `.inkhaven/trust` file marker.
+/// author's trust store (`crate::project_trust`).
 pub(crate) fn trust_decision(policy: &Policy, project_root: &std::path::Path) -> TrustOutcome {
     match policy.trust_decision.trim().to_lowercase().as_str() {
         "trust" => TrustOutcome::Trusted,
@@ -409,13 +407,11 @@ pub(crate) fn trust_decision(policy: &Policy, project_root: &std::path::Path) ->
     }
 }
 
-/// Read `<project>/.inkhaven/trust`.  Returns true
-/// when the file exists AND contains the marker
-/// line `trust` (case-insensitive).  Any other
-/// state is "not trusted".
+/// Ask the author's trust store (3.26 S1; was `<project>/.inkhaven/trust`).  Returns true
+/// only for a project the author granted; anything shipped inside the
+/// project is ignored.
 fn read_trust_file(project_root: &std::path::Path) -> bool {
-    // 3.23 — one marker, one reader: the same file now also lifts the
-    // config trust boundary (`crate::project_trust`).
+    // One reader: the same answer also lifts the config trust boundary.
     crate::project_trust::is_trusted(project_root)
 }
 
@@ -465,8 +461,7 @@ mod trust_tests {
     fn explicit_deny_in_hjson_overrides_file() {
         let dir = temp_dir("explicit-deny");
         // Even with the trust file present, deny wins.
-        std::fs::create_dir_all(dir.join(".inkhaven")).unwrap();
-        std::fs::write(dir.join(".inkhaven/trust"), b"trust\n").unwrap();
+        crate::project_trust::grant(&dir).unwrap();
         let policy = Policy {
             trust_decision: "deny".into(),
             ..Policy::default()
@@ -489,18 +484,19 @@ mod trust_tests {
     #[test]
     fn ask_with_trust_file_marker_is_trusted() {
         let dir = temp_dir("ask-with-marker");
-        std::fs::create_dir_all(dir.join(".inkhaven")).unwrap();
-        std::fs::write(dir.join(".inkhaven/trust"), b"trust\n").unwrap();
+        crate::project_trust::grant(&dir).unwrap();
         let policy = Policy::default();
         assert_eq!(trust_decision(&policy, &dir), TrustOutcome::Trusted);
+        crate::project_trust::revoke(&dir).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn trust_file_without_marker_does_not_grant_trust() {
+    fn in_project_marker_does_not_grant_trust() {
+        // 3.26 (audit S1): a marker shipped inside the project is not trust.
         let dir = temp_dir("no-marker");
         std::fs::create_dir_all(dir.join(".inkhaven")).unwrap();
-        std::fs::write(dir.join(".inkhaven/trust"), b"some other content\n").unwrap();
+        std::fs::write(dir.join(".inkhaven/trust"), b"trust\n").unwrap();
         let policy = Policy::default();
         assert_eq!(
             trust_decision(&policy, &dir),
@@ -520,16 +516,6 @@ mod trust_tests {
             trust_decision(&policy, &dir),
             TrustOutcome::PendingOptIn
         );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn case_insensitive_marker_match() {
-        let dir = temp_dir("case");
-        std::fs::create_dir_all(dir.join(".inkhaven")).unwrap();
-        std::fs::write(dir.join(".inkhaven/trust"), b"  TRUST\n").unwrap();
-        let policy = Policy::default();
-        assert_eq!(trust_decision(&policy, &dir), TrustOutcome::Trusted);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

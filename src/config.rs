@@ -3294,6 +3294,10 @@ impl Default for HierarchyConfig {
 }
 
 impl Config {
+    /// Parse one HJSON file as-is — **no trust boundary, no global layers**.
+    /// Never point it at a project's `inkhaven.hjson` (use
+    /// [`Config::load_layered`]): a raw load honours the privileged keys an
+    /// untrusted project may not set (3.26 audit S2).
     pub fn load(path: &Path) -> crate::error::Result<Self> {
         let raw = std::fs::read_to_string(path).map_err(crate::error::Error::Io)?;
         // Guard against deeply-nested HJSON that would stack-overflow the
@@ -3371,7 +3375,7 @@ impl Config {
         // 3.23 trust boundary — an untrusted project may not change the
         // privileged keys (script trust, sandbox width, provider endpoints,
         // spawned binaries, absolute output directories).  Trusted =
-        // `<project>/.inkhaven/trust`; the global layers below are the
+        // `inkhaven trust --grant` (per-user store); the global layers are the
         // author's own and are never filtered.
         let root = project_path.parent().unwrap_or_else(|| Path::new("."));
         let quarantined = if crate::project_trust::is_trusted(root) {
@@ -3457,7 +3461,7 @@ fn merge_value(base: &mut serde_json::Value, overlay: serde_json::Value) {
 /// neither is set (layering is then simply skipped).  This
 /// matches the `~/.config/inkhaven/inkhaven.hjson`
 /// convention already documented for provider API keys.
-fn global_config_dir() -> Option<PathBuf> {
+pub(crate) fn global_config_dir() -> Option<PathBuf> {
     if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
         if !xdg.is_empty() {
             return Some(PathBuf::from(xdg).join("inkhaven"));

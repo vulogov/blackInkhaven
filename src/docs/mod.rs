@@ -71,6 +71,12 @@ pub fn extract_verifiable(body: &str) -> Vec<CodeBlock> {
     out
 }
 
+/// POSIX single-quote `s` for `sh -c` (a temp dir with a space or a quote
+/// in it stays one word).
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
 static TEMP_SEQ: AtomicUsize = AtomicUsize::new(0);
 
 /// Run one block through its configured runner. Never panics; degrades to
@@ -81,7 +87,14 @@ pub fn run_block(block: &CodeBlock, cfg: &DocsVerifyConfig) -> VerifyOutcome {
     let Some(cmd_tmpl) = cfg.runners.get(&block.lang) else {
         return VerifyOutcome::Skipped { reason: format!("no runner configured for `{}`", block.lang) };
     };
-    let ext = cfg.extensions.get(&block.lang).map(String::as_str).unwrap_or("txt");
+    // 3.26 (audit S5) — the extension becomes part of a path pasted into
+    // `sh -c`: only a short alphanumeric one is accepted.
+    let ext = cfg
+        .extensions
+        .get(&block.lang)
+        .map(String::as_str)
+        .filter(|e| !e.is_empty() && e.len() <= 10 && e.chars().all(|c| c.is_ascii_alphanumeric() || c == '+'))
+        .unwrap_or("txt");
     let dir = std::env::temp_dir();
     let stem = format!("inkhaven-tdoc-{}-{}", std::process::id(), TEMP_SEQ.fetch_add(1, Ordering::Relaxed));
     let code_path: PathBuf = dir.join(format!("{stem}.{ext}"));
@@ -91,8 +104,8 @@ pub fn run_block(block: &CodeBlock, cfg: &DocsVerifyConfig) -> VerifyOutcome {
         return VerifyOutcome::Errored { reason: format!("write temp file: {e}") };
     }
     let cmd = cmd_tmpl
-        .replace("{file}", &code_path.to_string_lossy())
-        .replace("{dir}", &dir.to_string_lossy());
+        .replace("{file}", &sh_quote(&code_path.to_string_lossy()))
+        .replace("{dir}", &sh_quote(&dir.to_string_lossy()));
 
     // Redirect stdout+stderr to a file (not a pipe) so a chatty runner can't
     // deadlock the poll loop below.

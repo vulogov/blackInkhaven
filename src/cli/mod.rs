@@ -696,24 +696,25 @@ pub enum Command {
         min_count: usize,
     },
 
-    /// 3.23 — the project trust boundary. Without flags, report
-    /// whether this project is trusted (`<project>/.inkhaven/trust`)
-    /// and list the privileged `inkhaven.hjson` keys the loader is
-    /// ignoring because it is not: script trust and sandbox width,
-    /// provider `base_url` / `api_key_env`, docs-verify runners, TTS
-    /// binaries, absolute artefact and backup directories. `--grant`
-    /// writes the marker after you have audited the config and the
-    /// Scripts book; `--revoke` removes it. The same marker gates
-    /// Bund script auto-load.
     /// 3.24 RESRCH-ANSWER — print the curated anachronism term list
     /// (`term`, earliest year) that `/anachronism` dates prose against, plus a
     /// project's `anachronism.hjson` extras and allowances when run inside one.
     AnachronismList,
+    /// 3.23 — the project trust boundary. Without flags, report
+    /// whether this project is trusted and list the privileged
+    /// `inkhaven.hjson` keys the loader is ignoring because it is not:
+    /// script trust and sandbox width, provider `base_url` /
+    /// `api_key_env`, docs-verify runners and extensions, TTS binaries,
+    /// artefact and backup directories. `--grant` records trust after you
+    /// have audited the config and the Scripts book; `--revoke` removes
+    /// it. The same answer gates Bund script auto-load. Since 3.26 trust
+    /// is kept in `~/.config/inkhaven/trusted-projects.json`, never inside
+    /// the project, so a cloned or unzipped project cannot arrive trusted.
     Trust {
-        /// Trust this project: write `.inkhaven/trust`.
+        /// Trust this project (recorded in your own config dir).
         #[arg(long, conflicts_with = "revoke")]
         grant: bool,
-        /// Withdraw trust: remove `.inkhaven/trust`.
+        /// Withdraw trust.
         #[arg(long)]
         revoke: bool,
     },

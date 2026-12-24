@@ -442,7 +442,9 @@ impl App {
 fn build_ai_runtime(project_root: &Path) -> Option<AiRuntime> {
     let cfg_path = project_root.join("inkhaven.hjson");
     let cfg = if cfg_path.exists() {
-        Config::load(&cfg_path).ok()?
+        // 3.26 (audit S2) — layered load: an untrusted project may not choose
+        // the endpoint or the env secret sent to it.
+        Config::load_layered(&cfg_path).ok()?
     } else {
         // No inkhaven.hjson — use defaults.  Default
         // provider is whatever Config::default()
