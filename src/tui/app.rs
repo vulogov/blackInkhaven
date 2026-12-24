@@ -539,6 +539,9 @@ pub fn run(project: &Path) -> Result<()> {
     app.tts_speak_greeting();
 
     let result = app.run(&mut terminal);
+    // 3.26 (audit C1) — the loop ended on an error: write every dirty buffer
+    // to its `.inkhaven-rescue` file before anything else can lose it.
+    let rescued = if result.is_err() { app.rescue_dirty_buffers() } else { Vec::new() };
 
     // 1.2.9+: TTS goodbye fires after the main loop
     // returns but BEFORE shutdown_flush + terminal
@@ -581,6 +584,12 @@ pub fn run(project: &Path) -> Result<()> {
     // main(), but doesn't try to "restore" a terminal
     // that's already cooked.
     crate::crash::set_terminal_restore(None);
+    for (rescue, err) in &rescued {
+        match err {
+            None => eprintln!("inkhaven: unsaved buffer kept in {rescue} (restore with `inkhaven recover`)"),
+            Some(e) => eprintln!("inkhaven: could not write rescue file {rescue}: {e}"),
+        }
+    }
 
     result
 }
@@ -2353,6 +2362,10 @@ pub(crate) struct App {
     /// `self.opened`; routing happens via a swap performed at
     /// the key-dispatch + save boundaries.
     secondary_focused: bool,
+    /// 3.26 (audit C2) — true while `opened` and `secondary` are swapped
+    /// for a right-pane key; a pin made then must target the real right
+    /// pane (`opened` at that moment), not the hidden left one.
+    panes_swapped: bool,
     /// R1 — set whenever observable state changes (input handled, resize, a tick
     /// that mutated the view). The main loop only calls `terminal.draw` when this
     /// is set, an animation is live, or a ~1s backstop expires — so an idle editor
@@ -4122,6 +4135,7 @@ impl App {
             opened: None,
             secondary: None,
             secondary_focused: false,
+            panes_swapped: false,
             needs_redraw: true,
             split_view: false,
             similar_mode: false,
@@ -4616,14 +4630,19 @@ impl App {
         }
         match self.focus {
             Focus::Editor => {
-                if self.opened.as_ref().is_some_and(|d| d.read_only) {
+                // 3.26 (audit C5) — paste into the focused pane, like a key.
+                let doc = if self.secondary_focused && self.secondary.is_some() {
+                    self.secondary.as_mut()
+                } else {
+                    self.opened.as_mut()
+                };
+                let Some(doc) = doc else { return };
+                if doc.read_only {
                     self.status = "read-only buffer: paste ignored".into();
                     return;
                 }
-                if let Some(doc) = self.opened.as_mut() {
-                    doc.textarea.insert_str(&text);
-                    doc.dirty = true;
-                }
+                doc.textarea.insert_str(&text);
+                doc.dirty = true;
             }
             Focus::Ai | Focus::AiPrompt => self.ai_input.insert_str(&text),
             Focus::SearchBar => self.search_input.insert_str(&text),
@@ -4778,6 +4797,26 @@ impl App {
                 }
             }
         }
+    }
+
+    /// 3.26 (audit C1) — write each dirty pane to its rescue file now
+    /// (the main loop is ending on an error).  Returns `(rescue path,
+    /// error)` per buffer.
+    fn rescue_dirty_buffers(&self) -> Vec<(String, Option<String>)> {
+        let mut mirrors = std::collections::HashMap::new();
+        for doc in [self.opened.as_ref(), self.secondary.as_ref()].into_iter().flatten() {
+            if doc.dirty && !doc.read_only {
+                let (row, col) = doc.textarea.cursor();
+                mirrors.insert(
+                    doc.rel_path.clone(),
+                    crate::crash::DirtyMirror::new(doc.textarea.lines().join("\n"), row, col),
+                );
+            }
+        }
+        crate::crash::rescue::flush_dirty_buffers(Some(&self.layout.root), &mirrors)
+            .into_iter()
+            .map(|o| (o.rescue_path, o.error))
+            .collect()
     }
 
     /// 1.2.15+ Phase R.1 — push the open paragraph's
@@ -6066,7 +6105,9 @@ impl App {
             // that was the wrong buffer. Same swap as `handle_editor_key`.
             if self.secondary_focused && self.secondary.is_some() {
                 std::mem::swap(&mut self.opened, &mut self.secondary);
+                self.panes_swapped = true;
                 let r = self.handle_modal_key(key);
+                self.panes_swapped = false;
                 std::mem::swap(&mut self.opened, &mut self.secondary);
                 return r;
             }
@@ -6321,7 +6362,10 @@ impl App {
         if self.keymap.save.matches(&key)
             && (self.opened.is_some() || self.secondary.is_some())
         {
-            self.save_focused()?;
+            // 3.26 (audit C1) — a failed save must not leave the editor: the
+            // error is already on the status line and the buffer stays dirty.
+            // (`?` here ended `run`, and the unsaved buffer with it.)
+            let _ = self.save_focused();
             return Ok(false);
         }
 
@@ -6738,7 +6782,9 @@ impl App {
     fn handle_editor_key(&mut self, key: KeyEvent) -> Result<bool> {
         if self.secondary_focused && self.secondary.is_some() {
             std::mem::swap(&mut self.opened, &mut self.secondary);
+            self.panes_swapped = true;
             let r = self.handle_editor_key_inner(key);
+            self.panes_swapped = false;
             std::mem::swap(&mut self.opened, &mut self.secondary);
             return r;
         }
@@ -7692,8 +7738,14 @@ impl App {
         // be the one in `opened` (H1). Read-only pins are skipped.
         if self.secondary.as_ref().is_some_and(|d| d.dirty && !d.read_only) {
             if let Some(mut sec) = self.secondary.take() {
-                let _ = self.save_doc(&mut sec);
+                // 3.26 (audit C3) — a right pane that can't be saved blocks
+                // the quit, exactly like the left one below.
+                let saved = self.save_doc(&mut sec);
                 self.secondary = Some(sec);
+                if let Err(e) = saved {
+                    self.status = format!("not quitting: the right pane could not be saved — {e:#}");
+                    return false;
+                }
             }
         }
         if self.opened.as_ref().is_some_and(|d| d.dirty) {
@@ -8466,12 +8518,20 @@ impl App {
             // exit uses.
             if !self.similar_mode {
                 if let Some(mut sec) = self.secondary.take() {
-                    if sec.dirty {
+                    if sec.dirty && !sec.read_only {
                         if let Err(e) = self.save_doc(&mut sec) {
+                            // 3.26 (audit C4) — keep the unsaved pane and the
+                            // split; dropping it here lost the edits.
                             tracing::warn!(
                                 target: "inkhaven::split_view",
                                 "secondary save on exit failed: {e:#}",
                             );
+                            self.secondary = Some(sec);
+                            self.split_view = true;
+                            self.status = format!(
+                                "split view kept open: the right pane could not be saved — {e:#}"
+                            );
+                            return;
                         }
                     }
                 }
@@ -13585,16 +13645,18 @@ impl App {
                 return;
             }
             if let Some(mut sec) = self.secondary.take() {
-                if sec.dirty {
+                if sec.dirty && !sec.read_only {
                     if let Err(e) = self.save_doc(&mut sec) {
+                        // 3.26 (audit C4) — stay in the mode with the pane
+                        // intact; the old path dropped the unsaved buffer.
                         tracing::warn!(
                             target: "inkhaven::view_similar",
                             "secondary save failed: {e:#}",
                         );
+                        self.secondary = Some(sec);
                         self.status = format!(
-                            "view S: exited (secondary save warning: {e:#})"
+                            "view S: still open — the right pane could not be saved: {e:#}"
                         );
-                        self.secondary_focused = false;
                         return;
                     }
                 }
@@ -23231,10 +23293,16 @@ impl App {
         };
         let before_id = pos.and_then(|i| siblings.get(i + 1).map(|n| n.id));
         let abs = node.file.as_ref().map(|rel| self.layout.root.join(rel));
-        let content = abs
-            .as_ref()
-            .and_then(|abs| std::fs::read(abs).ok())
-            .unwrap_or_default();
+        // 3.26 (audit C19) — an open, dirty buffer of this paragraph is what
+        // the author last saw: stash that, not the older text on disk.
+        let live = [self.opened.as_ref(), self.secondary.as_ref()]
+            .into_iter()
+            .flatten()
+            .find(|d| d.id == node.id && d.dirty)
+            .map(|d| d.textarea.lines().join("\n").into_bytes());
+        let content = live.unwrap_or_else(|| {
+            abs.as_ref().and_then(|abs| std::fs::read(abs).ok()).unwrap_or_default()
+        });
         // 3.23 (audit C4) — the comment sidecar goes with the file.
         let comments = abs
             .as_ref()
@@ -31553,7 +31621,17 @@ impl App {
         // Close editor if its open doc was inside the deleted subtree.
         if let Some(doc) = &self.opened {
             if ids.contains(&doc.id) {
+                crate::crash::context().clear_mirror(&doc.rel_path);
                 self.opened = None;
+            }
+        }
+        // 3.26 (audit C19) — and the right pane: left open, its autosave
+        // tried to write the deleted file back.
+        if let Some(doc) = &self.secondary {
+            if ids.contains(&doc.id) {
+                crate::crash::context().clear_mirror(&doc.rel_path);
+                self.secondary = None;
+                self.secondary_focused = false;
             }
         }
 

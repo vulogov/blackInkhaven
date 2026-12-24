@@ -414,6 +414,22 @@ impl super::App {
     /// error, leaves the modal up so the user can
     /// retry or pick a different row.
     pub(super) fn pin_snapshot_to_secondary(&mut self) {
+        // 3.26 (audit C2) — the snapshot replaces the right pane.  With the
+        // right pane focused the panes are swapped here, and the slot written
+        // below would be the left pane: refuse instead.  A right pane with
+        // unsaved edits is saved first, or the pin is refused.
+        if self.panes_swapped {
+            self.status = "snapshot pin: focus the left pane first (Tab) — the snapshot opens on the right".into();
+            return;
+        }
+        if let Some(mut sec) = self.secondary.take() {
+            let kept = if sec.dirty && !sec.read_only { self.save_doc(&mut sec) } else { Ok(()) };
+            self.secondary = Some(sec);
+            if let Err(e) = kept {
+                self.status = format!("snapshot pin refused: the right pane could not be saved — {e}");
+                return;
+            }
+        }
         let (snap_id, when) = match &self.modal {
             Modal::SnapshotPicker {
                 snapshots, cursor, ..
