@@ -693,10 +693,16 @@ pub fn eval(code: &str) -> Result<EvalOutput> {
     let _eval_guard = EvalGuard::enter();
     let mut guard = adam.write();
     // `map(|_| ())` drops the VM borrow the Ok value carries.
-    let evaluated = guard
-        .eval(code)
-        .map(|_| ())
-        .map_err(|e| anyhow!("bund eval failed: {e}"));
+    // 3.26 (audit P11) — isolate a panic in a word, as hooks do: an
+    // interactive eval must not take the editor down with it.
+    let bund_ref = &mut *guard;
+    let evaluated = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crate::crash::suppress_panic_report(|| bund_ref.eval(code).map(|_| ()).map_err(|e| e.to_string()))
+    })) {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) => Err(anyhow!("bund eval failed: {e}")),
+        Err(_) => Err(anyhow!("bund eval panicked (isolated; the editor keeps running)")),
+    };
     let top = guard.vm.stack.pull();
     // 3.22 — nothing survives an eval. A value left over from an earlier
     // Ctrl+Z E (or from a failed script) used to be consumed by the next

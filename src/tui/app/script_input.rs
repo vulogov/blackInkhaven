@@ -81,11 +81,19 @@ impl App {
     }
 
     fn span_font(&self, book: &crate::store::node::Node) -> Result<FontConfig, String> {
-        crate::cli::language::load_font_config(&self.store, &self.hierarchy, book)
-            .ok()
-            .flatten()
-            .filter(|f| f.glyphs.iter().any(|g| g.codepoint.is_some() && g.phoneme.is_some()))
-            .ok_or_else(|| format!("{} has no font block with glyphs bound to phonemes", book.title))
+        let cached = self.span_font_cache.borrow().get(&book.id).cloned();
+        let font = match cached {
+            Some(f) => f,
+            None => {
+                let f = crate::cli::language::load_font_config(&self.store, &self.hierarchy, book)
+                    .ok()
+                    .flatten()
+                    .filter(|f| f.glyphs.iter().any(|g| g.codepoint.is_some() && g.phoneme.is_some()));
+                self.span_font_cache.borrow_mut().insert(book.id, f.clone());
+                f
+            }
+        };
+        font.ok_or_else(|| format!("{} has no font block with glyphs bound to phonemes", book.title))
     }
 
     /// `Ctrl+B '` — script input on (inside a span) or off.

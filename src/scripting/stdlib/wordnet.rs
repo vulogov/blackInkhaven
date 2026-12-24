@@ -67,7 +67,7 @@ fn to_bund_err(e: anyhow::Error) -> BundError {
 
 /// Load an installed `.wn` index for `lang`, erroring cleanly when the language
 /// isn't installed (`ink.wordnet.list` reports which are). Pure FS read.
-fn load_lang(lang: &str, tag: &str) -> Result<WordNet> {
+fn load_lang(lang: &str, tag: &str) -> Result<std::sync::Arc<WordNet>> {
     let path = wordnet::index_path(lang)
         .ok_or_else(|| anyhow!("{tag}: no data directory for wordnet indexes"))?;
     if !path.exists() {
@@ -76,7 +76,22 @@ fn load_lang(lang: &str, tag: &str) -> Result<WordNet> {
              (see ink.wordnet.list; install with `inkhaven wordnet fetch {lang}`)"
         ));
     }
-    WordNet::load(&path).map_err(|e| anyhow!("{tag}: load `{lang}`: {e}"))
+    // 3.26 (audit P7) — the index is tens of MB: deserialise it once per
+    // process (re-read only when the file changes), not on every script call.
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+    type Entry = (Option<std::time::SystemTime>, Arc<WordNet>);
+    static CACHE: OnceLock<Mutex<HashMap<std::path::PathBuf, Entry>>> = OnceLock::new();
+    let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some((t, wn)) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&path) {
+        if *t == mtime {
+            return Ok(wn.clone());
+        }
+    }
+    let wn = Arc::new(WordNet::load(&path).map_err(|e| anyhow!("{tag}: load `{lang}`: {e}"))?);
+    cache.lock().unwrap_or_else(|e| e.into_inner()).insert(path, (mtime, wn.clone()));
+    Ok(wn)
 }
 
 fn sense_dict(s: &SenseView) -> Value {

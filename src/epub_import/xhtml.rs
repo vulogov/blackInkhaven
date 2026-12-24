@@ -496,7 +496,7 @@ fn collect_footnotes(xhtml: &str) -> std::collections::BTreeMap<String, String> 
                     } else if name == "em" || name == "i" {
                         // 3.26 (audit C17) — function form: safe inside a word.
                         body.push_str("#emph[");
-                    } else if name == "strong" || name == "b" || name == "" {
+                    } else if name == "strong" || name == "b" || name.is_empty() {
                         body.push_str("#strong[");
                     }
                 }

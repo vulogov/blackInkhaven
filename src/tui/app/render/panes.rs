@@ -538,16 +538,9 @@ impl super::super::App {
                 // hierarchy; cheap at literary scale.
                 let incoming_events: usize = status_node
                     .filter(|n| n.event.is_none())
-                    .map(|n| {
-                        let me = n.id;
-                        self.hierarchy
-                            .iter()
-                            .filter(|other| {
-                                other.event.is_some()
-                                    && other.linked_paragraphs.contains(&me)
-                            })
-                            .count()
-                    })
+                    // 3.26 (audit P10) — counted once per tree change in
+                    // `refresh_chip_caches`, not by a scan every frame.
+                    .map(|n| self.incoming_events_cache.get(&n.id).copied().unwrap_or(0))
                     .unwrap_or(0);
 
                 let mut spans: Vec<Span<'_>> = Vec::new();

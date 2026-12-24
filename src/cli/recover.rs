@@ -171,7 +171,7 @@ pub fn run(report_path: &Path, yes: bool, keep: bool) -> Result<()> {
             continue;
         }
         let rescue_path = crate::crash::rescue::rescue_path_for(&original);
-        if rescue_path != PathBuf::from(&b.rescue_path) {
+        if rescue_path.as_os_str() != std::ffi::OsStr::new(&b.rescue_path) {
             eprintln!(
                 "       note: the report names rescue {}; using {} beside the paragraph",
                 b.rescue_path,

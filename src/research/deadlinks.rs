@@ -175,11 +175,33 @@ pub(crate) fn collect(
 
 /// Run the network half of a sweep: every web URL in turn, on one client.
 pub(crate) async fn sweep(s: Sweep) -> std::result::Result<Vec<DeadLink>, String> {
+    use futures_util::StreamExt;
     let client = client().map_err(|e| e.to_string())?;
     let mut dead = s.immediate;
+    // 3.26 (audit P9) — each distinct URL is probed once (a URL cited by 40
+    // facts was probed 40 times), eight at a time; every citing location is
+    // still reported. Order of the report follows the sweep order.
+    let mut urls: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (_, url) in &s.web {
+        if seen.insert(url.clone()) {
+            urls.push(url.clone());
+        }
+    }
+    let verdicts: std::collections::HashMap<String, Option<String>> = futures_util::stream::iter(urls)
+        .map(|url| {
+            let client = &client;
+            async move {
+                let v = check_web(client, &url).await;
+                (url, v)
+            }
+        })
+        .buffer_unordered(8)
+        .collect()
+        .await;
     for (loc, url) in s.web {
-        if let Some(reason) = check_web(&client, &url).await {
-            dead.push(DeadLink { loc, origin: "web".into(), target: url, reason });
+        if let Some(Some(reason)) = verdicts.get(&url) {
+            dead.push(DeadLink { loc, origin: "web".into(), target: url, reason: reason.clone() });
         }
     }
     Ok(dead)

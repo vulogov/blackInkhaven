@@ -913,12 +913,11 @@ fn do_stress(vm: &mut VM) -> Result<&mut VM> {
     let sylls = syllable::syllabify(&phon, &seq);
     // LP-H — the same stress `language stress` prints: a paradigm form's
     // assembled pattern first, then the rule.
-    let morph = langapi::load_morphology(store, &hierarchy, &book)
-        .map_err(|e| anyhow!("{tag}: {e}"))?
-        .unwrap_or_default();
-    let entries = langapi::load_dictionary(store, &hierarchy, &book).map_err(|e| anyhow!("{tag}: {e}"))?;
-    let forms = crate::conlang::hover::FormIndex::build(&phon, &morph, &entries);
-    let pattern = forms
+    // 3.26 (audit P7) — the cached model's memoised form index, not a fresh
+    // build of every paradigm cell of every entry per call.
+    let model = langapi::model(store, &hierarchy, &book).map_err(|e| anyhow!("{tag}: {e}"))?;
+    let pattern = model
+        .forms()
         .lookup(&word)
         .iter()
         .find_map(|h| h.prosody.as_ref().map(|p| p.stress.clone()))

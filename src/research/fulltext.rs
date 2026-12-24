@@ -411,14 +411,27 @@ pub(super) fn ingest(
         "license": f.copy.license, "version": f.copy.version,
         "format": f.copy.format.label(), "file": rel,
     });
-    let (n, saved) = imports::ingest_chunks_with(
-        layout,
-        store,
-        &imports::IngestSpec { name: &name, source: &f.copy.url, thread, imported_at: &now },
-        extra,
-        &chunks,
-    );
-    saved?;
+    // 3.26 (audit P5) — a re-run over a cached copy that is already embedded
+    // under this name, from this URL, with as many chunks, re-embeds nothing
+    // (it re-embedded every chunk on the UI thread).
+    let already = f.from_cache
+        && imports::Imports::load(layout)
+            .sources
+            .get(&name)
+            .is_some_and(|rec| rec.path == f.copy.url && rec.chunks > 0 && rec.chunks == chunks.len());
+    let n = if already {
+        chunks.len()
+    } else {
+        let (n, saved) = imports::ingest_chunks_with(
+            layout,
+            store,
+            &imports::IngestSpec { name: &name, source: &f.copy.url, thread, imported_at: &now },
+            extra,
+            &chunks,
+        );
+        saved?;
+        n
+    };
     let (mut cite_key, mut cite_new) = (None, false);
     if cfg.research.scholarly.auto_cite {
         let entry = p.to_bibentry();

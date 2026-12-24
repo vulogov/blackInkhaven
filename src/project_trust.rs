@@ -98,7 +98,7 @@ pub(crate) fn is_trusted(project_root: &Path) -> bool {
     let Some(path) = store_path() else { return false };
     let k = key(project_root);
     let _g = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    read_store(&path).projects.iter().any(|p| *p == k)
+    read_store(&path).projects.contains(&k)
 }
 
 /// Record trust.  Idempotent; prunes entries whose directory is gone.

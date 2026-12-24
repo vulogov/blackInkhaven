@@ -2112,6 +2112,12 @@ pub(crate) struct App {
     /// "rebuild on next use"; `reload_hierarchy` drops it (a Glossary edit saves →
     /// reload_hierarchy → invalidation), the same lifecycle as glossary_counts_cache.
     glossary_detector_cache: Option<super::style_warnings::BannedSynonymDetector>,
+    /// 3.26 (audit P10) — paragraph id → number of timeline events linking it.
+    incoming_events_cache: std::collections::HashMap<Uuid, usize>,
+    /// 3.26 (audit P2) — the span view's font per language book, so a redraw
+    /// does not re-read the Phonology paragraphs; dropped on a tree change
+    /// and on every save.
+    span_font_cache: std::cell::RefCell<std::collections::HashMap<Uuid, Option<crate::conlang::types::font::FontConfig>>>,
     tree_cursor: usize,
     tree_scroll: usize,
     /// 3.19 — the tree row drawn on each body line of the last frame (rows
@@ -3992,6 +3998,12 @@ impl App {
         // 1.8.24 — seed the status-bar chip caches from the loaded hierarchy so the
         // first frame is correct (they're refreshed on every `reload_hierarchy`).
         let glossary_counts_cache = glossary_counts(&hierarchy);
+        let mut incoming_events_cache: std::collections::HashMap<Uuid, usize> = std::collections::HashMap::new();
+        for ev in hierarchy.iter().filter(|n| n.event.is_some()) {
+            for p in &ev.linked_paragraphs {
+                *incoming_events_cache.entry(*p).or_default() += 1;
+            }
+        }
         let facts_count_cache = hierarchy
             .iter()
             .find(|n| {
@@ -4087,6 +4099,8 @@ impl App {
             claim_glyph_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
             claim_ctx: std::cell::RefCell::new(None),
             glossary_detector_cache: None,
+            incoming_events_cache,
+            span_font_cache: Default::default(),
             output_expanded: std::collections::HashSet::new(),
             output_filter: crate::pane::output::OutputFilter::default(),
             output_query_focused: false,
@@ -5038,6 +5052,7 @@ impl App {
         elapsed_secs: u64,
     ) {
         match kind {
+            BgJobKind::VoiceDownload => self.on_voice_downloaded(result),
             BgJobKind::DeepRefresh => match result {
                 // The Ok payload is the outcome verb ("done" / "cancelled").
                 Ok(verb) => {
@@ -8928,6 +8943,34 @@ pub(super) enum BgMsg {
     Done(std::result::Result<String, String>),
 }
 
+/// Blocking download of `voice_key` via the T.4 pipeline (run on a background
+/// job — 3.26 audit P3).
+fn tts_voice_download(
+    cfg: &crate::config::TtsConfig,
+    root: &std::path::Path,
+    voice_key: &str,
+) -> Result<(), String> {
+    use super::piper::catalog::Catalog;
+    use super::piper::download::{curl_get_json, curl_get_to_file};
+    use super::piper::voice::ensure_voice_downloaded;
+    let voices_dir = crate::path_safety::resolve_within_str(root, cfg.voices_dir.trim())
+        .map_err(|e| format!("voices_dir invalid: {e}"))?;
+    let ttl = std::time::Duration::from_secs(cfg.catalog_ttl_hours as u64 * 3600);
+    let catalog = Catalog::load(&voices_dir, &cfg.catalog_url, ttl, curl_get_json).map_err(|e| e.to_user_message())?;
+    let voice = catalog.voice(voice_key).ok_or_else(|| format!("voice `{voice_key}` not found in catalog"))?;
+    ensure_voice_downloaded(
+        voice,
+        &voices_dir,
+        root,
+        cfg.cache_max_voices,
+        cfg.auto_gitignore,
+        curl_get_to_file,
+        |_progress| {},
+    )
+    .map(|_files| ())
+    .map_err(|e| e.to_user_message())
+}
+
 /// Which background job is running — the completion handler dispatches on it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum BgJobKind {
@@ -8997,6 +9040,9 @@ pub(super) enum BgJobKind {
     /// thread; the `Ok` payload is the raw JSON, parsed + shown as a picker in the
     /// completion handler (which reads `thesaurus_pending` for the replace bounds).
     Thesaurus,
+    /// 3.26 (audit P3) — a Piper voice download (`curl`, up to 10 minutes), off
+    /// the UI thread. The `Ok` payload is the voice key.
+    VoiceDownload,
 }
 
 /// An in-flight background job: its progress/result channel + a label + which
@@ -23943,6 +23989,14 @@ impl App {
         // 1.8.34 — a tree change may have added/removed/edited a Glossary entry;
         // drop the cached banned-synonym detector so it rebuilds on next use.
         self.glossary_detector_cache = None;
+        self.span_font_cache.borrow_mut().clear();
+        let mut incoming: std::collections::HashMap<Uuid, usize> = std::collections::HashMap::new();
+        for ev in self.hierarchy.iter().filter(|n| n.event.is_some()) {
+            for p in &ev.linked_paragraphs {
+                *incoming.entry(*p).or_default() += 1;
+            }
+        }
+        self.incoming_events_cache = incoming;
         self.facts_count_cache = self.facts_paragraph_ids().len();
     }
 
@@ -24636,84 +24690,42 @@ impl App {
             );
             return;
         }
-        // Download path — blocking.  Surface progress
-        // in the picker's status before the call so the
-        // user sees a sane "downloading..." line if the
-        // terminal redraws between key handlers.
-        if let super::modal::Modal::TtsVoicePicker { state } = &mut self.modal {
-            state.status = format!(
-                "downloading `{voice_key}` — please wait...",
-            );
-        }
-        let result = self.tts_voice_picker_download(&voice_key);
-        let super::modal::Modal::TtsVoicePicker { state } = &mut self.modal
-        else {
-            return;
-        };
-        match result {
-            Ok(()) => {
-                state.refresh_downloaded(
-                    &self.layout.root.join(
-                        self.cfg.editor.tts.voices_dir.trim(),
-                    ),
-                );
-                self.cfg.editor.tts.voice = voice_key.clone();
-                state.status =
-                    format!("downloaded `{voice_key}` · runtime voice set");
-                self.status = format!(
-                    "voice picker: downloaded `{voice_key}` · runtime voice set",
-                );
-            }
-            Err(reason) => {
-                state.status =
-                    format!("download failed: {reason}");
-                self.status =
-                    format!("voice picker: download failed: {reason}");
+        // 3.26 (audit P3) — download on a background job: the blocking call
+        // froze the editor (no redraw, autosave or crash mirror) for up to the
+        // 10-minute curl limit.
+        let cfg = self.cfg.editor.tts.clone();
+        let root = self.layout.root.clone();
+        let key = voice_key.clone();
+        let started = self.start_bg_job(BgJobKind::VoiceDownload, format!("voice {voice_key}"), move |tx, _cancel| {
+            let r = tts_voice_download(&cfg, &root, &key).map(|()| key);
+            let _ = tx.send(BgMsg::Done(r));
+        });
+        if started {
+            if let super::modal::Modal::TtsVoicePicker { state } = &mut self.modal {
+                state.status = format!("downloading `{voice_key}` in the background…");
             }
         }
     }
 
-    /// Blocking download of `voice_key` via the T.4
-    /// pipeline.  Reuses the catalog loaded by
-    /// open_tts_voice_picker — re-load if it's not
-    /// present (defensive).
-    fn tts_voice_picker_download(
-        &self,
-        voice_key: &str,
-    ) -> Result<(), String> {
-        use super::piper::catalog::Catalog;
-        use super::piper::download::{curl_get_json, curl_get_to_file};
-        use super::piper::voice::ensure_voice_downloaded;
-        let cfg = &self.cfg.editor.tts;
-        let voices_dir = crate::path_safety::resolve_within_str(
-            &self.layout.root,
-            cfg.voices_dir.trim(),
-        )
-        .map_err(|e| format!("voices_dir invalid: {e}"))?;
-        let ttl = std::time::Duration::from_secs(
-            cfg.catalog_ttl_hours as u64 * 3600,
-        );
-        let catalog = Catalog::load(
-            &voices_dir,
-            &cfg.catalog_url,
-            ttl,
-            curl_get_json,
-        )
-        .map_err(|e| e.to_user_message())?;
-        let voice = catalog.voice(voice_key).ok_or_else(|| {
-            format!("voice `{voice_key}` not found in catalog")
-        })?;
-        ensure_voice_downloaded(
-            voice,
-            &voices_dir,
-            &self.layout.root,
-            cfg.cache_max_voices,
-            cfg.auto_gitignore,
-            curl_get_to_file,
-            |_progress| {},
-        )
-        .map(|_files| ())
-        .map_err(|e| e.to_user_message())
+    /// 3.26 (audit P3) — the voice download finished.
+    fn on_voice_downloaded(&mut self, result: std::result::Result<String, String>) {
+        let voices_dir = self.layout.root.join(self.cfg.editor.tts.voices_dir.trim());
+        match result {
+            Ok(voice_key) => {
+                self.cfg.editor.tts.voice = voice_key.clone();
+                if let super::modal::Modal::TtsVoicePicker { state } = &mut self.modal {
+                    state.refresh_downloaded(&voices_dir);
+                    state.status = format!("downloaded `{voice_key}` · runtime voice set");
+                }
+                self.status = format!("voice picker: downloaded `{voice_key}` · runtime voice set");
+            }
+            Err(reason) => {
+                if let super::modal::Modal::TtsVoicePicker { state } = &mut self.modal {
+                    state.status = format!("download failed: {reason}");
+                }
+                self.status = format!("voice picker: download failed: {reason}");
+            }
+        }
     }
 
     /// 1.2.17+ T.6 — `d` handler: remove the selected

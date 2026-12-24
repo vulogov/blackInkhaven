@@ -327,6 +327,7 @@ impl super::App {
             .update_paragraph_content(&mut node, body.as_bytes())
             .map_err(|e| format!("store update: {e}"))?;
         doc.dirty = false;
+        self.span_font_cache.borrow_mut().clear();
         // 1.2.15+ Phase R.1 — buffer is clean, drop
         // its crash-rescue mirror so the next panic
         // doesn't try to rescue stale content.
@@ -833,6 +834,7 @@ impl super::App {
             // blocks every write — but a stray block_anchor or focus blur
             // could still flip dirty=true on a corner case.
             doc.dirty = false;
+        self.span_font_cache.borrow_mut().clear();
             self.status = "Help is read-only — nothing to save".into();
             return Ok(());
         }
@@ -935,6 +937,7 @@ impl super::App {
         self.store.sync_in_background();
 
         doc.dirty = false;
+        self.span_font_cache.borrow_mut().clear();
         // 1.2.15+ Phase R.1 — buffer is clean, drop
         // its crash-rescue mirror.
         crate::crash::context().clear_mirror(&doc.rel_path);
@@ -1576,11 +1579,11 @@ impl super::App {
         let (row, col) = doc.textarea.cursor();
         let lines = doc.textarea.lines();
         let line = lines.get(row)?;
-        let detector = crate::tui::style_warnings::BannedSynonymDetector::from_store(
-            &self.store,
-            &self.hierarchy,
-            None,
-        );
+        // 3.26 (audit P1) — the renderer's cached detector, not a fresh one per
+        // frame (that re-read every Glossary paragraph and opened the Inner
+        // Socrates database on each redraw). The editor pane fills the cache
+        // when the overlay is on; until then there is simply no chip.
+        let detector = self.glossary_detector_cache.as_ref()?;
         if detector.is_empty() {
             return None;
         }
