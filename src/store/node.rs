@@ -401,9 +401,13 @@ impl Node {
             .and_then(|v| v.as_str())
             .map(str::to_owned);
 
+        // 3.26 (audit S8) — the extension goes into `fs_name()` and so into
+        // assemble's copy, moves and renames: a crafted `metadata.db` value
+        // like `png/../../x` must not climb out.  Short alphanumerics only.
         let image_ext = obj
             .get("image_ext")
             .and_then(|v| v.as_str())
+            .filter(|e| !e.is_empty() && e.len() <= 8 && e.chars().all(|c| c.is_ascii_alphanumeric()))
             .map(str::to_owned);
         let image_caption = obj
             .get("image_caption")

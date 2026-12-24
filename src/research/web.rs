@@ -99,6 +99,15 @@ async fn searxng(cfg: &WebConfig, query: &str) -> Result<Vec<WebResult>> {
     let mut results = parse_results(&json, false);
     results.truncate(cfg.max_results.max(1));
     if cfg.fetch {
+        // 3.26 (audit S12) — result pages are untrusted URLs: a separate
+        // client whose resolver refuses non-public addresses on every hop.
+        // (The SearXNG endpoint itself is the author's and may be local.)
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(30))
+            .redirect(super::netguard::redirect_policy(5))
+            .dns_resolver(super::netguard::public_resolver())
+            .build()
+            .map_err(|e| anyhow!("http client: {e}"))?;
         for r in results.iter_mut() {
             if let Err(why) = super::netguard::check_public_url(&r.url).await {
                 tracing::warn!(target: "inkhaven::security", "/web: not fetching `{}`: {why}", r.url);
@@ -180,8 +189,23 @@ pub(crate) fn charset_of_content_type(value: &str) -> Option<String> {
 /// 8-bit edition). The old behaviour — reading every body lossily as UTF-8 —
 /// turned each accented letter of a Latin-1 edition into `U+FFFD`.
 pub(crate) fn decode_text_body(bytes: &[u8], charset: Option<&str>) -> String {
-    if let Ok(s) = std::str::from_utf8(bytes) {
-        return s.to_owned();
+    match std::str::from_utf8(bytes) {
+        Ok(s) => return s.to_owned(),
+        // 3.26 (audit C24) — UTF-8 cut mid-character by a byte cap is still
+        // UTF-8: keep the valid prefix rather than decode the whole body as
+        // windows-1252 (which garbled every non-ASCII letter).
+        // Only with evidence it is UTF-8: no other charset declared and real
+        // multi-byte text before the cut (a Latin-1 `Caf\xe9` also ends in
+        // an "incomplete" sequence).
+        Err(e)
+            if e.error_len().is_none()
+                && e.valid_up_to() + 4 > bytes.len()
+                && charset.is_none_or(|c| c.eq_ignore_ascii_case("utf-8") || c.eq_ignore_ascii_case("utf8"))
+                && !bytes[..e.valid_up_to()].is_ascii() =>
+        {
+            return String::from_utf8_lossy(&bytes[..e.valid_up_to()]).into_owned();
+        }
+        Err(_) => {}
     }
     let declared = charset
         .and_then(|c| encoding_rs::Encoding::for_label(c.as_bytes()))
@@ -216,6 +240,11 @@ async fn read_capped_text(resp: reqwest::Response) -> Option<String> {
     if resp.content_length().is_some_and(|len| len as usize > MAX_PAGE_BYTES) {
         return None;
     }
+    let charset = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(charset_of_content_type);
     let mut stream = resp.bytes_stream();
     let mut buf: Vec<u8> = Vec::new();
     while let Some(chunk) = stream.next().await {
@@ -225,7 +254,9 @@ async fn read_capped_text(resp: reqwest::Response) -> Option<String> {
         }
         buf.extend_from_slice(&chunk);
     }
-    String::from_utf8(buf).ok()
+    // 3.26 (audit C24) — a windows-1251 / Latin-1 / Shift-JIS page is decoded
+    // by its declared charset, not dropped to its snippet.
+    Some(decode_text_body(&buf, charset.as_deref()))
 }
 
 /// Parse a `{ results: [ { title, url, content, raw_content } ] }` payload
@@ -277,6 +308,14 @@ static WS: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"\s+").u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn utf8_cut_mid_character_keeps_its_valid_prefix() {
+        // 3.26 (audit C24)
+        let mut b = "Москва".as_bytes().to_vec();
+        b.pop();
+        assert_eq!(decode_text_body(&b, None), "Москв");
+    }
 
     #[test]
     fn availability_gates() {

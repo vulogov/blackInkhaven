@@ -186,7 +186,7 @@ mod tests {
                 }
             ]
         }"#;
-        serde_hjson::from_str(body).unwrap()
+        crate::hjson_guard::from_str(body).unwrap()
     }
 
     #[test]
@@ -247,7 +247,7 @@ mod tests {
                 { kind: "windwalk", covers: [] }
             ]
         }"#;
-        let l: MagicLedger = serde_hjson::from_str(body).unwrap();
+        let l: MagicLedger = crate::hjson_guard::from_str(body).unwrap();
         let out = l.lint();
         assert!(out.iter().any(|s| s.contains("empty `kind`")));
         assert!(out.iter().any(|s| s.contains("covers no category")));

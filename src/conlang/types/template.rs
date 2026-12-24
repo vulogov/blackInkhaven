@@ -126,3 +126,47 @@ where
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn atoms_parse_required_and_optional() {
+        assert_eq!(TemplateAtom::parse("C"), Some(TemplateAtom::Class("C".into())));
+        assert_eq!(TemplateAtom::parse(" (N) "), Some(TemplateAtom::OptionalClass("N".into())));
+        assert_eq!(TemplateAtom::parse("( V )"), Some(TemplateAtom::OptionalClass("V".into())));
+        assert_eq!(TemplateAtom::parse(""), None);
+        assert_eq!(TemplateAtom::parse("()"), None);
+        let a = TemplateAtom::parse("(C)").unwrap();
+        assert!(a.is_optional() && a.class_name() == "C");
+        assert!(!TemplateAtom::Class("V".into()).is_optional());
+    }
+
+    #[test]
+    fn both_pattern_forms_deserialize_with_the_default_weight() {
+        let s: SyllableTemplate = crate::hjson_guard::from_str(r#"{ pattern: "C V (C)", weight: 2.5 }"#).unwrap();
+        let l: SyllableTemplate = crate::hjson_guard::from_str(r#"{ pattern: ["C", "V", "(C)"] }"#).unwrap();
+        assert_eq!(s.pattern, l.pattern);
+        assert_eq!(s.pattern[2], TemplateAtom::OptionalClass("C".into()));
+        assert_eq!((s.weight, l.weight), (2.5, 1.0));
+        let e = crate::hjson_guard::from_str::<SyllableTemplate>(r#"{ pattern: ["C", "()"] }"#).unwrap_err().to_string();
+        assert!(e.contains("bad template atom `()`"), "{e}");
+    }
+
+    #[test]
+    fn roles_round_trip_through_their_keys() {
+        for r in [
+            TemplateRole::Root,
+            TemplateRole::Prefix,
+            TemplateRole::Suffix,
+            TemplateRole::Infix,
+            TemplateRole::Circumfix,
+            TemplateRole::Compound,
+        ] {
+            assert_eq!(TemplateRole::parse(r.as_str()), Some(r));
+        }
+        assert_eq!(TemplateRole::parse(" ROOT "), Some(TemplateRole::Root));
+        assert_eq!(TemplateRole::parse("stem"), None);
+    }
+}

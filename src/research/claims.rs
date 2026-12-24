@@ -457,12 +457,14 @@ pub(crate) fn insert_claims(
     seen: &mut HashSet<String>,
 ) -> Row {
     let mut row = Row { label: s.label.clone(), found: claims.len(), ..Default::default() };
+    // 3.26 (audit P4) — one tree load carried across claims (refreshed after
+    // each insert, which also gives the new path), not three per claim.
+    let Ok(mut h) = Hierarchy::load(store) else {
+        row.failed = claims.len();
+        return row;
+    };
     for c in claims {
         let key = c.text.to_lowercase();
-        let Ok(h) = Hierarchy::load(store) else {
-            row.failed += 1;
-            continue;
-        };
         if seen.contains(&key) || is_duplicate(store, &h, cfg, &c.text) {
             row.duplicates += 1;
             continue;
@@ -484,8 +486,10 @@ pub(crate) fn insert_claims(
         match inserted {
             Ok(id) => {
                 seen.insert(key);
-                let path = Hierarchy::load(store).ok().and_then(|h| h.get(id).map(|n| h.slug_path(n))).unwrap_or_default();
-                row.inserted.push(path);
+                if let Ok(fresh) = Hierarchy::load(store) {
+                    h = fresh;
+                }
+                row.inserted.push(h.get(id).map(|n| h.slug_path(n)).unwrap_or_default());
             }
             Err(_) => row.failed += 1,
         }

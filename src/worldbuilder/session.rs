@@ -132,6 +132,9 @@ impl WorldbuilderSession {
     fn load(layout: &ProjectLayout, slug: &str) -> Option<WorldbuilderSession> {
         let raw = std::fs::read_to_string(WorldbuilderSession::path(layout, slug)).ok()?;
         let mut s: WorldbuilderSession = serde_json::from_str(&raw).ok()?;
+        // 3.26 (audit S7) — the slug is the file it was read from, never the
+        // one written inside it (`"../../x"` made every save escape).
+        s.slug = slug.to_string();
         if s.pending_groups.iter().sum::<usize>() != s.pending_ops.len() {
             s.pending_groups = vec![1; s.pending_ops.len()];
         }

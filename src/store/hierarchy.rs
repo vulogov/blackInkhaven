@@ -250,7 +250,12 @@ impl Hierarchy {
             return Ok(None);
         }
         let mut current = start;
+        let mut steps = 0usize;
         while let Some(id) = current {
+            steps += 1;
+            if steps > self.by_id.len() + 1 {
+                break; // 3.26 (audit S21) — a parent cycle
+            }
             let node = self
                 .get(id)
                 .ok_or_else(|| Error::Store(format!("hierarchy missing node {id}")))?;
@@ -276,7 +281,9 @@ impl Hierarchy {
     }
 
     fn walk_ids(&self, node_id: Uuid, out: &mut Vec<Uuid>) {
-        if !self.by_id.contains_key(&node_id) {
+        // 3.26 (audit S21) — a crafted `parent_id` cycle must not recurse
+        // forever: no real walk visits more nodes than exist.
+        if !self.by_id.contains_key(&node_id) || out.len() > self.by_id.len() {
             return;
         }
         out.push(node_id);
@@ -326,6 +333,10 @@ impl Hierarchy {
         let mut chain: Vec<&Node> = Vec::new();
         let mut cur = node.parent_id;
         while let Some(id) = cur {
+            // 3.26 (audit S21) — stop on a parent cycle.
+            if chain.len() > self.by_id.len() {
+                break;
+            }
             if let Some(parent) = self.by_id.get(&id) {
                 chain.push(parent);
                 cur = parent.parent_id;
@@ -506,6 +517,19 @@ mod index_tests {
     /// — delegates to the shared test constructor.
     fn build(nodes: Vec<Node>) -> Hierarchy {
         Hierarchy::from_nodes_for_test(nodes)
+    }
+
+    #[test]
+    fn a_parent_cycle_terminates() {
+        // 3.26 (audit S21) — a crafted DB row pair A ↔ B.
+        let (a, b) = (Uuid::now_v7(), Uuid::now_v7());
+        let h = build(vec![
+            node(a, "chapter", "a", &[], Some(b), 1),
+            node(b, "chapter", "b", &[], Some(a), 1),
+        ]);
+        let na = h.get(a).unwrap().clone();
+        assert!(h.ancestors(&na).len() <= 3);
+        assert!(h.collect_subtree(a).len() <= 3);
     }
 
     /// A two-book tree:

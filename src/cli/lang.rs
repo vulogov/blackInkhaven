@@ -78,8 +78,9 @@ fn bootstrap(project: &Path, language: &str, provider: Option<&str>, yes: bool) 
     let lists: Bootstrapped = match parse_json_object(&raw) {
         Ok(l) => l,
         Err(why) => {
-            eprintln!("could not parse model response: {why}\n---- raw ----\n{raw}\n---- end ----");
-            return Ok(());
+            eprintln!("---- raw ----\n{raw}\n---- end ----");
+            // 3.26 (audit C21) — a failed run exits non-zero.
+            return Err(crate::error::Error::Store(format!("could not parse model response: {why}")));
         }
     };
 

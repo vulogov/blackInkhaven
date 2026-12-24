@@ -338,11 +338,7 @@ fn do_sentence(vm: &mut VM) -> Result<&mut VM> {
         if w.trim().is_empty() {
             None
         } else {
-            Some(NounPhrase {
-                head: langapi::parse_word(w),
-                number: "sg".into(),
-                adjective: None,
-            })
+            Some(NounPhrase::of(langapi::parse_word(w), "sg"))
         }
     };
     let clause = Clause {
@@ -358,7 +354,7 @@ fn do_sentence(vm: &mut VM) -> Result<&mut VM> {
         verb_paradigm: "verb".into(),
         ..Default::default()
     };
-    let r = syntax::assemble(&phon, &morph, &grammar_spec.grammar, &clause);
+    let r = syntax::assemble_in(&phon, &morph, &grammar_spec, &clause);
     let gloss = r
         .words
         .iter()
@@ -397,7 +393,7 @@ fn do_translate(vm: &mut VM) -> Result<&mut VM> {
         store.embed_batch(&[text.as_str()]).ok().and_then(|mut v| (!v.is_empty()).then(|| v.remove(0)))
     };
     let t = translate::apply_memory(
-        translate::translate_with(m.gloss(), m.phon(), m.morph(), m.typology(), &text),
+        translate::translate_in(m.gloss(), m.phon(), m.morph(), &m.grammar, &text, &translate::Options::default()),
         &mem,
         query_embedding.as_deref(),
     );
@@ -609,7 +605,7 @@ fn do_eval(vm: &mut VM) -> Result<&mut VM> {
     let entries =
         langapi::load_dictionary(store, &hierarchy, &book).map_err(|e| anyhow!("{tag}: {e}"))?;
     let sentences = corpus::parse_pool(corpus::BUNDLED_POOL);
-    let items = eval::round_trip_all(&phon, &morph, &spec.grammar, &entries, &sentences);
+    let items = eval::round_trip_all_in(&phon, &morph, &spec, &entries, &sentences, &crate::conlang::translate::Options::default());
     let coverage = eval::coverage(&items);
     let covered: Vec<&eval::RoundTrip> = items.iter().filter(|i| i.covered).collect();
     let round_trip = if covered.is_empty() {
@@ -915,14 +911,26 @@ fn do_stress(vm: &mut VM) -> Result<&mut VM> {
         .ok_or_else(|| anyhow!("{tag}: language `{name}` declares no `stress` rule"))?;
     let seq = phon.segment(&word);
     let sylls = syllable::syllabify(&phon, &seq);
-    let stressed = stress_eval::primary_stress(&rule, &sylls);
+    // LP-H — the same stress `language stress` prints: a paradigm form's
+    // assembled pattern first, then the rule.
+    // 3.26 (audit P7) — the cached model's memoised form index, not a fresh
+    // build of every paradigm cell of every entry per call.
+    let model = langapi::model(store, &hierarchy, &book).map_err(|e| anyhow!("{tag}: {e}"))?;
+    let pattern = model
+        .forms()
+        .lookup(&word)
+        .iter()
+        .find_map(|h| h.prosody.as_ref().map(|p| p.stress.clone()))
+        .unwrap_or_else(|| stress_eval::pattern(&rule, &sylls));
     let marked = sylls
         .iter()
         .enumerate()
         .map(|(i, s)| {
             let body = format!("{}{}{}", s.onset.join(""), s.nucleus.join(""), s.coda.join(""));
-            if Some(i) == stressed {
+            if Some(i) == pattern.primary {
                 format!("ˈ{body}")
+            } else if pattern.secondary.contains(&i) {
+                format!("ˌ{body}")
             } else {
                 body
             }
@@ -1381,6 +1389,7 @@ fn do_relative(vm: &mut VM) -> Result<&mut VM> {
         },
         noun_paradigm: "noun".into(),
         verb_paradigm: "verb".into(),
+        ..Default::default()
     };
     let r = syntax::relative_np(&phon, &morph, &gs.grammar, &langapi::parse_word(&head), &rc);
     push(vm, rendered_to_dict(&r));
@@ -1415,11 +1424,7 @@ fn do_complement(vm: &mut VM) -> Result<&mut VM> {
         if w.trim().is_empty() {
             None
         } else {
-            Some(NounPhrase {
-                head: langapi::parse_word(w),
-                number: "sg".into(),
-                adjective: None,
-            })
+            Some(NounPhrase::of(langapi::parse_word(w), "sg"))
         }
     };
     let embedded = Clause {
@@ -1448,6 +1453,7 @@ fn do_complement(vm: &mut VM) -> Result<&mut VM> {
         complement: embedded,
         noun_paradigm: "noun".into(),
         verb_paradigm: "verb".into(),
+        ..Default::default()
     };
     let r = syntax::complement_sentence(&phon, &morph, &gs.grammar, &cs);
     push(vm, rendered_to_dict(&r));
@@ -1476,11 +1482,7 @@ fn do_coordinate(vm: &mut VM) -> Result<&mut VM> {
         .unwrap_or_default();
     let (gs, _) =
         langapi::load_grammar_spec(store, &hierarchy, &book).map_err(|e| anyhow!("{tag}: {e}"))?;
-    let np = |w: &str| NounPhrase {
-        head: langapi::parse_word(w),
-        number: "sg".into(),
-        adjective: None,
-    };
+    let np = |w: &str| NounPhrase::of(langapi::parse_word(w), "sg");
     let mut parts = Vec::new();
     for cv in clauses_v {
         let spec = cv.cast_string().map_err(|e| anyhow!("{tag}: clause must be a string: {e}"))?;

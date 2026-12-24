@@ -378,7 +378,16 @@ impl Store {
         // S.6.H1 project-trust prompt is the gate
         // for "is this absolute path safe to use".
         match crate::path_safety::resolve_within_or_absolute(&self.layout.root, &p) {
-            Ok(resolved) => resolved,
+            Ok(resolved) => match artefacts_root_conflict(&self.layout, &resolved, p.is_relative()) {
+                None => resolved,
+                Some(why) => {
+                    tracing::warn!(
+                        target: "inkhaven::security",
+                        "artefacts_directory `{raw}` rejected ({why}); falling back to default per-user dir",
+                    );
+                    default_user_artefacts_dir(&self.layout.root)
+                }
+            },
             Err(e) => {
                 tracing::warn!(
                     target: "inkhaven::security",
@@ -2664,6 +2673,107 @@ fn embedding_cache_dir() -> Option<std::path::PathBuf> {
 /// │   └── my-novel/         ← snapshots land here
 /// └── my-novel/
 /// ```
+/// `path` with symlinks resolved as far as it exists (the missing tail is
+/// appended as written).
+pub(crate) fn canonical_prefix(path: &std::path::Path) -> std::path::PathBuf {
+    let mut existing = path.to_path_buf();
+    let mut tail = Vec::new();
+    while !existing.exists() {
+        match (existing.file_name().map(|n| n.to_os_string()), existing.parent()) {
+            (Some(name), Some(parent)) => {
+                tail.push(name);
+                existing = parent.to_path_buf();
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
+    let mut out = std::fs::canonicalize(&existing).unwrap_or(existing);
+    for name in tail.into_iter().rev() {
+        out.push(name);
+    }
+    out
+}
+
+/// 3.26 (audit S3) — why `dir` must not be a directory that builds wipe and
+/// recreate, or `None` when it is safe.  Refused: the project root or any
+/// directory containing it; a path inside the project's own managed entries
+/// (`books/`, the vector store, `.inkhaven/`, the databases, the config); and,
+/// for a `relative` value, any path that a symlink leads outside the project.
+/// Symlinks are resolved first, so `build -> ~` is judged as `~`.
+pub(crate) fn artefacts_root_conflict(
+    layout: &crate::project::ProjectLayout,
+    dir: &std::path::Path,
+    relative: bool,
+) -> Option<String> {
+    let root = std::fs::canonicalize(&layout.root).unwrap_or_else(|_| layout.root.clone());
+    let target = canonical_prefix(dir);
+    if root.starts_with(&target) {
+        return Some(format!("{} is or contains the project", target.display()));
+    }
+    match target.strip_prefix(&root) {
+        Ok(rel) => {
+            let first = rel.components().next().map(|c| c.as_os_str().to_string_lossy().into_owned());
+            let managed = [
+                crate::project::BOOKS_DIR,
+                crate::project::VECSTORE_DIR,
+                crate::project::METADATA_DB,
+                crate::project::CANON_STORE,
+                crate::project::CONFIG_FILE,
+                ".inkhaven",
+                ".git",
+            ];
+            match first {
+                Some(f) if managed.iter().any(|m| f.eq_ignore_ascii_case(m)) => {
+                    Some(format!("{} is inside the project's own `{f}`", target.display()))
+                }
+                _ => None,
+            }
+        }
+        Err(_) if relative => Some(format!("a symlink leads {} outside the project", dir.display())),
+        Err(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod artefacts_guard_tests {
+    use super::artefacts_root_conflict;
+    use crate::project::ProjectLayout;
+
+    #[test]
+    fn build_dirs_that_would_wipe_the_project_are_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("novel");
+        std::fs::create_dir_all(root.join("books")).unwrap();
+        let layout = ProjectLayout::new(&root);
+        // The project itself, its books, a parent of it.
+        assert!(artefacts_root_conflict(&layout, &root, true).is_some());
+        assert!(artefacts_root_conflict(&layout, &root.join("books"), true).is_some());
+        assert!(artefacts_root_conflict(&layout, &root.join("books/my-book"), true).is_some());
+        assert!(artefacts_root_conflict(&layout, &root.join("vectors"), true).is_some());
+        assert!(artefacts_root_conflict(&layout, tmp.path(), false).is_some());
+        // A dedicated directory inside or outside the project is fine.
+        assert!(artefacts_root_conflict(&layout, &root.join("build"), true).is_none());
+        assert!(artefacts_root_conflict(&layout, &tmp.path().join("artefacts"), false).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_relative_dir_that_a_symlink_leads_outside_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("novel");
+        let outside = tmp.path().join("elsewhere");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("build")).unwrap();
+        let layout = ProjectLayout::new(&root);
+        assert!(artefacts_root_conflict(&layout, &root.join("build"), true).is_some());
+        assert!(artefacts_root_conflict(&layout, &root.join("build/book"), true).is_some());
+        // A symlink to the project's parent is caught even as an absolute value.
+        std::os::unix::fs::symlink(tmp.path(), root.join("up")).unwrap();
+        assert!(artefacts_root_conflict(&layout, &root.join("up"), false).is_some());
+    }
+}
+
 pub fn default_user_backup_dir(project_root: &std::path::Path) -> std::path::PathBuf {
     let project_id = project_basename(project_root);
     project_root

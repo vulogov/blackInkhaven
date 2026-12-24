@@ -56,7 +56,7 @@ impl ScopeFile {
     /// Parse a scope from HJSON (whole body, or a fenced ```hjson block).
     pub fn from_hjson(body: &str) -> Result<Self, String> {
         let block = crate::language_entry::extract_hjson_block(body).unwrap_or(body);
-        serde_hjson::from_str::<Self>(block)
+        crate::hjson_guard::from_str::<Self>(block)
             .map_err(|e| format!("scope HJSON parse failed: {e}"))
     }
 
@@ -116,6 +116,21 @@ fn is_stopword(t: &str) -> bool {
     )
 }
 
+/// 3.26 (audit C13) — `tokens` without the stopwords, but never reduced to
+/// nothing: the list mixes four languages, so an English gloss `to die`
+/// (German `die`) or a Spanish `el` vanished whole and was never indexed.
+/// When everything would go, only the English articles / `to` are dropped,
+/// and failing that the tokens are kept as they are.
+pub(crate) fn content_reduce(tokens: Vec<String>) -> Vec<String> {
+    let kept: Vec<String> = tokens.iter().filter(|t| !is_stopword(t)).cloned().collect();
+    if !kept.is_empty() {
+        return kept;
+    }
+    let english: Vec<String> =
+        tokens.iter().filter(|t| !matches!(t.as_str(), "to" | "the" | "a" | "an")).cloned().collect();
+    if !english.is_empty() { english } else { tokens }
+}
+
 /// Diff `scope` against the `glosses` already in the lexicon. A concept counts
 /// as covered when its label (or any alias), reduced to content tokens, is a
 /// subset of some gloss's content tokens — so multi-word glosses and articles
@@ -125,19 +140,11 @@ pub fn find_gaps(scope_name: &str, scope: &[ScopeConcept], glosses: &[String]) -
     // Pre-tokenize every gloss into a content-token set.
     let gloss_sets: Vec<std::collections::BTreeSet<String>> = glosses
         .iter()
-        .map(|g| {
-            tokens(g)
-                .into_iter()
-                .filter(|t| !is_stopword(t))
-                .collect()
-        })
+        .map(|g| content_reduce(tokens(g)).into_iter().collect())
         .collect();
 
     let matches = |phrase: &str| -> bool {
-        let want: Vec<String> = tokens(phrase)
-            .into_iter()
-            .filter(|t| !is_stopword(t))
-            .collect();
+        let want: Vec<String> = content_reduce(tokens(phrase));
         if want.is_empty() {
             return false;
         }

@@ -271,7 +271,7 @@ impl App {
             // embedded defaults when the file is
             // missing.  In-memory; first Ctrl+S
             // commits.
-            let lib: PromptLibrary = serde_hjson::from_str(DEFAULT_PROMPTS)
+            let lib: PromptLibrary = crate::hjson_guard::from_str(DEFAULT_PROMPTS)
                 .context("parse embedded DEFAULT_PROMPTS")?;
             (lib, true)
         };
@@ -442,7 +442,9 @@ impl App {
 fn build_ai_runtime(project_root: &Path) -> Option<AiRuntime> {
     let cfg_path = project_root.join("inkhaven.hjson");
     let cfg = if cfg_path.exists() {
-        Config::load(&cfg_path).ok()?
+        // 3.26 (audit S2) — layered load: an untrusted project may not choose
+        // the endpoint or the env secret sent to it.
+        Config::load_layered(&cfg_path).ok()?
     } else {
         // No inkhaven.hjson — use defaults.  Default
         // provider is whatever Config::default()
@@ -1181,7 +1183,8 @@ fn open_rollback(app: &mut App) {
 /// of the pre-rollback state on the way).
 fn stage_rollback(app: &mut App, entry: &BackupEntry) -> Result<usize> {
     let raw = backup::read(entry)?;
-    let restored: PromptLibrary = serde_hjson::from_str(&raw)
+    crate::hjson_guard::check_hjson_depth(&raw).map_err(|e| anyhow::anyhow!("{}: {e}", entry.path.display()))?;
+    let restored: PromptLibrary = crate::hjson_guard::from_str(&raw)
         .with_context(|| format!("parse {}", entry.path.display()))?;
 
     // Compute the diff between the restored library
@@ -2738,7 +2741,7 @@ mod tests {
         // HJSON.  If the embedded file ever drifts,
         // this test catches it before the user
         // launches the TUI.
-        let lib: PromptLibrary = serde_hjson::from_str(DEFAULT_PROMPTS)
+        let lib: PromptLibrary = crate::hjson_guard::from_str(DEFAULT_PROMPTS)
             .expect("embedded DEFAULT_PROMPTS must be valid HJSON");
         assert!(
             !lib.prompts.is_empty(),

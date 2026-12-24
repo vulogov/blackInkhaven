@@ -111,11 +111,43 @@ pub(crate) async fn check_public_url(raw: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// 3.26 (audit S12) — a DNS resolver for clients that fetch untrusted URLs:
+/// every connection — the first request, every redirect hop, a re-resolution
+/// after DNS rebinding — gets only the public addresses a name resolves to,
+/// and a name with none fails to connect.  [`check_public_url`] alone checked
+/// one lookup, which the connector's own later lookup could contradict.
+pub(crate) struct PublicOnlyResolver;
+
+impl reqwest::dns::Resolve for PublicOnlyResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let addrs = tokio::task::spawn_blocking(move || {
+                use std::net::ToSocketAddrs;
+                (host.as_str(), 0u16).to_socket_addrs().map(|it| it.collect::<Vec<_>>())
+            })
+            .await
+            .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { Box::new(e) })??;
+            let public: Vec<std::net::SocketAddr> = addrs.into_iter().filter(|a| is_public_ip(a.ip())).collect();
+            if public.is_empty() {
+                return Err::<reqwest::dns::Addrs, _>(Box::<dyn std::error::Error + Send + Sync>::from(
+                    "resolves to no public address (refused)",
+                ));
+            }
+            Ok(Box::new(public.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+/// [`PublicOnlyResolver`] for a `ClientBuilder`.
+pub(crate) fn public_resolver() -> std::sync::Arc<PublicOnlyResolver> {
+    std::sync::Arc::new(PublicOnlyResolver)
+}
+
 /// A redirect policy for clients that fetch untrusted URLs: at most `max`
-/// hops, and every hop must pass the syntax / literal-host check (DNS is not
-/// re-resolved per hop — the connector resolves the final host, and a name
-/// pointing inward is caught by [`host_name_is_blocked`] or, for the first
-/// request, by [`check_public_url`]).
+/// hops, and every hop must pass the syntax / literal-host check.  A *name*
+/// that resolves inward is refused at connect time by [`PublicOnlyResolver`]
+/// (3.26 audit S12), which every such client installs.
 pub(crate) fn redirect_policy(max: usize) -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(move |attempt| {
         if attempt.previous().len() > max {
@@ -131,6 +163,16 @@ pub(crate) fn redirect_policy(max: usize) -> reqwest::redirect::Policy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_resolver_refuses_a_name_that_points_inward() {
+        // 3.26 (audit S12) — `localhost` resolves to loopback only.
+        use reqwest::dns::Resolve;
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let name: reqwest::dns::Name = "localhost".parse().unwrap();
+        let r = rt.block_on(PublicOnlyResolver.resolve(name));
+        assert!(r.is_err());
+    }
 
     fn v4(s: &str) -> IpAddr {
         s.parse().unwrap()

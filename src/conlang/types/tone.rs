@@ -55,14 +55,13 @@ impl<'de> Deserialize<'de> for ToneKind {
 /// sandhi rules.
 #[derive(Debug, Clone, Deserialize)]
 pub struct ToneSystem {
-    /// Classification (informational now; consumed by tone validation + the
-    /// grammar book in a later increment).
-    #[allow(dead_code)]
+    /// Classification. LP-G — validated: a contour system must name its
+    /// contours, a pitch-accent word carries at most one accent (the first
+    /// label), and every kind needs tone-bearing units (vowels).
     pub kind: ToneKind,
     /// Tone labels, e.g. `["H", "L"]` or Mandarin `["1", "2", "3", "4"]`.
-    /// Parsed now; the inventory drives tone validation later.
+    /// LP-G — an entry's lexical `tone` is checked against them.
     #[serde(default)]
-    #[allow(dead_code)]
     pub tones: Vec<String>,
     /// Named tone classes for sandhi contexts (default empty → literal
     /// tone matching).
@@ -71,4 +70,42 @@ pub struct ToneSystem {
     /// Ordered tone-sandhi rules (same notation as allophony, over tones).
     #[serde(default)]
     pub sandhi: Vec<AllophonyRule>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn system(body: &str) -> Result<ToneSystem, String> {
+        crate::hjson_guard::from_str(body).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn kinds_parse_with_their_aliases() {
+        for (s, k) in [
+            ("register", ToneKind::Register),
+            ("Level", ToneKind::Register),
+            ("contour", ToneKind::Contour),
+            ("pitch_accent", ToneKind::PitchAccent),
+            ("pitch-accent", ToneKind::PitchAccent),
+            ("accent", ToneKind::PitchAccent),
+        ] {
+            assert_eq!(ToneKind::parse(s), Some(k), "{s}");
+        }
+        assert_eq!(ToneKind::parse("melodic"), None);
+    }
+
+    #[test]
+    fn a_system_deserializes_with_defaults_and_rejects_an_unknown_kind() {
+        let t = system(r#"{ kind: "contour", tones: ["1", "2", "3"], classes: { Low: ["3"] }, sandhi: [ { rule: "3 > 2 / _ 3" } ] }"#).unwrap();
+        assert_eq!(t.kind, ToneKind::Contour);
+        assert_eq!(t.tones, vec!["1", "2", "3"]);
+        assert_eq!(t.classes["Low"], vec!["3"]);
+        assert_eq!(t.sandhi.len(), 1);
+        // tones / classes / sandhi default to empty.
+        let t = system(r#"{ kind: "register" }"#).unwrap();
+        assert!(t.tones.is_empty() && t.classes.is_empty() && t.sandhi.is_empty());
+        let e = system(r#"{ kind: "melodic" }"#).unwrap_err();
+        assert!(e.contains("unknown tone kind `melodic`"), "{e}");
+    }
 }

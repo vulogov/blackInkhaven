@@ -1907,7 +1907,7 @@ impl WorldbuilderApp {
         };
         let norm = |p: &str| p.trim_start_matches("./").to_string();
         let on_disk = match std::fs::read_to_string(self.layout.root.join("world.hjson")) {
-            Ok(raw) => match serde_hjson::from_str::<serde_json::Value>(&raw) {
+            Ok(raw) => match crate::hjson_guard::from_str::<serde_json::Value>(&raw) {
                 Ok(v) => v.pointer("/geology/dem/path").and_then(|p| p.as_str()).map(norm),
                 // A definition that exists but cannot be read: we cannot tell
                 // what it references, so remove nothing.
@@ -2341,7 +2341,7 @@ impl WorldbuilderApp {
         match std::fs::read_to_string(self.layout.root.join("world.hjson")) {
             Ok(raw) => {
                 crate::hjson_guard::check_hjson_depth(&raw)?;
-                serde_hjson::from_str::<serde_json::Value>(&raw).map_err(|e| e.to_string())
+                crate::hjson_guard::from_str::<serde_json::Value>(&raw).map_err(|e| e.to_string())
             }
             // Only a MISSING file means "start from the starter"; a file that
             // exists but cannot be read (permissions, non-UTF-8 bytes) is an
@@ -2360,7 +2360,7 @@ impl WorldbuilderApp {
                         _ => None,
                     })
                     .unwrap_or_else(|| "Untitled world".to_string());
-                serde_hjson::from_str::<serde_json::Value>(&crate::world::starter_template(&name))
+                crate::hjson_guard::from_str::<serde_json::Value>(&crate::world::starter_template(&name))
                     .map_err(|e| format!("starter template: {e}"))
             }
         }

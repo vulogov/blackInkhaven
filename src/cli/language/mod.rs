@@ -32,6 +32,16 @@ use super::{LanguageCommand, LanguageExportFormat};
 // re-exports their items at `crate::cli::language::*` so both the `run` dispatch
 // and external callers (`stdlib::lang`, `export::html::companions`) keep their
 // paths unchanged.
+/// 3.26 LP-F — print a line, or append it to the capture buffer when a
+/// companion command is running the handler (see [`capture`]).
+macro_rules! out {
+    ($($t:tt)*) => { $crate::cli::language::out_line(format!($($t)*), false) };
+}
+/// [`out!`] for the stderr notes (hints, counts).
+macro_rules! outn {
+    ($($t:tt)*) => { $crate::cli::language::out_line(format!($($t)*), true) };
+}
+
 mod authoring;
 mod books;
 mod contact;
@@ -39,7 +49,7 @@ mod diachronic;
 mod doctor;
 mod expressions;
 mod import;
-mod lexicon;
+pub(crate) mod lexicon;
 mod metrics;
 mod morphology;
 mod phonology;
@@ -175,6 +185,7 @@ pub fn run(project: &Path, cmd: LanguageCommand) -> Result<()> {
             count,
             json,
         } => generate_word(project, &language, &role, count as usize, json),
+        LanguageCommand::Rules { language, chain, json } => phonology::rule_interactions(project, &language, &chain, json),
         LanguageCommand::Syllabify { language, word, json } => {
             syllabify_word(project, &language, &word, json)
         }
@@ -300,6 +311,9 @@ pub fn run(project: &Path, cmd: LanguageCommand) -> Result<()> {
             word,
             text,
         } => idiolect(project, &character, word.as_deref(), text.as_deref()),
+        LanguageCommand::At { language, year, text, variety, json } => {
+            language_at(project, &language, &year, &text.join(" "), variety.as_deref(), json)
+        }
         LanguageCommand::ScanManuscript { language, json } => {
             scan_manuscript(project, &language, json)
         }
@@ -326,6 +340,13 @@ pub fn run(project: &Path, cmd: LanguageCommand) -> Result<()> {
             negator,
             question,
             q_particle,
+            tense,
+            aspect,
+            mood,
+            evidential,
+            indirect,
+            obliques,
+            subject_possessor,
             json,
         } => sentence(
             project,
@@ -344,11 +365,17 @@ pub fn run(project: &Path, cmd: LanguageCommand) -> Result<()> {
             negator.as_deref(),
             question,
             q_particle.as_deref(),
+            &SentenceMore { tense, aspect, mood, evidential, indirect, obliques, subject_possessor },
             json,
         ),
-        LanguageCommand::Translate { language, text, trace, json } => {
-            translate(project, &language, &text, trace, json)
-        }
+        LanguageCommand::Translate { language, text, from, variety, at, trace, json } => translate(
+            project,
+            &language,
+            &text,
+            &TranslateFlags { from, variety, at },
+            trace,
+            json,
+        ),
         LanguageCommand::Reverse { language, text, json } => {
             reverse_translate(project, &language, &text, json)
         }
@@ -362,8 +389,8 @@ pub fn run(project: &Path, cmd: LanguageCommand) -> Result<()> {
         LanguageCommand::Corpus { language, pool, limit, yes, json } => {
             corpus(project, &language, pool.as_deref(), limit, yes, json)
         }
-        LanguageCommand::Eval { language, test_set, limit, json } => {
-            eval(project, &language, test_set.as_deref(), limit, json)
+        LanguageCommand::Eval { language, test_set, limit, from, variety, json } => {
+            eval(project, &language, test_set.as_deref(), limit, from.as_deref(), variety.as_deref(), json)
         }
         LanguageCommand::ExportTranslation { language, output } => {
             export_translation(project, &language, output.as_deref())
@@ -1219,6 +1246,42 @@ fn warn_unknown_tokens(text: &str, entries: &[crate::language_entry::DictionaryE
 }
 
 
+/// [`pronounce`] for a dictionary entry: LP-G — its lexical tone, after
+/// sandhi, marks each syllable (`má.rà`).
+pub(crate) fn pronounce_entry(
+    phon: &crate::conlang::Phonology,
+    e: &crate::language_entry::DictionaryEntry,
+) -> Option<String> {
+    let pros = crate::conlang::phonology::prosody::headword(phon, e);
+    if !pros.has_tone() {
+        return pronounce(phon, &e.word);
+    }
+    let tones = pros.surface;
+    let seq = phon.segment(&e.word);
+    if seq.is_empty() || !seq.iter().all(|s| phon.phoneme(s).is_some()) {
+        return None;
+    }
+    let surface = crate::conlang::phonology::allophony_eval::surface_form(phon, &seq);
+    let sylls = crate::conlang::phonology::syllable::syllabify(phon, &surface);
+    if sylls.is_empty() {
+        return None;
+    }
+    Some(
+        sylls
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let (on, nu, co) = (s.onset.join(""), s.nucleus.join(""), s.coda.join(""));
+                match tones.get(i).and_then(|t| t.as_deref()) {
+                    Some(t) if !nu.is_empty() => crate::conlang::phonology::tone_eval::mark_syllable(&on, &nu, &co, t),
+                    _ => format!("{on}{nu}{co}"),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("."),
+    )
+}
+
 /// Syllabified surface pronunciation of a headword (e.g. `ka.ta`), or `None`
 /// when it doesn't read as the language's phonemes.
 pub(crate) fn pronounce(phon: &crate::conlang::Phonology, word: &str) -> Option<String> {
@@ -1601,13 +1664,13 @@ mod tests {
         assert!(body.contains("\"Atal sora-mi.\""));
         // Round-trips through the parser.
         let parsed: serde_hjson::Value =
-            serde_hjson::from_str(&body).expect("imported entry body must parse");
+            crate::hjson_guard::from_str(&body).expect("imported entry body must parse");
         let _ = parsed;
     }
 
     #[test]
     fn meta_overview_seed_parses() {
-        let _: serde_hjson::Value = serde_hjson::from_str(META_OVERVIEW_BODY)
+        let _: serde_hjson::Value = crate::hjson_guard::from_str(META_OVERVIEW_BODY)
             .expect("META_OVERVIEW_BODY must be valid HJSON");
     }
 
@@ -1616,19 +1679,19 @@ mod tests {
         let body = seed_dictionary_entry_body(
             "aiya", "interjection", "hail", Some("Aiya!"), Some(2),
         );
-        let _: serde_hjson::Value = serde_hjson::from_str(&body)
+        let _: serde_hjson::Value = crate::hjson_guard::from_str(&body)
             .expect("dictionary entry seed must be valid HJSON");
     }
 
     #[test]
     fn grammar_rule_seed_parses() {
-        let _: serde_hjson::Value = serde_hjson::from_str(GRAMMAR_RULE_SEED_BODY)
+        let _: serde_hjson::Value = crate::hjson_guard::from_str(GRAMMAR_RULE_SEED_BODY)
             .expect("GRAMMAR_RULE_SEED_BODY must be valid HJSON");
     }
 
     #[test]
     fn phonology_rule_seed_parses() {
-        let _: serde_hjson::Value = serde_hjson::from_str(PHONOLOGY_RULE_SEED_BODY)
+        let _: serde_hjson::Value = crate::hjson_guard::from_str(PHONOLOGY_RULE_SEED_BODY)
             .expect("PHONOLOGY_RULE_SEED_BODY must be valid HJSON");
     }
 
@@ -1909,4 +1972,42 @@ mod tests {
         assert_eq!(escape_hjson(r#"he said "hi""#), r#"he said \"hi\""#);
         assert_eq!(escape_hjson(r"a\b"), r"a\\b");
     }
+}
+
+// ── 3.26 LP-F — running a handler for the Inner Linguist ───────────────────
+
+thread_local! {
+    static SINK: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    static OPEN: std::cell::RefCell<Option<Store>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Where [`out!`] goes: the capture buffer when one is set, else stdout
+/// (`note` → stderr).
+pub(crate) fn out_line(line: String, note: bool) {
+    SINK.with(|sink| match sink.borrow_mut().as_mut() {
+        Some(buf) => {
+            buf.push_str(&line);
+            buf.push('\n');
+        }
+        None if note => eprintln!("{line}"),
+        None => println!("{line}"),
+    })
+}
+
+/// The store a captured handler opens instead of the project path's (the
+/// companion already holds it open); its hierarchy is reloaded (cheap).
+pub(crate) fn open_override() -> Option<Store> {
+    OPEN.with(|o| o.borrow().clone())
+}
+
+/// Run a `language` handler for the Inner Linguist: its `open_lang_book`
+/// reuses `store`, and what it prints is returned as text. The CLI and the
+/// companion so show the same output from the same code.
+pub(crate) fn capture(store: &Store, f: impl FnOnce() -> Result<()>) -> (String, Result<()>) {
+    SINK.with(|s| *s.borrow_mut() = Some(String::new()));
+    OPEN.with(|o| *o.borrow_mut() = Some(store.clone()));
+    let r = f();
+    OPEN.with(|o| *o.borrow_mut() = None);
+    let text = SINK.with(|s| s.borrow_mut().take()).unwrap_or_default();
+    (text, r)
 }

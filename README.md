@@ -27,45 +27,43 @@ one HJSON line away.
 
 ![Inkhaven screenshot](screen.png)
 
-## Latest release · 3.25.0 — The Corpus Reads the Paper
+## Latest release · 3.26.0 — The Language Lives in the Prose
 
-3.25.0 lets the corpus read papers, not just know of them: their open-access
-text, their pages and the author's own Zotero library. No new dependency;
-minimum Rust 1.89:
+3.26.0 brings a constructed language into the prose itself, not just the
+lexicon beside it. No new dependency; minimum Rust 1.89:
 
-- **`/fulltext`**: give it a DOI, an OpenAlex id, an arXiv id or a title,
-  and it fetches the paper's legal open-access PDF (or HTML), caches it and
-  ingests it into the corpus. Only open access, with every hop checked; a
-  paywalled work is reported with its landing page and nothing is fetched.
-- **The fact remembers the page**: PDFs are chunked by page and section,
-  with printed page numbers recovered and the reference list dropped. A
-  fact taken from one paper records its page, so the export cites
-  `@key[p. 12]` and the fact card shows *p. 12 · § 3.2*.
-- **Your own Zotero library**: `/import zotero` reads `zotero.sqlite`
-  read-only, even while Zotero runs. Items become Sources entries
-  (deduplicated by DOI and key, optionally one `--collection`), and their
-  PDFs are read from disk with pages. Re-runs are idempotent, and nothing
-  is ever written back.
-- **`/claims`**: reads a paper section by section into candidate facts
-  with their pages. They wait in `/review`, and near-duplicates are
-  skipped. A plan, `--dry-run`, `--max` and the session budget bound the
-  cost.
-- **`/anachronism --deep`** asks the model, once per chapter (cached), for
-  period-sensitive nouns. A namesake filter keeps a person, a novel or a
-  disambiguation page from dating a glossary or place term.
-- **The HTML site cites**: `@key[p. 12]` renders as *(Quill 1848, p. 12)*,
-  linked to a generated bibliography page. Endnotes group by chapter id,
-  `--snowball --fulltext` reads the open-access neighbours, and
-  `research --check` counts facts that cite a DOI without a page.
-- **The store opens offline**: DuckDB's JSON extension is compiled in, and
-  extensions are never fetched at runtime. A stability pass over
-  everything new is in this release too.
+- **Rules in features**: sound changes and allophony accept feature
+  matrices, sets, optional and repeated groups and syllable / morpheme
+  boundaries. `language rules` reports which rules feed, bleed or never
+  fire.
+- **The gloss card** (`Ctrl+B ;`): the word under the cursor with its
+  readings, pronunciation, script and paradigm. A selection becomes an
+  interlinear gloss.
+- **Impossible inflections are flagged** on save, in review and by
+  `language scan-manuscript`, with the nearest valid form.
+- **`#lang("kel")[…]` spans**: a passage is checked, glossed, typed in its
+  script (`Ctrl+B '`), exported with its font and `lang` attribute, and
+  counted in each character's language mix.
+- **Linguistic anachronism**: dated rules, eras and attestations;
+  `language at <year>` shows the language then, and
+  `/anachronism --language` flags words used before their time.
+- **The Inner Linguist checks itself**: grounded on the language's
+  structure, every form it proposes is checked and one repair turn fixes
+  the invalid ones.
+- **Real prosody and morphology**: secondary stress and weight, tone
+  mapped across the word, root-and-pattern morphology, word classes and
+  an analyser that guesses unknown roots.
+- **Translation for a novel**: tense, aspect, mood, evidentiality,
+  obliques, possessors and relative clauses, negation and questions, from
+  English, Russian, German, French or Spanish.
+- **An audit of the whole codebase**: trust kept outside the project, no
+  lost buffers on a failed save, hardened imports and fetches, and a long
+  list of correctness and performance fixes.
 
-Read the full notes: [`Documentation/RELEASE_NOTES/3.25.0.md`](Documentation/RELEASE_NOTES/3.25.0.md).
-Behaviour changes are listed there under *Upgrade notes*: the HTML site's
-linked citations and bibliography page, `--max` of at least 1, the exit
-code of `--anachronism --deep`, and the `--fulltext` / `--snowball`
-pairing. Existing projects open unchanged.
+Read the full notes: [`Documentation/RELEASE_NOTES/3.26.0.md`](Documentation/RELEASE_NOTES/3.26.0.md).
+Behaviour changes are listed there under *Upgrade notes*. Most important:
+**a project trusted before 3.26 must be trusted again** with
+`inkhaven trust --grant`. Existing projects and languages open unchanged.
 
 **Stable baseline · 3.0.0.** 3.0.0 remains the stable, maintained edition — the
 intelligence suite that watches, reads, and remembers itself (SEMNET → GRAPHMIND →

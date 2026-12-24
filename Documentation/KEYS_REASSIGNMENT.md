@@ -712,8 +712,8 @@ open:
 {
   scripting: {
     trust_decision: "ask"  # default; require
-                           # <project>/.inkhaven/trust
-                           # marker file to enable
+                           # `inkhaven trust --grant`
+                           # to enable
                            # script auto-load
     fs_unsandboxed: false  # default; confine
                            # ink.fs.* to project root

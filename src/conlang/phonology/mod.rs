@@ -4,6 +4,7 @@
 
 pub mod allophony_eval;
 pub mod ipa;
+pub mod prosody;
 pub mod rewrite;
 pub mod romanize;
 pub mod stress_eval;

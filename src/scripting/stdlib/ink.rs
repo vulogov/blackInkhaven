@@ -1275,7 +1275,7 @@ fn do_ink_thread_list(vm: &mut VM) -> Result<&mut VM> {
             .ok()
             .flatten()
             .and_then(|b| String::from_utf8(b).ok())
-            .and_then(|body| serde_hjson::from_str::<ThreadListLite>(&body).ok())
+            .and_then(|body| crate::hjson_guard::from_str::<ThreadListLite>(&body).ok())
             .map(|t| (t.status, t.weight))
             .unwrap_or_default();
         let mut h: HashMap<String, Value> = HashMap::new();

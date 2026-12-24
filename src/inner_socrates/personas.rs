@@ -37,7 +37,7 @@ struct PersonaFile {
 /// Parse a persona from an HJSON string. Unknown emphasis keys are ignored.
 pub fn parse_persona(body: &str) -> Result<Persona> {
     let f: PersonaFile =
-        serde_hjson::from_str(body).map_err(|e| SocratesError::Parse(e.to_string()))?;
+        crate::hjson_guard::from_str(body).map_err(|e| SocratesError::Parse(e.to_string()))?;
     if f.id.trim().is_empty() {
         return Err(SocratesError::Parse("persona has no id".into()));
     }

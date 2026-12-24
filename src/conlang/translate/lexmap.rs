@@ -45,20 +45,11 @@ pub enum Mapping {
 /// across the supported working languages — the same reduction the gap finder
 /// uses, so the two agree on what "covers" a concept.
 fn content_tokens(s: &str) -> Vec<String> {
-    s.split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .map(|w| w.to_lowercase())
-        .filter(|w| !is_stopword(w))
-        .collect()
-}
-
-fn is_stopword(t: &str) -> bool {
-    matches!(
-        t,
-        "to" | "the" | "a" | "an"                       // english
-            | "le" | "la" | "les" | "un" | "une" | "des" | "du" | "de" // french
-            | "der" | "die" | "das" | "ein" | "eine"    // german
-            | "el" | "los" | "las" | "una" | "unos" | "unas" // spanish
+    crate::conlang::gaps::content_reduce(
+        s.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(|w| w.to_lowercase())
+            .collect(),
     )
 }
 
@@ -144,11 +135,35 @@ impl GlossIndex {
         }
         Mapping::Missing
     }
+
+    /// LP-G — the headword for a grammatical function word: the first sense
+    /// whose whole gloss is one of `glosses` (`not`, `Q`, …), whatever its part
+    /// of speech, in the order the glosses are given. `None` when the lexicon
+    /// records none, so the caller marks the function in the gloss only.
+    pub fn function_word(&self, glosses: &[&str]) -> Option<String> {
+        glosses.iter().find_map(|g| {
+            let needle = g.to_lowercase();
+            self.carrying(&needle).find(|s| s.tokens.len() == 1).map(|s| s.word.clone())
+        })
+    }
 }
+
+/// LP-G — the glosses a lexicon may give its negator, most specific first.
+pub const NEGATOR_GLOSSES: &[&str] = &["not", "neg", "negation", "negative"];
+/// LP-G — the glosses a lexicon may give its polar-question particle.
+pub const QUESTION_GLOSSES: &[&str] = &["q", "interrogative", "question", "whether"];
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_gloss_made_only_of_foreign_stopwords_is_still_indexed() {
+        // 3.26 (audit C13) — "to die": `die` is a German article.
+        let e = DictionaryEntry { word: "mor".into(), pos: "v".into(), translation: "to die".into(), ..Default::default() };
+        let idx = GlossIndex::build(&[e]);
+        assert_eq!(idx.map("die", PosHint::Verb), Mapping::Found { word: "mor".into(), pos: "v".into() });
+    }
 
     fn entry(word: &str, pos: &str, translation: &str) -> DictionaryEntry {
         DictionaryEntry {
@@ -177,6 +192,21 @@ mod tests {
             Mapping::Found { word: "nami".into(), pos: "verb".into() }
         );
         assert_eq!(idx.map("dragon", PosHint::Noun), Mapping::Missing);
+    }
+
+    #[test]
+    fn function_words_are_found_by_their_whole_gloss() {
+        let entries = vec![
+            entry("kira", "noun", "bird"),
+            entry("sona", "noun", "not a bird"),
+            entry("na", "particle", "not"),
+            entry("ka", "particle", "Q"),
+        ];
+        let idx = GlossIndex::build(&entries);
+        assert_eq!(idx.function_word(NEGATOR_GLOSSES).as_deref(), Some("na"));
+        assert_eq!(idx.function_word(QUESTION_GLOSSES).as_deref(), Some("ka"));
+        let bare = GlossIndex::build(&entries[..2]);
+        assert_eq!(bare.function_word(NEGATOR_GLOSSES), None);
     }
 
     #[test]

@@ -343,10 +343,32 @@ fn footnotes_to_asides(body: &str) -> String {
 /// `#footnote[…]` over the escaped text (the markup
 /// delimiters aren't escape targets, so order is safe).
 fn inline(text: &str) -> String {
-    let escaped = escape_xml(text);
+    // 3.26 (audit C18) — Typst escapes (`\$`, `\*`) are literals: hidden from
+    // the emphasis parser, then restored (XML-escaped) as the bare mark.
+    let escaped = escape_xml(&crate::manuscript::protect_escapes(text));
     let with_footnotes = convert_footnotes(&escaped);
     let with_strong = convert_delim(&with_footnotes, '*', "strong");
-    convert_delim(&with_strong, '_', "em")
+    let out = convert_delim(&with_strong, '_', "em");
+    restore_into_xml(&out)
+}
+
+/// [`crate::manuscript::restore_escapes`] for text that is already XML: a
+/// restored `<`, `>` or `&` is written as its entity.
+fn restore_into_xml(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c as u32 {
+            v @ 0xE021..=0xE07E => match char::from_u32(v - 0xE000).unwrap_or(c) {
+                '<' => out.push_str("&lt;"),
+                '>' => out.push_str("&gt;"),
+                '&' => out.push_str("&amp;"),
+                '"' => out.push_str("&quot;"),
+                r => out.push(r),
+            },
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// Replace `#footnote[…]` with an inline footnote span.
@@ -358,7 +380,8 @@ fn convert_footnotes(s: &str) -> String {
     while let Some(pos) = rest.find(needle) {
         out.push_str(&rest[..pos]);
         let after = &rest[pos + needle.len()..];
-        if let Some(end) = after.find(']') {
+        // 3.26 (audit C18) — the matching bracket, not the first `]`.
+        if let Some(end) = crate::manuscript::matching_bracket(after) {
             let inner = &after[..end];
             out.push_str(&format!(
                 "<span class=\"footnote\">[{inner}]</span>"
@@ -635,6 +658,14 @@ fn content_opf(meta: &EpubMeta, chapters: &[EpubChapter]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inline_shows_typst_escapes_as_literals() {
+        // 3.26 (audit C18)
+        assert_eq!(inline("Cost \\$5 \\<b\\>"), "Cost $5 &lt;b&gt;");
+        assert_eq!(inline("\\*x\\* and *y*"), "*x* and <strong>y</strong>");
+        assert!(inline("#footnote[see #link(\"u\")[site] p. 3] end").contains("p. 3]</span> end"));
+    }
 
     // ── escape_xml ────────────────────────────────────
 

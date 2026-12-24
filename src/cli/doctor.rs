@@ -200,7 +200,7 @@ pub fn run_tts_test(project: &Path, text: &str) -> Result<()> {
     println!("text:    {text:?}");
 
     let cfg_path = project.join("inkhaven.hjson");
-    let cfg = match Config::load(&cfg_path) {
+    let cfg = match Config::load_layered(&cfg_path) {
         Ok(c) => {
             println!("config:  loaded from {}", cfg_path.display());
             c
@@ -561,8 +561,7 @@ pub fn report(project: &Path) -> Result<String> {
             scripting_notes.push(format!(
                 "the project defines {hooks_in_bootstrap} hook(s) in the bootstrap and has {scripts} Script \
                  node(s), but trust is {} — none of it runs, so every hook silently does nothing. \
-                 Set scripting.trust_decision = \"trust\" in inkhaven.hjson or create \
-                 <project>/.inkhaven/trust (marker line `trust`) once you have audited the code.",
+                 Run `inkhaven trust --grant` once you have audited the code.",
                 match outcome {
                     crate::scripting::TrustOutcome::Deny => "deny",
                     _ => "pending opt-in",

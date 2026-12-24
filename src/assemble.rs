@@ -92,6 +92,14 @@ pub fn assemble_book(
     // chapters, paragraphs, or PDFs from previous runs don't linger
     // and confuse a follow-up `typst compile`.
     if out_book.exists() {
+        // 3.26 (audit S3) — never wipe the manuscript, the store or a
+        // directory that holds the project, whatever the config says.
+        if let Some(why) = crate::store::artefacts_root_conflict(layout, &out_book, false) {
+            return Err(Error::Config(format!(
+                "refusing to clear the build directory {}: {why}",
+                out_book.display()
+            )));
+        }
         std::fs::remove_dir_all(&out_book).map_err(Error::Io)?;
     }
     std::fs::create_dir_all(&out_book_subtree).map_err(Error::Io)?;
@@ -184,11 +192,47 @@ pub fn assemble_book(
     done += 1;
     progress(done, total, &PathBuf::from(format!("{}.typ", book_node.slug)));
 
+    // 3.26 LP-D — language spans compile in every assembled file.
+    expand_language_spans(store, &hierarchy, &out_book)?;
+
     Ok(AssemblyReport {
         files_written: done,
         root_typ,
         bibliography_entries,
     })
+}
+
+/// 3.26 LP-D — rewrite every assembled `.typ` file that has a
+/// `#lang("…")[…]` span into the `#text(…)` call [`crate::conlang::span::expand_for_typst`]
+/// builds, so a span compiles where no `lang` definition is in scope (an
+/// `#include`d file sees none). The language table is built only when a span
+/// is found.
+fn expand_language_spans(store: &Store, hierarchy: &Hierarchy, out_book: &Path) -> Result<()> {
+    let mut table: Option<crate::conlang::span::LangTable> = None;
+    let mut stack = vec![out_book.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if path.extension().and_then(|x| x.to_str()) != Some("typ") {
+                continue;
+            }
+            let Ok(body) = std::fs::read_to_string(&path) else { continue };
+            if !body.contains("#lang(") {
+                continue;
+            }
+            let t = table.get_or_insert_with(|| crate::conlang::span::LangTable::load(store, hierarchy));
+            let expanded = crate::conlang::span::expand_for_typst(&body, t);
+            if expanded != body {
+                std::fs::write(&path, expanded.as_bytes()).map_err(Error::Io)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Collect citation entries from the **Sources** system book and write them to
@@ -682,7 +726,7 @@ fn jinja_context_for_node(
         let Ok(raw) = std::fs::read_to_string(layout.root.join(rel)) else {
             continue;
         };
-        match serde_hjson::from_str::<serde_json::Value>(&raw) {
+        match crate::hjson_guard::from_str::<serde_json::Value>(&raw) {
             Ok(v) => {
                 linked.insert(ln.slug.clone(), v);
             }

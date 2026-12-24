@@ -66,7 +66,9 @@ pub(crate) fn font_build(
             dir.push("fonts");
             std::fs::create_dir_all(&dir)
                 .map_err(|e| Error::Config(format!("creating {}: {e}", dir.display())))?;
-            default_out = dir.join(&resolved_family);
+            // 3.26 (audit S16) — the family is project data: one safe
+            // path component, never `/tmp/x` or `../x`.
+            default_out = dir.join(lang_slug(&resolved_family));
             &default_out
         }
     };
@@ -194,15 +196,20 @@ pub(crate) fn emit_font(
 
     // `--output` sets the stem; the extension follows the format. When both
     // are requested, the UFO and TTF share that stem.
+    // `--output` may carry an extension (`kel.ttf`): drop only a known one, so
+    // a dotted family (`Kel 1.0`) is not truncated to `Kel 1` (audit S16).
     let stem = out
-        .map(|p| p.with_extension(""))
-        .unwrap_or_else(|| std::path::PathBuf::from(family));
+        .map(|p| match p.extension().and_then(|e| e.to_str()) {
+            Some(e) if matches!(e.to_ascii_lowercase().as_str(), "ttf" | "otf" | "ufo") => p.with_extension(""),
+            _ => p.to_path_buf(),
+        })
+        .unwrap_or_else(|| std::path::PathBuf::from(lang_slug(family)));
 
     let skipped_note = if skipped > 0 { format!(", {skipped} skipped") } else { String::new() };
     println!("font `{family}` · {} glyph(s){skipped_note} @ {upm:.0} upm", sources.len());
 
     if want_ufo {
-        let ufo_path = stem.with_extension("ufo");
+        let ufo_path = with_suffix(&stem, "ufo");
         font.save(&ufo_path)
             .map_err(|e| Error::Store(format!("saving UFO: {e}")))?;
         eprintln!("  UFO source → {}", ufo_path.display());
@@ -212,11 +219,19 @@ pub(crate) fn emit_font(
     }
     if want_ttf {
         let ttf = compile::compile_ttf(&font, upm).map_err(Error::Config)?;
-        let ttf_path = stem.with_extension("ttf");
+        let ttf_path = with_suffix(&stem, "ttf");
         crate::io_atomic::write(&ttf_path, &ttf).map_err(Error::Io)?;
         eprintln!("  TrueType font → {} ({} bytes)", ttf_path.display(), ttf.len());
     }
     Ok(())
+}
+
+/// `stem` + `.ext`, appended (never replacing a dot already in the stem).
+fn with_suffix(stem: &std::path::Path, ext: &str) -> std::path::PathBuf {
+    let mut s = stem.as_os_str().to_os_string();
+    s.push(".");
+    s.push(ext);
+    std::path::PathBuf::from(s)
 }
 
 /// A filesystem-safe slug for a language name.

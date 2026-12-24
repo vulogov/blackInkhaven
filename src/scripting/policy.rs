@@ -751,20 +751,20 @@ pub struct Policy {
     /// project open.  Three values:
     ///
     ///   * `"ask"` (default) — scripts are run only
-    ///     when `<project>/.inkhaven/trust` exists
-    ///     and contains the marker line `trust`
-    ///     (case-insensitive).  Without that file
-    ///     the user gets a status-bar notice that
+    ///     when the project was granted with
+    ///     `inkhaven trust --grant` (recorded in
+    ///     the author's own config dir, never in
+    ///     the project).  Otherwise the user gets a status-bar notice that
     ///     scripts are pending opt-in.  Eliminates
     ///     the "open a malicious project, scripts
     ///     auto-execute" risk.
     ///   * `"trust"` — run scripts unconditionally.
     ///     Use only on projects where the user
     ///     authored or audited the scripts.  The
-    ///     `.inkhaven/trust` file becomes
+    ///     trust store entry becomes
     ///     unnecessary.
     ///   * `"deny"` — never run scripts regardless
-    ///     of the trust file.  Useful for opening
+    ///     of the trust store.  Useful for opening
     ///     a project for read-only review.
     ///
     /// Note: a malicious project's HJSON could set

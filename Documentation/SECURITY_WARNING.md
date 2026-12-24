@@ -83,11 +83,12 @@ repository you have not reviewed, a colleague you do not
 know well) may grant that project the ability to:
 
   * **Run code in the Bund scripting VM at project open.**
-    1.2.15+ requires the file `<project>/.inkhaven/trust`
-    (containing a `trust` marker line) OR the HJSON setting
-    `scripting.trust_decision: "trust"` before any script
-    auto-loads.  Do not create the trust file or set the
-    HJSON value unless you have read every paragraph under
+    1.2.15+ requires a trust grant (`inkhaven trust
+    --grant`; since 3.26 recorded in your own
+    `~/.config/inkhaven/trusted-projects.json`, never in the
+    project) OR `scripting.trust_decision: "trust"` in your
+    own global config before any script auto-loads.  Do not
+    grant trust or set the value unless you have read every paragraph under
     the `Scripts` system book and understand what it does.
 
   * **Read or write files inside the project tree** via the
@@ -126,10 +127,12 @@ config came from an untrusted source.  Inkhaven 1.2.15
 filters `..` traversal on `prompts_file` and
 `artefacts_directory`.  Since 3.23 the loader also refuses
 the *privileged* keys from a project that is not trusted
-(`<project>/.inkhaven/trust`): script trust and sandbox
+(`inkhaven trust --grant`): script trust and sandbox
 width, provider `base_url` / `api_key_env`, docs-verify
-runners, TTS binaries, and absolute `artefacts_directory` /
-`backup.out_dir` values.  They are dropped, logged, and
+runners and extensions, the web-search key variable, TTS
+binaries, and any non-default `artefacts_directory` /
+`backup.out_dir`.  Since 3.26 the grant lives outside the
+project, so a shipped `.inkhaven/trust` no longer counts.  They are dropped, logged, and
 listed by `inkhaven trust` and `inkhaven doctor`.  Run
 `inkhaven trust --grant` only after reading the config and
 the Scripts book.  See `CONFIGURATION.md` § *Trust boundary*.
@@ -168,8 +171,8 @@ These were identified during the audit and patched before the
 * **H1 — Bund script auto-load without consent (FIXED).**
   Previously, opening any project silently evaluated every
   Bund script under the `Scripts` system book.  Now gated by
-  `scripting.trust_decision` HJSON + the
-  `<project>/.inkhaven/trust` file marker.
+  `scripting.trust_decision` HJSON + the trust grant
+  (since 3.26 kept outside the project).
 
 * **H2 — `ink.fs.*` sandbox bypass (FIXED).**  Previously,
   `ink.fs.read` and `ink.fs.write` accepted any absolute or

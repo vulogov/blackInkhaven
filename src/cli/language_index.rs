@@ -12,6 +12,14 @@
 use clap::Command;
 
 /// Heading → the subcommands filed under it, in the order the index prints.
+/// Flags worth naming in the index beyond `--json` / `-o`, per command (only
+/// those the command actually has are printed).
+pub const NOTABLE_FLAGS: &[(&str, &[&str])] = &[
+    ("sentence", &["tense", "aspect", "mood", "evidential", "indirect", "oblique", "subject-possessor"]),
+    ("eval", &["from", "variety"]),
+    ("translate", &["from", "variety", "at", "trace"]),
+];
+
 pub const GROUPS: &[(&str, &[&str])] = &[
     ("Set-up and lexicon", &[
         "init", "list", "doctor", "scaffold", "suggest-phonemes", "define-rule", "grammar",
@@ -19,7 +27,7 @@ pub const GROUPS: &[(&str, &[&str])] = &[
         "generate-lexicon", "derive-lexicon", "derive", "gaps", "audit", "stats", "scan-manuscript",
     ]),
     ("Phonology", &[
-        "generate-word", "syllabify", "ipa", "stress", "romanize", "tone", "scan", "trace",
+        "generate-word", "syllabify", "ipa", "stress", "romanize", "tone", "scan", "trace", "rules",
     ]),
     ("Morphology and syntax", &[
         "paradigm", "agree", "sentence", "relative", "complement", "coordinate", "gloss", "igt",
@@ -34,7 +42,7 @@ pub const GROUPS: &[(&str, &[&str])] = &[
     ]),
     ("Corpus and texts", &["texts", "frequency", "concordance", "collocations", "corpus", "eval"]),
     ("Translation", &["translate", "reverse", "cross", "remember", "memory", "export-translation"]),
-    ("Diachronics", &["family-tree", "cognates", "sound-change", "reconstruct", "realism-check"]),
+    ("Diachronics", &["family-tree", "cognates", "sound-change", "reconstruct", "realism-check", "at"]),
     ("Varieties and contact", &[
         "varieties", "lect", "dialects", "propose-dialect", "borrow", "propose-loans", "areal",
         "areal-check", "idiolect", "link-place", "link-character", "speakers", "ecology",
@@ -115,14 +123,21 @@ pub fn render_markdown() -> String {
         out.push_str(&format!("### {heading}\n\n"));
         for name in names {
             let Some(cmd) = lang.find_subcommand(name) else { continue };
-            let mut marks = Vec::new();
+            let mut marks: Vec<String> = Vec::new();
+            if let Some((_, flags)) = NOTABLE_FLAGS.iter().find(|(n, _)| n == name) {
+                for f in *flags {
+                    if cmd.get_arguments().any(|a| a.get_long() == Some(*f)) {
+                        marks.push(format!("`--{f}`"));
+                    }
+                }
+            }
             if cmd.get_arguments().any(|a| a.get_long() == Some("json")) {
-                marks.push("`--json`");
+                marks.push("`--json`".into());
             }
             if cmd.get_arguments().any(|a| a.get_long() == Some("output")) {
-                marks.push("`-o`");
+                marks.push("`-o`".into());
             }
-            let marks = if marks.is_empty() { String::new() } else { format!(" · {}", marks.join(" ")) };
+            let marks = if marks.is_empty() { String::new() } else { format!(" · {}", marks.join(", ")) };
             out.push_str(&format!("- `{name}` — {}{marks}\n", one_line_about(cmd)));
         }
         out.push('\n');

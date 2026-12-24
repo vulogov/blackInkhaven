@@ -40,7 +40,7 @@ use crate::crash::CrashReport;
 pub fn run(report_path: &Path, yes: bool, keep: bool) -> Result<()> {
     let body = std::fs::read_to_string(report_path)
         .with_context(|| format!("read crash report {}", report_path.display()))?;
-    let report: CrashReport = serde_hjson::from_str(&body)
+    let report: CrashReport = crate::hjson_guard::from_str(&body)
         .with_context(|| format!("parse crash report HJSON ({})", report_path.display()))?;
 
     println!(
@@ -84,6 +84,7 @@ pub fn run(report_path: &Path, yes: bool, keep: bool) -> Result<()> {
     let mut skipped = 0usize;
     let mut errors = 0usize;
 
+    let mut rescues: Vec<PathBuf> = Vec::new();
     for (idx, b) in report.rescued_buffers.iter().enumerate() {
         let rescue_path = PathBuf::from(&b.rescue_path);
         // 1.2.15+ Phase S.6 (H3) — validate the
@@ -149,6 +150,35 @@ pub fn run(report_path: &Path, yes: bool, keep: bool) -> Result<()> {
                 }
             },
         };
+
+        // 3.26 (audit S6) — the report is untrusted input (any file named
+        // `inkhaven-crash-*.hjson`): its `rescue_path` is never read or moved.
+        // The rescue is always `<target>.inkhaven-rescue` beside the target,
+        // which only someone who could already write that directory can
+        // plant, and the target must be a paragraph under `books/`.
+        if project_root.is_some()
+            && !original
+                .strip_prefix(project_root.unwrap_or(Path::new("")))
+                .is_ok_and(|rel| rel.starts_with(crate::project::BOOKS_DIR))
+        {
+            eprintln!(
+                "  [{}/{}] {}: rejected (not a paragraph under books/)",
+                idx + 1,
+                report.rescued_buffers.len(),
+                b.paragraph_rel_path,
+            );
+            errors += 1;
+            continue;
+        }
+        let rescue_path = crate::crash::rescue::rescue_path_for(&original);
+        if rescue_path.as_os_str() != std::ffi::OsStr::new(&b.rescue_path) {
+            eprintln!(
+                "       note: the report names rescue {}; using {} beside the paragraph",
+                b.rescue_path,
+                rescue_path.display()
+            );
+        }
+        rescues.push(rescue_path.clone());
 
         println!(
             "  [{}/{}] {}",
@@ -240,7 +270,7 @@ pub fn run(report_path: &Path, yes: bool, keep: bool) -> Result<()> {
 
     if !keep {
         let dest_dir = recovered_directory(project_root, report_path)?;
-        move_to_recovered(report_path, &report, &dest_dir)?;
+        move_to_recovered(report_path, &rescues, &dest_dir)?;
         println!("Moved report + rescue files into {}", dest_dir.display());
     }
 
@@ -362,7 +392,7 @@ fn recovered_directory(
 /// succeeded.
 fn move_to_recovered(
     report_path: &Path,
-    report: &CrashReport,
+    rescues: &[PathBuf],
     dest_dir: &Path,
 ) -> Result<()> {
     let report_dest = dest_dir.join(
@@ -376,8 +406,9 @@ fn move_to_recovered(
             report_path.display()
         );
     }
-    for b in &report.rescued_buffers {
-        let rescue = Path::new(&b.rescue_path);
+    // 3.26 (audit S6) — only the rescue files this run derived and read,
+    // never a path the report names.
+    for rescue in rescues {
         if !rescue.exists() {
             continue;
         }
@@ -396,9 +427,7 @@ fn move_to_recovered(
     Ok(())
 }
 
-/// Used when the report had no rescued buffers — we
-/// still want to clean up the report file unless
-/// `--keep`.
+/// Move just the report (no rescued buffers).
 fn move_report_only(report_path: &Path) -> Result<()> {
     let dest_dir = report_path
         .parent()
@@ -445,7 +474,7 @@ mod tests {
                 path: Some(project_root.display().to_string()),
                 open_book: Some("manuscript".to_string()),
                 open_paragraph: Some("ch1/opening".to_string()),
-                open_paragraph_rel_path: Some("manuscript/ch1/opening.typ".to_string()),
+                open_paragraph_rel_path: Some("books/ch1/opening.typ".to_string()),
             },
             rescued_buffers: rescues,
             recent_actions: ActionRing::default(),
@@ -479,21 +508,47 @@ mod tests {
     }
 
     #[test]
+    fn a_crafted_report_cannot_write_outside_books_or_move_other_files() {
+        // 3.26 (audit S6)
+        let dir = std::env::temp_dir().join(format!("ink-recover-crafted-{}", std::process::id()));
+        let project = dir.join("victim");
+        std::fs::create_dir_all(project.join(".ssh")).unwrap();
+        let target = project.join(".ssh/authorized_keys");
+        std::fs::write(&target, "ORIGINAL").unwrap();
+        let elsewhere = dir.join("unrelated.txt");
+        std::fs::write(&elsewhere, "MINE").unwrap();
+        let outcome = RescueOutcome {
+            paragraph_rel_path: ".ssh/authorized_keys".to_string(),
+            rescue_path: elsewhere.display().to_string(),
+            bytes: 4,
+            cursor_row: 0,
+            cursor_col: 0,
+            mirror_captured_at: "2026-05-31T13:59:00Z".to_string(),
+            error: None,
+        };
+        let report_path = write_test_report(&dir, &project, vec![outcome]);
+        assert!(super::run(&report_path, true, false).is_err());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "ORIGINAL");
+        assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "MINE");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn run_applies_rescue_with_yes_flag() {
         let dir = std::env::temp_dir().join(format!(
             "ink-recover-yes-{}",
             std::process::id()
         ));
-        std::fs::create_dir_all(dir.join("proj/manuscript/ch1")).unwrap();
+        std::fs::create_dir_all(dir.join("proj/books/ch1")).unwrap();
 
         let project = dir.join("proj");
-        let original = project.join("manuscript/ch1/opening.typ");
+        let original = project.join("books/ch1/opening.typ");
         std::fs::write(&original, "ON DISK BODY").unwrap();
-        let rescue = project.join("manuscript/ch1/opening.typ.inkhaven-rescue");
+        let rescue = project.join("books/ch1/opening.typ.inkhaven-rescue");
         std::fs::write(&rescue, "RESCUED BODY").unwrap();
 
         let outcome = RescueOutcome {
-            paragraph_rel_path: "manuscript/ch1/opening.typ".to_string(),
+            paragraph_rel_path: "books/ch1/opening.typ".to_string(),
             rescue_path: rescue.display().to_string(),
             bytes: 12,
             cursor_row: 0,
@@ -539,16 +594,16 @@ mod tests {
             "ink-recover-identical-{}",
             std::process::id()
         ));
-        std::fs::create_dir_all(dir.join("proj/manuscript/ch1")).unwrap();
+        std::fs::create_dir_all(dir.join("proj/books/ch1")).unwrap();
 
         let project = dir.join("proj");
-        let original = project.join("manuscript/ch1/opening.typ");
-        let rescue = project.join("manuscript/ch1/opening.typ.inkhaven-rescue");
+        let original = project.join("books/ch1/opening.typ");
+        let rescue = project.join("books/ch1/opening.typ.inkhaven-rescue");
         std::fs::write(&original, "SAME BODY").unwrap();
         std::fs::write(&rescue, "SAME BODY").unwrap();
 
         let outcome = RescueOutcome {
-            paragraph_rel_path: "manuscript/ch1/opening.typ".to_string(),
+            paragraph_rel_path: "books/ch1/opening.typ".to_string(),
             rescue_path: rescue.display().to_string(),
             bytes: 9,
             cursor_row: 0,

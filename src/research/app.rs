@@ -1789,11 +1789,32 @@ impl ResearchApp {
             self.status_message = Some("anachronism: a run is still in progress".to_string());
             return;
         }
+        // 3.26 LP-E — `--language`: the project languages' stage (any calendar,
+        // no network), synchronous.
+        let words: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();
+        if words.contains(&"--language") {
+            let rest: Vec<&str> = words.into_iter().filter(|w| *w != "--language").collect();
+            let scope = if rest.is_empty() { "all".to_string() } else { rest.join(" ") };
+            let prompt = format!("/anachronism {scope} --language");
+            let body = match super::anachronism_lang::run(&self.store, &self.layout, &self.hierarchy, &self.cfg, &scope) {
+                Ok(r) => {
+                    self.status_message = Some(format!("anachronism --language: {} hit(s)", r.hits()));
+                    super::anachronism_lang::render(&r)
+                }
+                Err(e) => {
+                    self.status_message = Some("anachronism --language: skipped".to_string());
+                    format!("anachronism --language: {e}")
+                }
+            };
+            self.chat_history.push(ChatTurn::with_response(prompt, body));
+            self.chat_scroll = 0;
+            return;
+        }
         let (scope, deep, max, dry_run) = match deep_pass::parse_args(arg.unwrap_or("")) {
             Ok(v) => v,
             Err(why) => {
                 self.status_message =
-                    Some(format!("{why} — usage: /anachronism [book|book/chapter|all] [--deep [--max N]] [--dry-run]"));
+                    Some(format!("{why} — usage: /anachronism [book|book/chapter|all] [--deep [--max N]] [--dry-run] [--language]"));
                 return;
             }
         };
@@ -2672,19 +2693,12 @@ impl ResearchApp {
             let mut files = 0usize;
             let mut chunks = 0usize;
             let mut errors = 0usize;
-            for entry in walkdir::WalkDir::new(p).into_iter().filter_map(|e| e.ok()) {
-                let fp = entry.path();
-                if !fp.is_file() {
-                    continue;
-                }
-                let ext = fp.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-                if !matches!(ext.as_str(), "md" | "markdown" | "txt" | "text" | "pdf") {
-                    continue;
-                }
-                match self.import_one_file(fp) {
-                    Ok(n) => {
+            // 3.26 (audit S11) — symlinks are not followed.
+            for fp in super::imports::importable_files(p) {
+                match self.import_one_file(&fp) {
+                    Ok(r) => {
                         files += 1;
-                        chunks += n;
+                        chunks += r.chunks;
                     }
                     Err(_) => errors += 1,
                 }
@@ -2697,10 +2711,9 @@ impl ResearchApp {
             return;
         }
         match self.import_one_file(p) {
-            Ok(n) => {
-                let name = super::imports::source_name(p);
+            Ok(r) => {
                 self.status_message =
-                    Some(format!("✓ imported `{name}` — {n} chunk(s) as a research source"));
+                    Some(format!("✓ imported `{}` — {} chunk(s) as a research source", r.name, r.chunks));
             }
             Err(e) => self.status_message = Some(format!("import: {e}")),
         }
@@ -2708,56 +2721,17 @@ impl ResearchApp {
 
     /// Read + chunk + embed one file as a research source; returns the chunk
     /// count. Re-import drops the same-named source's previous chunks first.
-    fn import_one_file(&mut self, p: &std::path::Path) -> std::result::Result<usize, String> {
-        use super::imports;
-        let text = imports::read_source(p).map_err(|e| e.to_string())?;
-        let chunk_chars = self.cfg.research.import_chunk_chars.max(200);
-        let chunks = imports::chunk_text(&text, chunk_chars);
-        if chunks.is_empty() {
-            return Err("no text extracted".to_string());
-        }
-        let name = imports::source_name(p);
-        let abs = std::fs::canonicalize(p)
-            .map(|c| c.to_string_lossy().into_owned())
-            .unwrap_or_else(|_| p.to_string_lossy().into_owned());
-        let now = chrono::Utc::now().to_rfc3339();
-        let mut doc_ids = Vec::new();
-        for (i, chunk) in chunks.iter().enumerate() {
-            let meta = serde_json::json!({
-                "kind": imports::SOURCE_KIND, "source": abs, "name": name,
-                "thread": self.thread.name, "chunk": i, "imported_at": now,
-            });
-            // BUG-6 — record successes and keep going (never return mid-loop):
-            // a mid-loop return would leave earlier chunks in the vector store but
-            // absent from the sidecar → orphans `/forget` can't remove.
-            if let Ok(id) = self.store.raw().add_document(meta, chunk.as_bytes()) {
-                doc_ids.push(id.to_string());
-            }
-        }
-        let mut imports_store = imports::Imports::load(&self.layout);
-        if let Some(old) = imports_store.sources.get(&name) {
-            for id in &old.doc_ids {
-                if let Ok(uuid) = uuid::Uuid::parse_str(id) {
-                    let _ = self.store.raw().delete_document(uuid);
-                }
-            }
-        }
-        let chunks_n = doc_ids.len();
-        imports_store.sources.insert(
-            name.clone(),
-            imports::ImportedSource {
-                name,
-                path: abs,
-                doc_ids,
-                thread: self.thread.name.clone(),
-                imported_at: now,
-                chunks: chunks_n,
-                mtime: None,
-                identity: String::new(),
-            },
-        );
-        let _ = imports_store.save(&self.layout);
-        Ok(chunks_n)
+    fn import_one_file(&mut self, p: &std::path::Path) -> std::result::Result<super::imports::FileImport, String> {
+        // 3.26 (audit C6) — the shared all-or-nothing path.
+        super::imports::import_file(
+            &self.layout,
+            &self.store,
+            self.cfg.research.import_chunk_chars,
+            p,
+            &self.thread.name,
+            false,
+        )
+        .map_err(|e| e.to_string())
     }
 
     /// `/import` (bare) — list the imported research sources.
@@ -7540,25 +7514,36 @@ pub(crate) fn import_cli(layout: &ProjectLayout, cfg: &Config, store: &Store, pa
         return Ok(());
     }
     if p.is_dir() {
-        let (mut files, mut chunks) = (0usize, 0usize);
-        for entry in walkdir::WalkDir::new(p).into_iter().filter_map(|e| e.ok()) {
-            let fp = entry.path();
-            let ext = fp.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-            if fp.is_file() && matches!(ext.as_str(), "md" | "markdown" | "txt" | "text" | "pdf") {
-                match embed_source_file(layout, cfg, store, fp) {
-                    Ok(n) => {
-                        files += 1;
-                        chunks += n;
-                    }
-                    Err(e) => eprintln!("  skipped {}: {e}", fp.display()),
+        let (mut files, mut chunks, mut unchanged, mut failed) = (0usize, 0usize, 0usize, 0usize);
+        // 3.26 (audit S11, P5) — symlinks are not followed, and a file unchanged
+        // since its last import is not re-embedded.
+        for fp in super::imports::importable_files(p) {
+            match super::imports::import_file(layout, store, cfg.research.import_chunk_chars, &fp, "", true) {
+                Ok(r) if r.unchanged => unchanged += 1,
+                Ok(r) => {
+                    files += 1;
+                    chunks += r.chunks;
+                }
+                Err(e) => {
+                    failed += 1;
+                    eprintln!("  skipped {}: {e}", fp.display());
                 }
             }
         }
-        println!("imported {files} file(s), {chunks} chunk(s) from `{}`", p.display());
+        println!(
+            "imported {files} file(s), {chunks} chunk(s) from `{}`{}",
+            p.display(),
+            if unchanged > 0 { format!(" ({unchanged} unchanged)") } else { String::new() }
+        );
+        // 3.26 (audit C6) — a failed file fails the folder, so a sync is not
+        // stamped done and is retried next launch.
+        if failed > 0 {
+            anyhow::bail!("{failed} file(s) under `{}` could not be imported", p.display());
+        }
         return Ok(());
     }
-    let n = embed_source_file(layout, cfg, store, p)?;
-    println!("imported `{}` — {n} chunk(s) as a research source", super::imports::source_name(p));
+    let r = super::imports::import_file(layout, store, cfg.research.import_chunk_chars, p, "", false)?;
+    println!("imported `{}` — {} chunk(s) as a research source", r.name, r.chunks);
     Ok(())
 }
 
@@ -7569,8 +7554,9 @@ pub(crate) fn import_bibtex(cfg: &Config, store: &Store, p: &std::path::Path) ->
     let entries = crate::sources::parse_bibtex(&text);
     let total = entries.len();
     let mut added = 0usize;
+    let mut ix = super::zotero::SourcesIndex::load(store);
     for entry in &entries {
-        if add_bibentry(store, cfg, entry).unwrap_or(false) {
+        if add_bibentry_in(store, cfg, entry, &mut ix).unwrap_or(false) {
             added += 1;
         }
     }
@@ -7584,8 +7570,9 @@ pub(crate) fn import_csl_json(cfg: &Config, store: &Store, p: &std::path::Path) 
     let entries = parse_csl_json(&text)?;
     let total = entries.len();
     let mut added = 0usize;
+    let mut ix = super::zotero::SourcesIndex::load(store);
     for entry in &entries {
-        if add_bibentry(store, cfg, entry).unwrap_or(false) {
+        if add_bibentry_in(store, cfg, entry, &mut ix).unwrap_or(false) {
             added += 1;
         }
     }
@@ -7676,10 +7663,43 @@ pub(crate) fn add_bibentry(
     cfg: &Config,
     entry: &crate::sources::BibEntry,
 ) -> anyhow::Result<bool> {
+    let mut ix = super::zotero::SourcesIndex::load(store);
+    add_bibentry_in(store, cfg, entry, &mut ix)
+}
+
+/// [`add_bibentry`] against an index the caller holds — a batch import loads
+/// it once (audit P4) instead of once per entry.
+///
+/// 3.26 (audit C16) — dedup across the **whole** Sources book: a work whose
+/// DOI is already there is not added again (whatever its key or chapter);
+/// a key already taken by a *different* work gets a letter suffix
+/// (`smith2020b`) instead of being reported as present.
+pub(crate) fn add_bibentry_in(
+    store: &Store,
+    cfg: &Config,
+    entry: &crate::sources::BibEntry,
+    ix: &mut super::zotero::SourcesIndex,
+) -> anyhow::Result<bool> {
     use crate::store::{InsertPosition, NodeKind};
     if !entry.is_valid() {
         return Ok(false);
     }
+    if entry.doi.as_deref().is_some_and(|d| !d.trim().is_empty() && ix.has_doi(d)) {
+        return Ok(false);
+    }
+    let title_lc = entry.title.trim().to_lowercase();
+    let mut entry = entry.clone();
+    if let Some(existing) = ix.title_of_key(&entry.key) {
+        if existing == title_lc {
+            return Ok(false); // the same work under the same key
+        }
+        let base = entry.key.clone();
+        let Some(free) = ('b'..='z').map(|c| format!("{base}{c}")).find(|k| ix.title_of_key(k).is_none()) else {
+            return Ok(false);
+        };
+        entry.key = free;
+    }
+    let entry = &entry;
     let hier = crate::store::hierarchy::Hierarchy::load(store)?;
     let book = hier
         .iter()
@@ -7688,21 +7708,23 @@ pub(crate) fn add_bibentry(
         })
         .ok_or_else(|| anyhow::anyhow!("Sources book missing"))?
         .clone();
-    let chapter = match hier
+    let (chapter, created) = match hier
         .children_of(Some(book.id))
         .into_iter()
         .find(|n| n.kind == NodeKind::Chapter && n.title.eq_ignore_ascii_case("Research"))
         .cloned()
     {
-        Some(c) => c,
-        None => store.create_node(cfg, &hier, NodeKind::Chapter, "Research", Some(&book), None, InsertPosition::End)?,
+        Some(c) => (c, false),
+        None => (store.create_node(cfg, &hier, NodeKind::Chapter, "Research", Some(&book), None, InsertPosition::End)?, true),
     };
-    // Dedup by cite key (case-insensitive) within the chapter.
+    // A paragraph titled with the key (an entry whose body did not parse) is
+    // still a collision in this chapter.
     let key_lc = entry.key.to_lowercase();
     if hier.children_of(Some(chapter.id)).into_iter().any(|n| n.title.to_lowercase() == key_lc) {
         return Ok(false);
     }
-    let hier = crate::store::hierarchy::Hierarchy::load(store)?;
+    // Reload only when the chapter was just created (audit P4).
+    let hier = if created { crate::store::hierarchy::Hierarchy::load(store)? } else { hier };
     let mut node =
         store.create_node(cfg, &hier, NodeKind::Paragraph, &entry.key, Some(&chapter), None, InsertPosition::End)?;
     node.content_type = Some("hjson".to_string());
@@ -7714,6 +7736,7 @@ pub(crate) fn add_bibentry(
             .with_context(|| format!("write citation {}", entry.key))?;
     }
     store.update_paragraph_content(&mut node, body.as_bytes())?;
+    ix.insert(entry);
     Ok(true)
 }
 
@@ -7766,48 +7789,6 @@ pub(crate) fn collect_research_bibentries(store: &Store, h: &Hierarchy) -> Vec<c
         }
     }
     out
-}
-
-/// Embed one file as a research source (thread-global); returns the chunk count.
-fn embed_source_file(layout: &ProjectLayout, cfg: &Config, store: &Store, p: &std::path::Path) -> Result<usize> {
-    use super::imports;
-    let text = imports::read_source(p)?;
-    let chunks = imports::chunk_text(&text, cfg.research.import_chunk_chars.max(200));
-    if chunks.is_empty() {
-        anyhow::bail!("no text extracted from {}", p.display());
-    }
-    let name = imports::source_name(p);
-    let abs = std::fs::canonicalize(p)
-        .map(|c| c.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| p.to_string_lossy().into_owned());
-    let now = chrono::Utc::now().to_rfc3339();
-    let mut doc_ids = Vec::new();
-    for (i, chunk) in chunks.iter().enumerate() {
-        let meta = serde_json::json!({
-            "kind": imports::SOURCE_KIND, "source": abs, "name": name,
-            "thread": "", "chunk": i, "imported_at": now,
-        });
-        // BUG-6 — tolerate a failed chunk (record successes, save the sidecar) so
-        // a mid-loop failure can't orphan already-embedded vectors.
-        if let Ok(id) = store.raw().add_document(meta, chunk.as_bytes()) {
-            doc_ids.push(id.to_string());
-        }
-    }
-    let mut imports_store = imports::Imports::load(layout);
-    if let Some(old) = imports_store.sources.get(&name) {
-        for id in &old.doc_ids {
-            if let Ok(u) = uuid::Uuid::parse_str(id) {
-                let _ = store.raw().delete_document(u);
-            }
-        }
-    }
-    let chunks_n = doc_ids.len();
-    imports_store.sources.insert(
-        name.clone(),
-        imports::ImportedSource { name, path: abs, doc_ids, thread: String::new(), imported_at: now, chunks: chunks_n, mtime: None, identity: String::new() },
-    );
-    imports_store.save(layout)?;
-    Ok(chunks_n)
 }
 
 /// RESRCH-GUTENBERG (PG-P2, CLI) — `inkhaven research --gutenberg <query|PG#>`:

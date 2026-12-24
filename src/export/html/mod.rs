@@ -92,6 +92,9 @@ pub fn export_html(
     // 3.25 READ-F (K2) — `@key` resolves against the Sources book and links
     // to the generated bibliography page.
     let mut linker = cites::CiteLinker::new(super::bundle::collect_bib_entries(layout, h), &hcfg.citation_style);
+    // 3.26 LP-D — `#lang("…")[…]` spans become `<span lang="…">`.
+    let lang_table = crate::conlang::span::LangTable::from_disk(layout, h);
+    let mut lang_spans = crate::conlang::span::HtmlSpans::default();
 
     // Index — book-level front matter.
     let mut index_html = String::new();
@@ -104,6 +107,7 @@ pub fn export_html(
         if let Some(body) = read_body(layout, h, cfg, &renderer, node)? {
             let body = cite_body(citations, node, &body, &mut index_notes);
             let body = link_cites(&mut linker, &node.tags, &body);
+            let body = stash_lang_spans(&mut lang_spans, &lang_table, &node.tags, &body);
             index_html.push_str(&render::render_body(&node.tags, &body, variables));
         }
     }
@@ -143,6 +147,7 @@ pub fn export_html(
                     if let Some(body) = read_body(layout, h, cfg, &renderer, n)? {
                         let body = cite_body(citations, n, &body, &mut page_notes);
                         let body = link_cites(&mut linker, &n.tags, &body);
+                        let body = stash_lang_spans(&mut lang_spans, &lang_table, &n.tags, &body);
                         content.push_str(&render::render_body(&n.tags, &body, variables));
                     }
                 }
@@ -174,7 +179,7 @@ pub fn export_html(
     // (the numeric style numbers by the cited set), and the cited works get
     // their page.
     for p in pages.iter_mut() {
-        p.content = linker.restore(&p.content);
+        p.content = lang_spans.restore(&linker.restore(&p.content), false);
     }
     if let Some(content) = linker.bibliography_page(labels.bibliography) {
         pages.push(Page {
@@ -328,6 +333,20 @@ fn cite_body(
 
 /// READ-F (K2) — stash a paragraph's resolvable cites before rendering; code
 /// and math paragraphs are left as written.
+/// 3.26 LP-D — a paragraph's `#lang` spans, stashed for the `<span lang>`
+/// restore. Code and math paragraphs are left as written, like the cites.
+fn stash_lang_spans(
+    spans: &mut crate::conlang::span::HtmlSpans,
+    table: &crate::conlang::span::LangTable,
+    tags: &[String],
+    body: &str,
+) -> String {
+    if tags.iter().any(|t| t == "para:code" || t == "para:math") {
+        return body.to_string();
+    }
+    spans.stash(body, table)
+}
+
 fn link_cites(linker: &mut cites::CiteLinker, tags: &[String], body: &str) -> String {
     if tags.iter().any(|t| t == "para:code" || t == "para:math") {
         return body.to_string();
@@ -445,7 +464,7 @@ fn build_index_page(
 fn load_site_vars(layout: &ProjectLayout, file: &str) -> serde_json::Value {
     let path = layout.root.join(file);
     match std::fs::read_to_string(&path) {
-        Ok(raw) => serde_hjson::from_str::<serde_json::Value>(&raw).unwrap_or_else(|e| {
+        Ok(raw) => crate::hjson_guard::from_str::<serde_json::Value>(&raw).unwrap_or_else(|e| {
             tracing::warn!(target: "inkhaven::html", "html: `{file}` did not parse ({e}) — ignored");
             serde_json::json!({})
         }),

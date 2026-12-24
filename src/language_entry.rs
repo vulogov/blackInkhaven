@@ -63,6 +63,13 @@ pub struct DictionaryEntry {
     /// LANG-1 P2.4 — in-world era this word belongs to (time-layering).
     #[serde(default)]
     pub era: Option<String>,
+    /// 3.26 LP-E — when the word is first attested: a Timeline year, a range,
+    /// or an era name (`Meta/overview` `eras`).
+    #[serde(default, deserialize_with = "crate::conlang::dating::de_opt_when", skip_serializing_if = "Option::is_none")]
+    pub attested: Option<String>,
+    /// 3.26 LP-E — when the word falls out of use (same forms as `attested`).
+    #[serde(default, deserialize_with = "crate::conlang::dating::de_opt_when", skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
     /// LANG-1 P2.4 — free-form etymology note (structured cognates: P4).
     /// Often already present in hand-authored entries; now parsed.
     #[serde(default)]
@@ -81,6 +88,12 @@ pub struct DictionaryEntry {
     /// explicit stress mark; `None` → fall back to the language's stress rule.
     #[serde(default)]
     pub stress: Option<usize>,
+    /// 3.26 LP-G — the lexical tone of the citation form, one label per
+    /// syllable from the Phonology `tone.tones` (`"H L"`, `"3 3"`, or `"HL"`
+    /// when every label is one character). Sandhi runs over it, and the
+    /// pronunciation marks each syllable. `None` → the word carries no tone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<String>,
 }
 
 /// Accept either a single string (`"formal"`) or an array
@@ -172,6 +185,11 @@ pub struct MetaOverview {
     pub stemmer: String,
     #[serde(default)]
     pub example_corpus_ref: String,
+    /// 3.26 LP-E — named eras of the Timeline calendar, each a year range
+    /// (`third_age: { from: 3001, to: 3441 }`), so `era`, `since` and
+    /// `attested` can name an era.
+    #[serde(default)]
+    pub eras: std::collections::BTreeMap<String, crate::conlang::dating::EraSpan>,
 }
 
 /// Parse the Meta/overview body the same way as a
@@ -203,14 +221,14 @@ fn parse_with<T: serde::de::DeserializeOwned>(
     // HJSON paragraphs (the new format) parse cleanly;
     // Typst-wrapped paragraphs fail this attempt and
     // we fall through to fence extraction.
-    if let Ok(v) = serde_hjson::from_str::<T>(body) {
+    if let Ok(v) = crate::hjson_guard::from_str::<T>(body) {
         return Ok(Some(v));
     }
     // Legacy fenced format — locate the ```hjson block.
     let Some(block) = extract_hjson_block(body) else {
         return Ok(None);
     };
-    let v: T = serde_hjson::from_str(block).map_err(err)?;
+    let v: T = crate::hjson_guard::from_str(block).map_err(err)?;
     Ok(Some(v))
 }
 

@@ -335,6 +335,85 @@ fn linguistic_probe() {
         }
         out.push(format!("[SESSION] default: {} turn(s) on disk", on_disk.turns.len()));
 
+        // ── LP-F: grounding, parity commands, verify + one repair ─────────
+        {
+            let h = Hierarchy::load(&app.store).unwrap();
+            let qya = h.iter().find(|n| n.kind == crate::store::NodeKind::Book && n.title == "Qya").cloned().unwrap();
+            let ch = |h: &Hierarchy, t: &str| h.children_of(Some(qya.id)).into_iter().find(|n| n.title.eq_ignore_ascii_case(t)).cloned().unwrap();
+            let phon = "```hjson\n{ phonemes: [ { ipa: \"m\", kind: \"consonant\" }, { ipa: \"r\", kind: \"consonant\" }, { ipa: \"n\", kind: \"consonant\" }, { ipa: \"k\", kind: \"consonant\" }, { ipa: \"t\", kind: \"consonant\" }, { ipa: \"a\", kind: \"vowel\" }, { ipa: \"i\", kind: \"vowel\" } ], constraints: [ { kind: \"no_geminate\" } ], stress: \"penultimate\" }\n```\n";
+            let morph = "```hjson\n{ morphemes: [ { id: \"pl\", form: \"n\", gloss: \"PL\", position: \"suffix\" }, { id: \"dat\", form: \"ki\", gloss: \"DAT\", position: \"suffix\" } ], paradigms: [ { name: \"noun\", cells: [ { features: { number: \"pl\" }, morphemes: [\"pl\"] }, { features: { case: \"dat\" }, morphemes: [\"dat\"] } ] } ] }\n```\n";
+            let mk = |title: &str, chapter: &str, body: &str| {
+                let h = Hierarchy::load(&app.store).unwrap();
+                let c = ch(&h, chapter);
+                app.store.create_paragraph_with_body(&app.cfg, &h, title, Some(&c), crate::store::InsertPosition::End, body.as_bytes(), None).unwrap();
+            };
+            mk("inventory", "Phonology", phon);
+            mk("morphology", "Grammar", morph);
+            let h = Hierarchy::load(&app.store).unwrap();
+            let dict = ch(&h, "Dictionary");
+            for id in h.collect_subtree(dict.id) {
+                let Some(mut n) = h.get(id).cloned() else { continue };
+                if n.kind != crate::store::NodeKind::Paragraph {
+                    continue;
+                }
+                let body = String::from_utf8(app.store.get_content(n.id).ok().flatten().unwrap_or_default()).unwrap_or_default();
+                if body.contains("mara") && body.contains("translation:") {
+                    let body = body.replacen("translation:", "paradigm: \"noun\"\n  translation:", 1);
+                    app.store.update_paragraph_content(&mut n, body.as_bytes()).unwrap();
+                }
+            }
+            let book = app.hierarchy.get(app.current_language_book().unwrap()).cloned().unwrap();
+            let m = app.lang_model(&book);
+            let (g, full) = super::super::grounding::summary("Qya", &m, super::super::grounding::GROUNDING_CAP);
+            if !(g.contains("consonants: m r n k t") && g.contains("paradigm noun (e.g. mara): number=pl → maran; case=dat → maraki") && g.contains("NoGeminate") && full <= super::super::grounding::GROUNDING_CAP) {
+                problems.push(format!("[LP-F] grounding summary → {g}"));
+            }
+            out.push(format!("[LP-F] grounding {} chars", g.chars().count()));
+
+            // Parity commands render in the Preview pane.
+            for (line, want) in [
+                ("/syllabify mara", "ma"),
+                ("/paradigm mara noun sea", "maraki"),
+                ("/at 1200 mara", "Qya in 1200"),
+                ("/gloss maran", "sea-PL"),
+            ] {
+                run(&mut app, line);
+                if app.right != RightPane::Preview || !app.preview.contains(want) {
+                    problems.push(format!("[LP-F] {line} → right {:?}, preview {:?}", app.right, app.preview.chars().take(200).collect::<String>()));
+                }
+            }
+            render_all(&app, "lp-f-preview", &mut problems);
+            run(&mut app, "/paradigm mara");
+            if !app.status.contains("usage: /paradigm") {
+                problems.push(format!("[LP-F] /paradigm with too few arguments → {}", app.status));
+            }
+
+            // A reply proposing an impossible form: marked, and one repair turn.
+            reset(&mut app);
+            let before = app.chat.len();
+            let (tx, rx) = mpsc::unbounded_channel::<StreamMsg>();
+            app.chat.push(Turn::new("how do I say to the seas".into(), Some("Qya".into())));
+            app.streaming_turn = Some(app.chat.len() - 1);
+            app.stream_rx = Some(rx);
+            tx.send(StreamMsg::Token("Say *maranki* — the plural is *maran*, emphasised *really*.".into())).unwrap();
+            tx.send(StreamMsg::Done(None)).unwrap();
+            let _ = settle(&mut app);
+            let answered = &app.chat[before];
+            if !answered.response.contains("*maranki* ⚠ not a valid form: not a form of `mara`") || answered.response.contains("maran* ⚠") {
+                problems.push(format!("[LP-F] marking → {:?}", answered.response));
+            }
+            let repairs: Vec<&Turn> = app.chat[before + 1..].iter().filter(|t| t.prompt.contains("Oracle rejected")).collect();
+            if repairs.len() != 1 || !repairs[0].prompt.starts_with("↻ ") || !repairs[0].prompt.contains("`maranki`") {
+                problems.push(format!("[LP-F] repair turn → {:?}", app.chat[before + 1..].iter().map(|t| t.prompt.clone()).collect::<Vec<_>>()));
+            }
+            let _ = settle(&mut app);
+            if app.chat.len() != before + 2 {
+                problems.push(format!("[LP-F] a repair was repaired: {} turns after the answer", app.chat.len() - before - 1));
+            }
+            out.push(format!("[LP-F] marked + 1 repair turn ({:?})", app.chat.last().map(|t| t.response.chars().take(60).collect::<String>())));
+            render_all(&app, "lp-f-chat", &mut problems);
+        }
+
         // ── QUIT: q quits in navigation; Esc in navigation stays ──────────
         reset(&mut app);
         press(&mut app, &[k(KeyCode::Char('q'))]);

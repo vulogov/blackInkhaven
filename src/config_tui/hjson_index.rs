@@ -771,7 +771,7 @@ mod tests {
         let leaf = idx.leaves.get("endpoint").unwrap();
         assert_eq!(&src[leaf.value_range.clone()], "https://gutendex.com");
         // The recorded span must match what serde_hjson actually parses.
-        let v: serde_json::Value = serde_hjson::from_str(src).unwrap();
+        let v: serde_json::Value = crate::hjson_guard::from_str(src).unwrap();
         assert_eq!(v["endpoint"], "https://gutendex.com");
     }
 

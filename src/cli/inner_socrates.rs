@@ -390,6 +390,10 @@ fn run_slow(
         build_slow_prompt(persona, prose, &intent_summary(ledger), fast_findings, lang)
     };
     let raw = socratic_llm_call(project, "slow track", &system, prompt, soft_cap, force)?;
+    // 3.26 (audit C7) — prose or a truncated array is an error, not "no questions".
+    if !crate::inner_socrates::slow::is_findings_array(&raw) {
+        return Err(Error::Store("the model's reply held no JSON array of questions".into()));
+    }
     let parsed = parse_slow_findings(&raw, &persona.id);
     Ok(apply_persona_and_ledger(parsed, persona, ledger, ctx))
 }

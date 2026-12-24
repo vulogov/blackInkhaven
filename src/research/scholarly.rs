@@ -68,7 +68,15 @@ impl Paper {
             .filter(|c| c.is_ascii_alphanumeric())
             .collect::<String>()
             .to_lowercase();
-        if base.is_empty() { format!("{}-{}", self.source, self.id) } else { base }
+        // 3.26 (audit C15) — a Cyrillic / Greek / CJK surname filters to the
+        // bare year (`1869`), which the Sources grammar refuses: the auto-cite
+        // was then skipped silently. Fall back whenever the key is invalid.
+        if crate::sources::is_valid_key(&base) {
+            base
+        } else {
+            let id: String = self.id.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
+            format!("{}-{}", self.source, id.trim_matches('-'))
+        }
     }
 
     /// Build a SOURCES-1 `BibEntry` for the auto-citation (R3-B).

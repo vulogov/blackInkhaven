@@ -136,8 +136,8 @@ fn bootstrap(
         Ok(raw) => raw,
         Err(e) => {
             eprintln!();
-            eprintln!("inference error: {e}");
-            return Ok(());
+            // 3.26 (audit C21) — a failed run exits non-zero.
+            return Err(crate::error::Error::Store(format!("inference error: {e}")));
         }
     };
     eprintln!();
@@ -149,7 +149,7 @@ fn bootstrap(
             eprintln!("---- raw response ----");
             eprintln!("{raw}");
             eprintln!("---- end ----");
-            return Ok(());
+            return Err(crate::error::Error::Store(format!("could not parse model response: {why}")));
         }
     };
 
@@ -234,7 +234,7 @@ fn apply_update(
         .map_err(|e| format!("write {}: {e}", backup_path.display()))?;
 
     // Parse, merge, serialise.
-    let mut library: PromptLibrary = serde_hjson::from_str(&baseline)
+    let mut library: PromptLibrary = crate::hjson_guard::from_str(&baseline)
         .map_err(|e| format!("parse baseline HJSON: {e}"))?;
     merge_into_library(&mut library, lang_iso, parsed);
     let body = serde_hjson::to_string(&library)

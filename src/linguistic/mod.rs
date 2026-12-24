@@ -6,10 +6,13 @@
 //! and the shared [`crate::system_tree`] left-pane tree, scoped to the
 //! `Language` system book.
 //!
-//! L-P0 is the shell: it opens the Languages book, shows the tree, previews the
-//! selected node, and offers a grounded AI chat. The analysis verbs (metrics,
-//! typology, the Oracle) land in later waves; the CLI `inkhaven language …`
-//! family remains the non-interactive host for them.
+//! It opens the Languages book, shows the tree and previews the selected node.
+//! The analysis verbs are in: metrics (L-P2) and the typology report (L-P3)
+//! in the right pane, the Oracle as `/check` and `/clause` in the chat. The
+//! AI chat is grounded in the selected language's model (3.26 LP-F: a
+//! structured summary, every proposed form checked, one repair turn). The `/paradigm`, `/gloss`, `/sketch` … commands
+//! run the `inkhaven language …` handlers in the Preview pane, and that CLI
+//! family remains the non-interactive host for everything.
 
 use std::path::Path;
 
@@ -21,6 +24,7 @@ use crate::store::hierarchy::Hierarchy;
 use crate::store::Store;
 
 mod app;
+mod grounding;
 mod session;
 
 pub use app::LinguisticApp;

@@ -40,7 +40,7 @@ struct CharacterEntry {
 /// required start/end states. Also returns the declaration hash (for cache
 /// invalidation).
 pub(super) fn parse_arc_block(name: &str, body: &str) -> Option<(ArcDeclaration, u64)> {
-    let entry: CharacterEntry = serde_hjson::from_str(body).ok()?;
+    let entry: CharacterEntry = crate::hjson_guard::from_str(body).ok()?;
     let arc = entry.character_arc?;
     let start = arc.desired_state_start?;
     let end = arc.desired_state_end?;

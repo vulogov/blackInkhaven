@@ -139,10 +139,12 @@ docs: {
 ```
 
 - **`runners`** maps a fence language to a command. `{file}` is replaced by the temp
-  file holding the block's code, `{dir}` by its parent directory. A language with no
+  file holding the block's code, `{dir}` by its parent directory — both inserted
+  single-quoted, so don't quote them again. A language with no
   runner is *skipped*, never failed.
 - **`extensions`** maps a language to the temp-file suffix (seeded with the common
-  languages; overridable; unknown languages fall back to `.txt`).
+  languages; overridable; unknown languages fall back to `.txt`, and so does a suffix
+  that is not 1–10 letters, digits or `+`).
 - **`variables`** (TDOC-3) — `{{key}}` anywhere in a paragraph body is replaced by its
   value at export assembly, across every export format. This is single-sourcing (put
   the current version number in one place), applied at build time — not a `docs`

@@ -8,7 +8,6 @@
 //! zips). Everything else under the project root is shipped verbatim so a
 //! `restore` produces an identical working tree.
 
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
@@ -145,7 +144,13 @@ pub fn create_backup(
                 continue;
             }
         };
-        if entry.file_type().is_dir() {
+        // 3.26 (audit S18) — regular files only: a symlinked directory made
+        // the whole backup fail (EISDIR), a symlinked file pulled content from
+        // outside the project into the zip (and a restore made it a real file).
+        if !entry.file_type().is_file() {
+            if entry.file_type().is_symlink() {
+                tracing::info!("backup: skipping symlink {}", entry.path().display());
+            }
             continue;
         }
         let path = entry.path();
@@ -179,7 +184,6 @@ pub fn create_backup(
         .compression_method(CompressionMethod::Deflated)
         .unix_permissions(0o644);
 
-    let mut buf = Vec::with_capacity(8 * 1024);
     let mut done = 0usize;
     let mut progress = progress;
     let written = (|| -> Result<()> {
@@ -195,10 +199,9 @@ pub fn create_backup(
                 .map_err(|e| Error::Store(format!("backup: zip start {zip_name}: {e}")))?;
             let mut src = std::fs::File::open(&path)
                 .map_err(|e| Error::Store(format!("backup: open {}: {e}", path.display())))?;
-            buf.clear();
-            src.read_to_end(&mut buf)
+            // Streamed: a multi-hundred-MB database is not read into memory.
+            std::io::copy(&mut src, &mut zip)
                 .map_err(|e| Error::Store(format!("backup: read {}: {e}", path.display())))?;
-            zip.write_all(&buf).map_err(Error::Io)?;
             done += 1;
             if let Some(cb) = progress.as_deref_mut() {
                 cb(done, total);

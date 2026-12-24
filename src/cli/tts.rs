@@ -588,7 +588,9 @@ fn test_phrase(
 
 fn load_config(project: &Path) -> Config {
     let cfg_path = project.join("inkhaven.hjson");
-    Config::load(&cfg_path).unwrap_or_else(|_| Config::default())
+    // 3.26 (audit S2) — layered load, so an untrusted project's TTS binary /
+    // play command is quarantined like everywhere else.
+    Config::load_layered(&cfg_path).unwrap_or_else(|_| Config::default())
 }
 
 fn resolve_voices_dir(

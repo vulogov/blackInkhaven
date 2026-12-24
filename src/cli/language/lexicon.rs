@@ -12,29 +12,134 @@ use crate::store::Store;
 use super::*;
 
 /// LANG-1 P2.7 — scan the manuscript for candidate undefined conlang words.
+///
+/// LP-C — and for the findings the on-save scan posts: words that break the
+/// phonotactics, and inflections no paradigm cell of their listed root
+/// produces. Any such finding makes the command exit 1 (a pre-push hook beside
+/// `research --check`); undefined candidates alone do not.
 pub(crate) fn scan_manuscript(project: &Path, language: &str, json: bool) -> Result<()> {
+    let (store, hierarchy, lang_book) = open_lang_book(project, language)?;
+    let agreement = Config::load_layered(&crate::project::ProjectLayout::new(project).config_path())
+        .map(|c| c.oracle.prose_agreement)
+        .unwrap_or(false);
+    let ScanReport { undefined: report, findings, agreement: agreements } =
+        scan_manuscript_report(&store, &hierarchy, &lang_book, language, agreement)?;
+    if json {
+        let mut v = serde_json::to_value(&report).map_err(|e| Error::Store(format!("serialising scan: {e}")))?;
+        let rows: Vec<serde_json::Value> = findings
+            .iter()
+            .map(|(para, f)| {
+                serde_json::json!({
+                    "paragraph": para, "word": f.word,
+                    "phonotactics": f.findings.iter().map(|x| x.message.clone()).collect::<Vec<_>>(),
+                    "form": f.form,
+                })
+            })
+            .collect();
+        if let Some(o) = v.as_object_mut() {
+            o.insert("findings".into(), serde_json::Value::Array(rows));
+            let agree: Vec<serde_json::Value> = agreements
+                .iter()
+                .map(|(para, a)| serde_json::json!({ "paragraph": para, "word": a.word, "head": a.head, "message": a.finding.message }))
+                .collect();
+            o.insert("agreement".into(), serde_json::Value::Array(agree));
+        }
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&v).map_err(|e| Error::Store(format!("serialising scan: {e}")))?
+        );
+    } else {
+        println!(
+            "scan {language} · {} paragraph(s), {} in a conlang context",
+            report.paragraphs_scanned, report.conlang_paragraphs
+        );
+        if !findings.is_empty() {
+            println!("\n  findings ({}):", findings.len());
+            for (para, f) in &findings {
+                if let Some(form) = &f.form {
+                    println!("    ✗ {:<16} {}  · {para}", f.word, form.message());
+                }
+                if !f.findings.is_empty() {
+                    let d = f.findings.iter().map(|x| x.message.clone()).collect::<Vec<_>>().join("; ");
+                    println!("    ✗ {:<16} breaks phonotactics — {d}  · {para}", f.word);
+                }
+            }
+        }
+        if !agreements.is_empty() {
+            println!("\n  agreement in #lang spans ({}):", agreements.len());
+            for (para, a) in &agreements {
+                println!("    ✗ {:<16} {} (head `{}`)  · {para}", a.word, a.finding.message, a.head);
+            }
+        }
+        if report.candidates.is_empty() {
+            if findings.is_empty() && agreements.is_empty() {
+                println!("  ✓ no undefined conlang words found");
+            }
+        } else {
+            println!("\n  candidate undefined words ({}):", report.candidates.len());
+            for c in &report.candidates {
+                println!("    {:<16} ×{}", c.word, c.count);
+            }
+            eprintln!("\n(heuristic — `add-word` the real ones, fix the typos)");
+        }
+    }
+    if !findings.is_empty() || !agreements.is_empty() {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+/// The findings of one manuscript scan: per paragraph title, each
+/// [`ProseFinding`](crate::conlang::oracle::ProseFinding).
+pub(crate) type ScanFindings = Vec<(String, crate::conlang::oracle::ProseFinding)>;
+
+/// What `scan-manuscript` reports.
+pub(crate) struct ScanReport {
+    pub undefined: crate::conlang::lexicon::UndefinedReport,
+    pub findings: ScanFindings,
+    /// LP-D — in-span agreement findings (`oracle.prose_agreement`).
+    pub agreement: Vec<(String, crate::conlang::oracle::AgreementFinding)>,
+}
+
+/// `scan-manuscript` without the printing: the undefined-word report and the
+/// on-save findings (LP-C), for the CLI and the probe.
+pub(crate) fn scan_manuscript_report(
+    store: &Store,
+    hierarchy: &crate::store::hierarchy::Hierarchy,
+    lang_book: &crate::store::node::Node,
+    language: &str,
+    agreement: bool,
+) -> Result<ScanReport> {
     use std::collections::HashSet;
     use unicode_segmentation::UnicodeSegmentation;
 
-    let (store, hierarchy, lang_book) = open_lang_book(project, language)?;
-    let phonology = load_phonology(&store, &hierarchy, &lang_book)?.ok_or_else(|| {
-        Error::Config(format!(
+    let model = crate::conlang::model::LanguageModel::load(store, hierarchy, lang_book)?;
+    if let Some(e) = &model.phonology_error {
+        return Err(Error::Config(e.clone()));
+    }
+    if model.phonology.is_none() {
+        return Err(Error::Config(format!(
             "language `{language}` has no phoneme block — the scan needs the inventory to tell \
              conlang words from prose"
-        ))
-    })?;
-    let entries = load_dictionary(&store, &hierarchy, &lang_book)?;
-    let known: HashSet<String> = entries
+        )));
+    }
+    let phonology = model.phon();
+    // Headwords, `inflection` forms and every paradigm cell are all known.
+    let mut known: HashSet<String> = model
+        .entries
         .iter()
         .flat_map(|e| e.surface_forms().into_iter().map(|s| s.to_lowercase()))
         .collect();
+    known.extend(model.forms().surfaces().map(String::from));
     if known.is_empty() {
         eprintln!("note: {language} has no dictionary entries yet — nothing anchors the scan");
     }
 
     // Every user-book paragraph as a word list (system books are reference
     // material, not manuscript prose).
-    let mut paragraphs: Vec<Vec<String>> = Vec::new();
+    let mut paragraphs: Vec<(String, Vec<String>)> = Vec::new();
+    let mut findings: ScanFindings = Vec::new();
+    let mut agreements: Vec<(String, crate::conlang::oracle::AgreementFinding)> = Vec::new();
     for node in hierarchy.iter() {
         if node.kind != NodeKind::Paragraph {
             continue;
@@ -56,44 +161,57 @@ pub(crate) fn scan_manuscript(project: &Path, language: &str, json: bool) -> Res
         }
         let Ok(Some(bytes)) = store.get_content(node.id) else { continue };
         let Ok(body) = std::str::from_utf8(&bytes) else { continue };
-        paragraphs.push(body.unicode_words().map(String::from).collect());
+        let plain = crate::audiobook::typst_to_plain(body);
+        // The on-save findings (LP-D: `#lang` spans of this language judged
+        // as its words, spans of another language left to it).
+        let found = crate::conlang::oracle::scan_paragraph(&lang_book.title, &model, body, agreement);
+        for pf in found.words {
+            findings.push((node.title.clone(), pf));
+        }
+        for a in found.agreement {
+            agreements.push((node.title.clone(), a));
+        }
+        paragraphs.push((node.title.clone(), plain.unicode_words().map(String::from).collect()));
     }
+    // A flagged form is a finding, not an undefined word.
+    let flagged: HashSet<String> =
+        findings.iter().filter(|(_, f)| f.form.is_some()).map(|(_, f)| f.word.to_lowercase()).collect();
+    let word_lists: Vec<Vec<String>> = paragraphs
+        .into_iter()
+        .map(|(_, ws)| ws.into_iter().filter(|w| !flagged.contains(&w.to_lowercase())).collect())
+        .collect();
+    let report = crate::conlang::lexicon::scan_undefined(phonology, &known, &word_lists);
 
-    let report = crate::conlang::lexicon::scan_undefined(&phonology, &known, &paragraphs);
-
-    if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&report)
-                .map_err(|e| Error::Store(format!("serialising scan: {e}")))?
-        );
-        return Ok(());
-    }
-
-    println!(
-        "scan {language} · {} paragraph(s), {} in a conlang context",
-        report.paragraphs_scanned, report.conlang_paragraphs
-    );
-    if report.candidates.is_empty() {
-        println!("  ✓ no undefined conlang words found");
-        return Ok(());
-    }
-    println!("\n  candidate undefined words ({}):", report.candidates.len());
-    for c in &report.candidates {
-        println!("    {:<16} ×{}", c.word, c.count);
-    }
-    eprintln!("\n(heuristic — `add-word` the real ones, fix the typos)");
-    Ok(())
+    Ok(ScanReport { undefined: report, findings, agreement: agreements })
 }
 
 /// LANG-1 P2.6 — list Places + Characters linked to a language.
 pub(crate) fn speakers(project: &Path, language: &str) -> Result<()> {
     use crate::conlang::links::ConlangLinks;
-    let (store, _hierarchy, lang_book) = open_lang_book(project, language)?;
+    let (store, hierarchy, lang_book) = open_lang_book(project, language)?;
     let links = ConlangLinks::load(store.project_root()).map_err(Error::Io)?;
     let (places, characters) = links.speakers_of(&lang_book.title);
+    // 3.26 LP-D — who is heard speaking it in attributed dialogue.
+    let layout = crate::project::ProjectLayout::new(project);
+    let cfg = Config::load_layered(&layout.config_path()).unwrap_or_default();
+    let mix = crate::conlang::speech::collect(&store, &hierarchy, Some((&layout, &cfg)));
+    let heard = mix.of_language(&lang_book.title);
+    let mismatches: Vec<_> = mix.mismatches(&links).into_iter().filter(|m| m.language == lang_book.title).collect();
 
     println!("speakers of {}", lang_book.title);
+    if !heard.is_empty() {
+        println!("\n  in dialogue ({}):", heard.len());
+        for r in &heard {
+            let chapters: Vec<String> = r.chapters.iter().map(|c| c.to_string()).collect();
+            println!("    {:<20} {} span(s), {} word(s) · ch. {}", r.character, r.spans, r.words, chapters.join(", "));
+        }
+    }
+    for m in &mismatches {
+        println!(
+            "    ⚠ {} speaks {} in chapter {} ({} word(s)) but declares no {} — `language link-character`",
+            m.character, m.language, m.chapter_ord, m.words, m.language
+        );
+    }
     if places.is_empty() && characters.is_empty() {
         println!("  (none linked yet — see `inkhaven language link-place` / `link-character`)");
         return Ok(());

@@ -38,6 +38,13 @@ pub struct Variety {
     /// Free-form note.
     #[serde(default)]
     pub note: Option<String>,
+    /// 3.26 LP-E — when the variety arises: a Timeline year or an era name.
+    #[serde(default, deserialize_with = "crate::conlang::dating::de_opt_when")]
+    pub since: Option<String>,
+    /// 3.26 LP-E — for `axis: age`: the speaker generation the variety stands
+    /// for, relative to the base (`-1` older, `1` younger).
+    #[serde(default)]
+    pub generation: Option<i32>,
 }
 
 fn default_kind() -> String {
@@ -78,7 +85,7 @@ impl Varieties {
             return Ok(None);
         }
         let block = crate::language_entry::extract_hjson_block(body).unwrap_or(body);
-        match serde_hjson::from_str::<Self>(block) {
+        match crate::hjson_guard::from_str::<Self>(block) {
             Ok(v) if !v.varieties.is_empty() => Ok(Some(v)),
             Ok(_) => Ok(None),
             Err(e) => Err(format!("varieties HJSON parse failed: {e}")),

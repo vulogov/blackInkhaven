@@ -56,7 +56,7 @@ impl Annotations {
                 return Self::default();
             }
         };
-        match serde_hjson::from_str::<BTreeMap<String, String>>(&raw) {
+        match crate::hjson_guard::from_str::<BTreeMap<String, String>>(&raw) {
             Ok(entries) => Self { entries },
             Err(e) => {
                 tracing::warn!(

@@ -157,7 +157,7 @@ impl WorldDefinition {
         // parser into an uncatchable SIGABRT (a hostile shared project's
         // world.hjson could otherwise crash any command that loads it).
         crate::hjson_guard::check_hjson_depth(body)?;
-        serde_hjson::from_str(body).map_err(|e| e.to_string())
+        crate::hjson_guard::from_str(body).map_err(|e| e.to_string())
     }
 
     /// The seed as a concrete `u64`.
@@ -585,12 +585,12 @@ mod region_anchor_tests {
     fn georegion_anchor_is_optional_and_round_trips() {
         // MAPED-P4 — a legacy descriptive region (no anchor) still parses …
         let legacy: GeoRegion =
-            serde_hjson::from_str(r#"{ name: "The Reach", biome: "steppe" }"#).unwrap();
+            crate::hjson_guard::from_str(r#"{ name: "The Reach", biome: "steppe" }"#).unwrap();
         assert_eq!(legacy.x, None);
         assert_eq!(legacy.y, None);
         // … and an anchored one round-trips its cell.
         let anchored: GeoRegion =
-            serde_hjson::from_str(r#"{ name: "Harbor Coast", biome: "temperate_forest", x: 40, y: 22 }"#)
+            crate::hjson_guard::from_str(r#"{ name: "Harbor Coast", biome: "temperate_forest", x: 40, y: 22 }"#)
                 .unwrap();
         assert_eq!((anchored.x, anchored.y), (Some(40), Some(22)));
         let json = serde_json::to_value(&anchored).unwrap();

@@ -1030,3 +1030,83 @@ mod tests {
         assert_eq!(TypstMode::Math.call_prefix(), "");
     }
 }
+
+/// 3.26 LP-D — the faint language badge: the `#lang("kel")[` head and the
+/// closing `]` of every language span render dim and italic, so the markup
+/// reads as a label on the passage rather than as code.
+pub fn badge_lang_spans(lines: &mut [Vec<StyledRun>], source: &str) {
+    if !source.contains("#lang(") {
+        return;
+    }
+    // Byte offset of each line start in `source` (lines joined with `\n`).
+    let mut starts = Vec::with_capacity(lines.len());
+    let mut at = 0;
+    for l in source.split('\n') {
+        starts.push(at);
+        at += l.len() + 1;
+    }
+    let to_rc = |byte: usize| -> (usize, usize) {
+        let row = starts.partition_point(|&s| s <= byte).saturating_sub(1);
+        let line_start = starts.get(row).copied().unwrap_or(0);
+        let col = source.get(line_start..byte).map(|s| s.chars().count()).unwrap_or(0);
+        (row, col)
+    };
+    let badge = Style::default().fg(ratatui::style::Color::DarkGray).add_modifier(ratatui::style::Modifier::ITALIC);
+    for s in crate::conlang::span::find_spans(source) {
+        for (a, b) in [(s.start, s.inner_start), (s.inner_end, s.end)] {
+            let (r0, c0) = to_rc(a);
+            let (r1, c1) = to_rc(b);
+            for row in r0..=r1 {
+                let Some(runs) = lines.get_mut(row) else { continue };
+                let from = if row == r0 { c0 } else { 0 };
+                let to = if row == r1 { c1 } else { usize::MAX };
+                restyle_cols(runs, from, to, badge);
+            }
+        }
+    }
+}
+
+/// Give columns `from..to` of a styled line `style`, splitting runs as needed.
+fn restyle_cols(runs: &mut Vec<StyledRun>, from: usize, to: usize, style: Style) {
+    if from >= to {
+        return;
+    }
+    let mut out = Vec::with_capacity(runs.len() + 2);
+    let mut col = 0;
+    for r in runs.drain(..) {
+        let n = r.text.chars().count();
+        let (a, b) = (col, col + n);
+        col = b;
+        if b <= from || a >= to {
+            out.push(r);
+            continue;
+        }
+        let chars: Vec<char> = r.text.chars().collect();
+        let lo = from.saturating_sub(a).min(n);
+        let hi = to.saturating_sub(a).min(n);
+        if lo > 0 {
+            out.push(StyledRun { text: chars[..lo].iter().collect(), style: r.style });
+        }
+        out.push(StyledRun { text: chars[lo..hi].iter().collect(), style });
+        if hi < n {
+            out.push(StyledRun { text: chars[hi..].iter().collect(), style: r.style });
+        }
+    }
+    *runs = out;
+}
+
+#[cfg(test)]
+mod lang_badge_tests {
+    use super::*;
+
+    #[test]
+    fn the_span_head_and_close_are_dimmed_and_the_text_is_kept() {
+        let src = "He said #lang(\"kel\")[katan] ok";
+        let mut lines = vec![vec![StyledRun { text: src.to_string(), style: Style::default() }]];
+        badge_lang_spans(&mut lines, src);
+        let joined: String = lines[0].iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(joined, src);
+        let dim: Vec<&str> = lines[0].iter().filter(|r| r.style.add_modifier.contains(ratatui::style::Modifier::ITALIC)).map(|r| r.text.as_str()).collect();
+        assert_eq!(dim, vec!["#lang(\"kel\")[", "]"]);
+    }
+}

@@ -34,6 +34,16 @@ impl AiClient {
         // resolver keyed on the model string; without any, the stock client
         // (adapter and host from the model name) is unchanged.
         let targets = custom_targets(cfg)?;
+        // 3.26 (audit C23) — a native provider (no `base_url`) whose
+        // `api_key_env` is not the adapter's own variable: genai only reads
+        // its fixed names (`GEMINI_API_KEY`, …), so the status line said
+        // "key set" and every request failed auth. Route its key explicitly.
+        let keys: HashMap<String, String> = cfg
+            .providers
+            .values()
+            .filter(|p| p.base_url.is_none())
+            .filter_map(|p| p.api_key_env.as_ref().map(|e| (p.model.clone(), e.clone())))
+            .collect();
         // 3.22 — genai's default reqwest client has no timeouts, so a server
         // that accepted the connection and stalled hung every request (and the
         // blocking callers) forever. Connect quickly or fail; a stream that
@@ -42,12 +52,18 @@ impl AiClient {
             .with_connect_timeout(std::time::Duration::from_secs(20));
         web.read_timeout = Some(std::time::Duration::from_secs(180));
         let builder = Client::builder().with_web_config(web);
-        let client = if targets.is_empty() {
+        let client = if targets.is_empty() && keys.is_empty() {
             builder.build()
         } else {
             let resolver = ServiceTargetResolver::from_resolver_fn(
                 move |st: ServiceTarget| -> std::result::Result<ServiceTarget, genai::resolver::Error> {
-                    Ok(resolve_custom_target(&targets, st))
+                    let mut st = resolve_custom_target(&targets, st);
+                    if !targets.contains_key(&st.model.model_name.to_string()) {
+                        if let Some(env) = keys.get(&st.model.model_name.to_string()) {
+                            st.auth = AuthData::from_env(env.clone());
+                        }
+                    }
+                    Ok(st)
                 },
             );
             builder.with_service_target_resolver(resolver).build()

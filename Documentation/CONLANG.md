@@ -58,7 +58,54 @@ replacement are sequences like the contexts: `a i > e / _ #` monophthongises,
 declared phoneme or class (`ai > e`, `t > ts`) is split against the inventory,
 so both spellings are the same rule; a declared `ai` phoneme stays one segment.
 
-Inspectors: `generate-word`, `syllabify --word`, `ipa --word` (surface),
+**Rules in features, sets and boundaries (3.26, LANG-PROSE LP-A).** The same
+notation now takes:
+
+| Atom | Where | Meaning |
+|---|---|---|
+| `[+voice -son]` | target, context, replacement | any segment whose row in the built-in feature table agrees; in the replacement, a **feature change** of the segment at the same place |
+| `{p, t, k}` | target, context, replacement | any one member; in the replacement, the member at the same position as the target's |
+| `Vl > Vd` | target + replacement | two declared classes of equal size map member by member |
+| `(C)`, `(C V)` | context | optional: the group or nothing |
+| `C*`, `(C V)*` | context | zero or more |
+| `$` | context | a syllable boundary (the word's edges count) |
+| `+` | context | a morpheme boundary — set by paradigm assembly between affixes and the stem |
+
+So `[-voice -son -cont] > [+voice] / V _ V` lenites every voiceless stop
+between vowels, `{p t k} > {b d g} / V _ V` does the same by listing, and
+`t > s / _ + i` palatalises only across a suffix boundary. The bare spelling
+`p t k > b d g` still means a **sequence** (LI-4) — write a set or a class to
+map. Feature names are `syllabic consonantal sonorant continuant voice nasal
+lateral labial coronal dorsal anterior strident high low back round`, or their
+short forms (`syl cons son cont voi nas lat lab cor dor ant strid hi lo bk
+rd`); the table reads ASCII `g` as `ɡ`, a two-letter affricate as tied, and a
+long or diacritic-marked segment by its base. A feature change picks the
+inventory segment whose whole row matches (keeping length marks where it
+can); a segment with no such target stays unchanged and `language doctor`
+says which.
+
+Two optional rule fields: `direction: "rtl"` scans right to left (spreading
+from the end of the word) and `iterative: true` re-applies the rule until
+nothing changes (bounded at 32 passes), so `e > o / o C* _` with
+`iterative: true` spreads rounding through every following `e`. A rule's
+contexts are still read off its input, so one pass is simultaneous.
+
+**Optional rules become variants.** A rule with `optional: true` is still
+skipped by the canonical surface form, but `ipa --word` lists what each
+optional rule (and all of them together) produces — `variants [sodoʔ]` — and
+`syllabify --word` prints each variant syllabified.
+
+**How the rules interact — `language rules <lang> [--chain allophony |
+diachronics | <variety>] [--json]`.** Runs the chain over every dictionary
+word (for `diachronics`, the proto's lexicon through this language's sound
+changes) and reports how many words each rule changes, which rules **feed**
+a later one (create its input), **bleed** it (destroy its input), or
+**counter-feed** it (create its input too late — the earlier rule's
+conditions hold on the surface, the classic opacity), and which never fire.
+Optional rules are counted where they would apply and kept out of the
+interactions. The companion has the same report as `/rules [chain]`.
+
+Inspectors: `generate-word`, `syllabify --word`, `ipa --word` (surface and variants), `rules`,
 `stress --word`, `romanize --text [--reverse] [--scheme]`, `tone --tones`.
 
 **Blocks are validated, not just parsed.** An unknown `constraints[].kind`
@@ -75,6 +122,70 @@ inventory, a duplicate phoneme, and a joined rule token whose split is
 ambiguous (`abc` over an inventory with both `ab` and `bc`: it is read greedily
 as `ab c`, and the warning shows the other reading — write it with spaces).
 Malformed HJSON under Phonology or Grammar is reported by paragraph title.
+
+**Tone is used (3.26, LANG-PROSE LP-G).** The tone block's `kind` is
+validated: every kind needs tone-bearing units (an inventory with no vowel is
+an error), a `contour` system must list its contours in `tones` (an error
+when empty; `register` / `level` and `pitch_accent` only warn), and a
+`pitch_accent` system with more than two labels warns, since a pitch accent
+contrasts an accent (the first label) with its absence. A dictionary entry
+carries its **lexical tone**, one label per syllable:
+
+```hjson
+{ word: "sino", type: "noun", translation: "river", tone: "H L" }   // or "HL", "3.3"
+```
+
+Sandhi runs over it, and the pronunciation marks each syllable: `H` acute,
+`L` grave, `M` macron, `R` (rising) caron, `F` (falling) circumflex, a
+numeric label in superscript (`ma²¹⁴`), anything else as `^label`. The hover
+card's `ipa` line shows the marked surface (`[ˈsí.nò]`) and a `tone` line
+(`L L → H L (sandhi)` when sandhi changed it); the rendered dictionary and
+the AI `tutorial`'s vocabulary brief show the marked form too. `language doctor`
+reports an entry tone with an undeclared label, more labels than syllables
+(unless they form a declared contour, below), a second pitch accent, or a tone
+in a language with no tone system.
+
+**Stress (3.26, LANG-PROSE LP-H).** Besides the shorthand, the stress rule
+takes secondary stress, syllable weight and exceptions:
+
+```hjson
+stress: {
+  primary: "penultimate"
+  secondary: "alternating", direction: "left"    // left | right | both (default)
+  weight: { heavy: ["CVC", "CVV"], attract: true }   // or weight: true
+  exceptions: [
+    { affix: "loc", kind: "attract" }          // the affix takes the stress
+    { affix: "neg", kind: "pre_stressing" }    // the syllable before it does
+    { affix: "def", kind: "neutral" }          // outside the stress domain
+    { root: "kalama", syllable: 1 }            // a root's fixed stress (1-based)
+  ]
+}
+```
+
+Secondary stress falls on every second syllable from the primary (`ˌ` in the
+pronunciation). With `attract`, a heavy syllable in the three syllables at the
+stressed edge (the last three, or the first three for `initial`) takes the
+primary; the one nearest the edge wins. `heavy` also sets what the Latin rule
+counts as heavy. Exceptions apply in this order: neutral affixes at the word's
+edges leave the domain, the rule places stress in what remains, a root's fixed
+stress (the entry's `stress`, or a `root` exception) replaces it, and an
+attracting or pre-stressing affix moves it (the outermost wins). A
+consonant-only affix has no syllable of its own, so it cannot attract.
+The generator records each paradigm form's stress as it assembles the word, and
+the card's `ipa` line, `language stress`, `ink.lang.stress` and `language scan`
+all read that one result.
+
+**Tone in the word (LP-H).** Tone is mapped autosegmentally as the word is
+assembled. A morpheme can carry a melody (`tone: "L"`). Each melody (the
+root's, an affix's) maps left to right onto its own syllables. A shorter melody
+spreads its last tone (`H` on three syllables is `H H H`); in a `pitch_accent`
+system the rest are unaccented instead, taking the second label. A longer
+melody puts its extra tones on the last syllable, which is legal only when the
+result is a declared contour (`H` + `L` → `HL` with `HL` in `tones`). An affix
+with no vowel carries a **floating tone**: a suffix's docks on the syllable
+before it and a prefix's on the one after. A floating tone forms a contour
+with the host's tone when that contour is declared, and replaces it otherwise.
+Sandhi then runs over the whole assembled word.
 
 **Segmentation is case- and normalisation-insensitive.** Every word, headword,
 grapheme, class member and rule atom is NFC-normalised when loaded or typed, and
@@ -125,6 +236,45 @@ boundaries, and prints the form + Leipzig gloss.
 - **reduplication** — `process: "reduplication"` with `reduplicate`: `full` |
   `initial_cv` | `initial_syllable` | `final_syllable` (`kata` → `kakata`).
 
+**Root and pattern (3.26, LANG-PROSE LP-H).** A `root_pattern` process
+interleaves a consonantal root with a vocalic pattern. The root's consonants
+fill the `C` slots in order, and a digit names a radical by number, so a
+repeated digit geminates it:
+
+```hjson
+morphemes: [
+  { id: "pfv",  gloss: "PFV",  process: "root_pattern", pattern: "CaCaC" }    // ktb → katab
+  { id: "ptcp", gloss: "PTCP", process: "root_pattern", pattern: "maCCuuC" }  // ktb → maktuub
+  { id: "int",  gloss: "INT",  process: "root_pattern", pattern: "Ca22aC" }   // ktb → kattab
+  { id: "3sgf", gloss: "3SG.F", form: "at", position: "suffix" }              // katab-at
+]
+```
+
+The dictionary entry is the root (`word: "ktb"`); its consonants are the
+radicals. Prefixes and suffixes attach around the patterned stem as usual. A
+slot whose radical the root lacks stays empty. A pattern with no slot, or a
+`root_pattern` with no pattern, is a `language doctor` warning. So is a cell
+that names an undeclared morpheme.
+
+**Stress and tone as morphology (LP-H).** A cell can mark its category by a
+stress shift or a tone replacement, instead of or as well as an affix:
+
+```hjson
+{ features: { aspect: "pfv" }, morphemes: [], stress: "final" }   // kaˈlama → kalaˈma
+{ features: { tense: "pst" },  morphemes: ["pst"], tone: "L" }    // the melody replaces the root's
+```
+
+Such cells are often homographs in writing. The analyser returns every cell
+they could be.
+
+**Word classes (LP-H).** `word_classes` gives a part of speech its default
+paradigm, which is used for every entry of that class that names no
+`paradigm`. It also lists the categories every word of the class must mark:
+
+```hjson
+word_classes: [ { pos: "verb", paradigm: "verb", required: ["tense"] } ]
+```
+
 **`precedence`** controls how close a stacked affix sits to the root: `0` (the
 default) = any position (declared order kept); `1` = next to the root; `2` = the
 next slot out; … — so `kata` + DAT(1) + PL(2) → `katadi`, `stone-DAT-PL`,
@@ -144,6 +294,31 @@ copy `features` from its `head`, realised through a named `paradigm`:
 katat"` prints an aligned interlinear (the words over their Leipzig glosses).
 It recognises inflected *and* allophony-altered forms (`katat` → `stone-DAT`)
 by generating each entry's paradigm forward and matching.
+
+**The analyser (LP-H).** `inkhaven language parse <lang> --word W` (and the
+companion's `/parse`, the card, and the on-save check) reads the paradigms
+in reverse:
+- Every cell's prefix chain and suffix chain are stored in a trie over
+  segments, both as written and with allophony applied to the chain alone. The
+  word's edges therefore name the cells it could be.
+- The stem between the edges is undone through the cell's stem-internal
+  morphemes (a pattern, ablaut, reduplication, an infix or circumfix) to
+  candidate roots.
+- Each candidate is checked by generating only that cell for that root. A
+  verified parse prints its cell (`drs ‘study’ + 3SG.F + PFV  [verb: PFV.3SG.F]`).
+
+The older free affix stripping still runs beside it, for stacks no cell lists,
+and its parses are scored against the morphotactics:
+- slot order by `precedence`;
+- at most one affix per slot or per `category`;
+- the categories the word class `required` (a cell that has the feature but no
+  affix for it marks it with zero).
+
+Each violation is printed under the parse and sorts it last, and the card
+drops parses that have violations. A word that reaches no listed root but
+whose edges match a cell gets a **guess**: `guess: ?ROOT-PFV-3SG.F (root
+`s-l-m`)` in `parse`, and on the card. The guesses stay apart from the
+parses, so the on-save check still judges only listed roots (D3).
 
 **Derived forms.** A `derivations` list in the Morphology block coins new
 lexemes (agent nouns, diminutives, …):
@@ -174,6 +349,51 @@ inkhaven language grammar Eldar --set alignment=ergative_absolutive
 
 Answers are validated against the catalog and stored as a `{ grammar: { … } }`
 block in the Grammar chapter; the AI grammar book reads them.
+
+**What the syntax reads (3.26, LANG-PROSE LP-I).** Beside the feature map, the
+same block may declare how the language marks its verbs, which cases it has,
+and where an ergative language is ergative:
+
+```hjson
+{
+  grammar: {
+    word_order: "sov", alignment: "ergative_absolutive",
+    adposition: "postposition", possessive: "genitive", ditransitive: "secundative",
+    np_order: "dem num adj noun"
+  }
+  verb_features: [
+    { feature: "tense", by: "affix" }
+    { feature: "aspect", by: "auxiliary", words: { pfv: "esa" }, paradigm: "aux" }
+    { feature: "evidential", by: "particle", words: { rep: "mi" }, position: "after" }
+  ]
+  cases: [ "erg", "abs", "dat", { id: "loc", spellings: ["locative", "in"] } ]
+  split_ergativity: { by: "aspect", ergative: ["pfv"] }
+  verb_classes: [ { name: "fall", valence: "intransitive", subject: "patient", verbs: ["tasa"] } ]
+}
+```
+
+- `verb_features` names each category the language marks (`tense`, `aspect`,
+  `mood`, `evidential`) and how: `affix` (a cell of the verb's paradigm),
+  `auxiliary` (a separate word; with a `paradigm` it carries the value and the
+  subject agreement in its own cells, and the main verb stays bare) or
+  `particle`. `word` serves every value, `words` one per value; `position` is
+  `before` or `after` the verb (default: after in a verb-final language).
+  A category the language declares but cannot yet spell is marked in the gloss
+  only (`see.PFV`). One it does not declare is still tried as a paradigm cell,
+  silently.
+- `cases` is the language's whole case inventory: a bare id, or an id with the
+  spellings its paradigm cells use. Without it the default set applies (`nom`,
+  `acc`, `erg`, `abs`, `dat`, `gen`, `loc`, `ins`, `com`, `all`, `abl`,
+  `temp`, `agt`, `pat`). With it, a case the language lacks is simply not
+  marked.
+- `split_ergativity` makes an ergative language ergative only for the listed
+  aspects, tenses or agent persons, and accusative elsewhere.
+- A verb class's `subject` (`agent` or `patient`) and `verbs` drive
+  active–stative alignment.
+
+`inkhaven language grammar-check <lang>` flags an unknown category or
+strategy, a word-marked category with no word, a category declared twice, an
+unknown split, and a split on a language that is not ergative.
 
 ## Syntax (sentences)
 
@@ -260,6 +480,47 @@ complementizer (glossed `COMP`). The embedded clause runs through the same engin
 after the matrix verb (`mi tira ya kira nami patan`), a verb-final language before
 it (`mi ya kira patan nami tira`).
 
+**Wider clauses (3.26, LANG-PROSE LP-I).** The clause gained everything a
+novel's sentences need beyond subject, verb and object:
+
+```
+inkhaven language sentence Eldar --subject kira:bird --verb sola:give \
+    --indirect tiku:child --object pata:stone --tense pst \
+    --oblique loc=muru:river@en:in --subject-possessor tiku:child
+```
+
+- **Verb categories.** `--tense`, `--aspect`, `--mood` and `--evidential`
+  take Leipzig values (`pst`, `fut`, `pfv`, `prog`, `sbjv`, `cond`, `rep`,
+  `infr` …); a cell spelled `past` or `perfective` matches. They are realised
+  as `verb_features` declares, together with subject agreement.
+- **Ditransitives.** The recipient (`--indirect`) is marked by the
+  `ditransitive` feature: `indirective` (the default; dative recipient),
+  `secundative` (the recipient takes the object case, the theme the
+  instrumental) or `double_object` (both take the object case). It sits just
+  before the object.
+- **Obliques.** `--oblique relation=noun[@adposition]` (repeatable) adds a
+  location (`loc`), instrument (`ins`), companion (`com`), direction (`all`,
+  `abl`) or time (`temp`). A case cell of that name marks it if the paradigm
+  has one; otherwise the adposition, before or after the noun by `adposition`
+  (or by head direction when unset); otherwise the gloss only (`river.INS`).
+  `adposition: preposition` / `postposition` prefers the adposition. Obliques
+  sit before a final verb, else at the end.
+- **Possessors.** `possessive: genitive` (the default) puts the possessor in
+  the genitive, before or after the head by `genitive_order`; `affix` marks
+  the head with a `possessor` cell (gloss `.POSS` when it has none) and leaves
+  the possessor bare; `construct` gives the head a `state: construct` cell.
+- **Noun phrases** take any number of adjectives, a numeral and a
+  demonstrative, each agreeing with the head. `np_order` (`"dem num adj
+  noun"`) orders them; without it the `demonstrative_order`, `numeral_order`
+  and `adjective_order` features do, mirror-image after the noun. A relative
+  clause can ride inside any noun phrase.
+- **Alignment** adds `tripartite` (A ergative, S nominative, P accusative),
+  `active_stative` (an agentive S is marked like A, a patientive one, by its
+  verb class, like P) and split ergativity.
+- **The literal line** is in the glosses' language with Leipzig labels, in
+  subject–verb–object order: `bird NEG see.PST child.DAT stone river.LOC`,
+  never an English paraphrase such as *does not see*.
+
 ## Creative text (compose)
 
 `inkhaven language compose <lang> --kind <kind>` generates creative text. The
@@ -317,6 +578,46 @@ defined on proto sounds).
   comparative reconstruction: proposes the proto-form from cognate forms.
 - `inkhaven language realism-check Eldar` — AI assessment of whether the
   language's sound-change chain is typologically plausible.
+
+### Dated history (3.26, LANG-PROSE LP-E)
+
+A language's history is written in the project's **Timeline calendar**: a year
+(`1200`, `-40`), a range (`1200..1350`), or a **named era** declared in the
+`Meta/overview` block, so the `era:` already on dictionary entries means
+something without a rewrite:
+
+```hjson
+{ name: "Kel"
+  eras: {
+    early_age: { from: 1, to: 1300 }
+    late_age:  { from: 1450 }          // an open end is fine
+} }
+```
+
+- A diachronic rule gains `since` (`{ rule: "d > t", since: "late_age" }`); a
+  variety gains `since` (`since: 1600`); an entry gains `attested` and `until`.
+  An entry with no `attested` is dated by the start of its `era`. Undated rules
+  count as already in effect.
+- **The language at a year.** `inkhaven language at Kel 1200 kata katan`
+  prints each word as it stood then: its proto form (the proto language's
+  lexicon, else the entry's `*etymology`) runs through only the rules dated by
+  1200; an inflected form is re-inflected on the older root by its cell. It
+  notes a word not attested yet or already out of use, lists the changes not yet
+  in effect, and `--variety lowland` adds that variety's changes dated by then.
+- **The check.** `/anachronism --language` in the research TUI, and
+  `inkhaven research --anachronism [scope] --language` headless, date every
+  paragraph from the Timeline (the same dating as `/anachronism`) on **any**
+  calendar, and judge the words of each project language in it: the words of
+  its `#lang` spans, and its lexicon's forms outside spans. A hit (✗) is a word
+  attested after the scene or of a later era; a form that already shows a sound
+  change dated after the scene, with the form it had then; a variety used
+  before its `since` (a span keyed `#lang("kel/lowland")[…]`, or a word only the
+  variety's lexicon has). A word already out of use (`until`) is a softer row
+  (·). `anachronism.hjson` `allow` and the `#anachronism-ok` tag suppress, as in
+  `/anachronism`; the headless run exits 1 on a hit. No network.
+- **Speakers by age.** A variety with `axis: age` and a `generation` (`-1`
+  older, `1` younger) gives the form an older or younger speaker would use. The
+  gloss card (`Ctrl+B ;`) shows it on a `by age` line; nothing is enforced.
 
 ## Varieties — dialects, registers, sociolects (LANG-2 P1)
 
@@ -481,7 +782,8 @@ per bucket and listing each move.
 | `language generate-lexicon --topic … --count … [--semantic] [--yes]` | AI generation behind the dedup gate (illegal / homophone / duplicate-meaning / near-synonym) |
 | `language audit [--json]` | phonotactic violations, homophones, duplicate meanings |
 | `language query [--register] [--domain] [--era] [--pos] [--text]` | filter by the rich fields |
-| `language scan-manuscript [--json]` | candidate undefined conlang words in the prose |
+| `language at <lang> <year> <text> [--variety V] [--json]` | the words as they stood in a Timeline year or era (LP-E) |
+| `language scan-manuscript [--json]` | candidate undefined conlang words in the prose, plus the on-save findings (exit 1 on one) |
 
 ## Analysis
 
@@ -785,10 +1087,43 @@ node **Preview**, and the **Metrics** (`m`), **Universals** (`u`) and **Minimal
 pairs** (`p`) reports for the selected language. `i` or `/` opens the prompt;
 `Enter` sends a question or runs one of the local `/commands` (`/trace`,
 `/parse`, `/check`, `/tree`, `/clause`, `/igt`, `/texts`, `/settrans`,
-`/frequency`, `/kwic`, `/coll`, `/hypotheses`, `/hcheck`); `Esc` leaves the
+`/frequency`, `/kwic`, `/coll`, `/hypotheses`, `/hcheck`, and — into the
+Preview pane — `/paradigm`, `/gloss`, `/syllabify`, `/romanize`, `/sentence`,
+`/harmony`, `/distribution`, `/sketch`, `/at`); `Esc` leaves the
 prompt; `?` shows the key reference (3.22). The chat is a named session under `.inkhaven/linguistic-sessions/`
 that replays when you reopen it. The full key table is in
 [KEYBINDING.md](KEYBINDING.md#inkhaven-linguistic-170-ling-1).
+
+**The Inner Linguist checks what it says** (3.26, LANG-PROSE LP-F):
+
+- **Structured grounding.** Each question carries a compact summary of the
+  selected language, built from the cached model: the inventory (IPA and
+  spelling), classes, phonotactic constraints, stress, the allophony and the
+  dated sound changes by name, every paradigm's cells with one example, the
+  grammar (word order, alignment …) and the agreement rules. The RAG passages
+  come after it. The summary is capped at 4,000 characters, and the status line
+  shows its size and the passage count when you ask.
+- **Every proposed form is checked.** When an answer arrives, the forms it
+  proposes in the language are checked: a word it marks (`*…*`, `_…_`,
+  backticks, a fenced block) that is made entirely of the language's sounds,
+  and any word that parses to a listed root with affixes. A form fails when it
+  breaks the phonotactics or is no form its root's paradigm produces (the LP-C
+  check), and the answer is marked in place:
+  `*maranki* ⚠ not a valid form: not a form of `mara` (parsed as PL.DAT) —
+  nearest: `maraki` (DAT)`. A newly coined, well-formed word is not a failure.
+- **One repair turn.** When a form fails, the companion sends one automatic
+  follow-up (`↻ …`) with the findings and asks for corrected forms. The repair
+  is checked too but never repaired again, and it is counted in the session
+  cost like any answer.
+- **On the cached model.** Every companion command reads the cached language
+  model, rebuilt only when the language book changes (also when you edit it in
+  the editor while the companion is open); the corpus cache follows the same
+  stamp.
+- **The `language` commands in the Preview pane.** `/paradigm <root> <template>
+  [gloss]`, `/gloss <text>`, `/syllabify <word>`, `/romanize <text>`,
+  `/sentence <subject> <verb> [object]`, `/harmony`, `/distribution`, `/sketch`
+  and `/at <year | era> <text>` run the CLI command itself for the selected
+  language and show its output in the Preview pane (`/rules` stays in the chat).
 
 ## In the editor
 
@@ -798,6 +1133,114 @@ that replays when you reopen it. The full key table is in
   the chosen word in place of the trigger.
 - **`Ctrl+B Q` / `Ctrl+B Shift+Q`** (1.2.13) — translate a paragraph to / from
   an invented language.
+- **`Ctrl+B ;`** (3.26, LANG-PROSE LP-B) — **the word under the cursor explains
+  itself.** The gloss card resolves the word against every language book and
+  shows one page per language that knows it:
+
+  ```
+  ⟡ katan · Kel
+  form of     kata (noun) — stone
+  cell        PL
+  segments    kata-n
+  gloss       stone-PL
+  era         third_age
+  etymology   from *kat
+
+  ipa         /katan/  [ˈka.tan]
+  paradigm    2 cells · p shows them
+  ```
+
+  A listed word shows its entry. An inflected form shows the root, the cell and
+  the Leipzig gloss. The paradigms are tried first (every cell that produces
+  the form, not just the first); the parser follows for a form no single cell
+  lists (stacked affixes, marked `(parsed)`). Every card has the pronunciation,
+  `/underlying/ [surface]`, syllabified with `ˈ` on the stressed syllable. It
+  also lists the optional-rule variants (LP-A), the romanization when it
+  differs from the spelling, and the script form when the language has a
+  `font` block. An unlisted word gets the phonotactic verdict ("well-formed,
+  just not in the lexicon", or the constraints it breaks). It gets this only
+  when the paragraph already uses the language, so an ordinary English word is
+  never judged by a conlang. A word no language knows says so on the status
+  line. In the card, `Enter` opens the entry, `p` toggles the full paradigm
+  (the word's cell marked `◀`), `n` / `Tab` page languages, and `Esc` closes.
+
+  **On a selection of several words** the same chord glosses the passage. It
+  picks the language that recognises most of it, builds the aligned interlinear
+  (segmented surface, gloss line, an empty `''` free line) and posts it to the
+  Output pane. `Enter` or `i` on that row inserts it right after the paragraph
+  as a `para:igt` structural paragraph (`// igt: Kel` and a raw text block, so
+  the PDF keeps the columns). Punctuation is not a column; an unknown word
+  passes through as itself.
+- **An impossible inflection is flagged on save** (3.26, LANG-PROSE LP-C).
+  The on-save Oracle has a second level beside phonotactics. A word whose
+  root is listed, but whose form no paradigm cell (and no `inflection` entry)
+  of that root produces, becomes a `conlang_form` row in the Output pane:
+
+  ```
+  [Kel] `katanki` is not a form of `kata` (parsed as PL.DAT) — nearest: `kataki` (DAT)
+  ```
+
+  The parse is what the analyser reached (stacked affixes, a wrong ablaut
+  grade, a reduplication the paradigm does not have). The nearest form is the
+  closest of the root's own surfaces by edit distance, with its cell. `Enter`
+  on the row opens the gloss card for the word, with the same verdict on it.
+  The check is deliberately narrow: a word whose root is not listed, or whose
+  root declares no paradigm to judge against, is left to the phonotactic level,
+  so it does not guess. The review pass posts the same rows book-wide, and
+  `inkhaven language scan-manuscript <lang>` lists them headless and exits 1
+  when there is one (a pre-push hook beside `research --check`). Paradigm
+  forms are also known words now, so a valid `katan` is no longer listed as a
+  candidate undefined word.
+
+### Language spans (3.26, LANG-PROSE LP-D)
+
+Mark a passage as being in a project language with a Typst call:
+
+```typst
+The ferryman said #lang("kel")[katan sino] and pointed at the water.
+```
+
+The key is the language book's name or its `Meta/overview` `iso_code`, in any
+case. A span is inline: it may break across lines but not across a blank line.
+
+- **The checks stop guessing.** The words of a span are judged as that
+  language's words, with no anchoring listed word needed around them (the
+  on-save phonotactic and form checks, the review pass, `scan-manuscript`). The
+  gloss card (`Ctrl+B ;`) inside a span asks only that language, and judges an
+  unlisted word there without a context word. Words of a span in another
+  language are left to that language, and the markup itself (`lang`, `kel`) is
+  never read as a word.
+- **Agreement in prose (opt-in).** With `oracle.prose_agreement: true`, adjacent
+  head–dependent pairs inside a span are checked against the language's
+  `agreement` rules (`check-agreement`). A pair is checked only when both words
+  have a single reading and the head's paradigm cell carries the features. Off
+  by default: prose word order is free, so adjacency is a guess.
+- **In the editor** the span's `#lang("kel")[` and `]` are dimmed, so the
+  markup reads as a label. `Ctrl+B '` inside a span types the script: letters
+  compose romanized and commit as the font block's codepoints on a space or
+  punctuation. `Ctrl+B "` shows the span in its other form (script ↔
+  romanized) on the editor's bottom border, without changing the text.
+- **Export carries the language.**
+
+  | Format | What the span becomes |
+  | ------ | --------------------- |
+  | Typst / PDF (and the assembled book) | `#text(font: ("Kel Script",), fallback: true, hyphenate: false)[…]` — the writing system's font when the language has glyphs, hyphenation off |
+  | HTML | `<span lang="x-kel" class="conlang" data-language="Kel">…</span>` |
+  | EPUB | the same, with `xml:lang` |
+  | Markdown | the markup as written |
+  | TeX, plain text, audiobook | the inner text |
+
+  The `lang` value is the `iso_code` when it is a well-formed tag, else the
+  private-use `x-<name>`, so screen readers switch voice and the browser does
+  not hyphenate the conlang as English.
+- **Who speaks what.** A span inside a line of dialogue that the dialogue
+  engine attributes to a character with certainty counts toward that
+  character's language mix. The ConLang hub (`Ctrl+B X`) and
+  `inkhaven language speakers <lang>` show it. A character who declares
+  proficiencies, but none in a language they are heard speaking, is reported
+  once per chapter: a `conlang_speaker` row in the review pass, and a ⚠ line in
+  `language speakers`. A character with no declared proficiency at all is not
+  judged.
 
 ## Translation — Tier 1 RBMT (LANG-3 P0)
 
@@ -862,6 +1305,85 @@ stones` inflects to `kirai nami patai`, and reverse re-agrees English number and
 tense (`kirai nami patai` → *the birds see the stones*, `kira …` → *the bird
 **sees** …*).
 
+**Negation and questions (3.26, LANG-PROSE LP-G).** The analyser reads
+`do/does/did not`, an `n't` contraction, `not` and `never` as negation, and a
+trailing `?` or `do`-support inversion (*does the bird see the stone*) as a
+polar question. Both reach the syntax engine, so the language's own
+`negation` and `question` strategies run on translated text:
+
+```
+the bird does not see the stone.   →  kira na nami pata.     (negation: particle)
+the bird doesn't see the stone     →  kira nanami pata       (negation: affix)
+does the bird see the stone?       →  kira nami pata ka?     (question: particle)
+                                   →  nami kira pata?        (question: word_order)
+```
+
+The negator and the question particle are the lexicon's own: the entry whose
+whole gloss is `not` (or `neg`, `negation`, `negative`), and the one glossed
+`Q` (or `interrogative`, `question`, `whether`). With none, negation shows
+only in the gloss (`NEG see`) and no word is coined. `reverse` reads them
+back (*does the bird not see the stone?*), un-fusing an affixed negator, so
+`language eval` round-trips negated and interrogative sentences; the bundled
+pool ends with a few of each. Only `do` inverts: *is the bird …* and *can the
+bird …* are questions only with the `?`.
+
+**Five source languages, wider sentences (3.26, LANG-PROSE LP-I).** The
+analyser is now one `SourceAnalyzer` per language: English, Russian, German,
+French and Spanish, all at the same reach. Each knows its articles, pronouns,
+negation (`not`, `не`, `nicht`, `ne … pas`, `no`), auxiliaries, adpositions,
+conjunctions, relativizers, demonstratives, numerals and evidential adverbs,
+and offers lemma candidates for its inflected words (`видит` → `видеть`,
+`gab` → `geben`, `a donné` → `donner`, `dio` → `dar`), which the lexicon
+decides between. So a lexicon glossed in Russian translates Russian text:
+
+```
+inkhaven language translate Eldar "птица дала мальчику камень" --from ru
+inkhaven language translate Eldar "the bird gave the child the stone"
+    → kira solata tikuki patan          (either way)
+```
+
+`--from` names the source; without it, Cyrillic is read as Russian, and
+anything else in the project language when that is German, French or Spanish,
+else English. What the shared pass recovers:
+
+- tense, aspect, mood and evidential from endings and auxiliaries (*saw*,
+  *will see*, *has seen*, *is seeing*, *would*, *reportedly*; `будет`,
+  `hat … gesehen`, `a vu`, `va a ver`), passed into the verb's cell. The
+  unmarked present is passed only to a language that marks tense;
+- a recipient (*gave the child the stone*, *to the child*, `dem Kind`,
+  `à l'enfant`, `al niño`, a Russian dative) and oblique phrases by their
+  adposition (*in*, *with*, *from*, *during*; `в`, `im`, `dans`, `en` …),
+  marked in the conlang by its case or the lexicon's own adposition;
+- possessors (*the child's bird*, *the bird of the child*, `des`/`von`,
+  `de`, `del`, a Russian genitive);
+- any number of adjectives (before or after the noun), a numeral (which makes
+  the noun plural) and a demonstrative;
+- one relative clause (*the bird that sees the stone sleeps*, *the stone that
+  the bird sees*; `который`, `qui`, `que`, `welcher`), a complement clause
+  after a verb (*I know that …*; `что`, `dass`, `que`), and coordination with
+  *and* / *but*, where a conjunct without a subject shares the first one's.
+  A two-clause sentence is one sentence, not two unrelated ones. Deeper
+  nesting stays the neural tier's question.
+
+The relativizer, complementizer, conjunction and adpositions are the
+lexicon's own function words (found by the source word, or by `that`, `and`,
+`in` …); without one, the join is left unmarked rather than invented.
+
+The output shows the target, the interlinear words, the literal line in
+Leipzig labels, and the **free translation**, which is the source sentence as
+written, labelled in the project language (`перевод`, `Übersetzung`,
+`traduction`, `traducción`).
+
+**Into a variety, and into the past.** `--variety <id>` renders the assembled
+sentence in a variety: its own words for a concept (suppletive, so its sound
+changes leave them alone) and its sound changes over every other word.
+`--at <year|era>` (LP-E) then rewrites each word as it stood then, re-inflected
+by its cell, with the variety's changes dated by then; the notes say what was
+not yet attested. Translation memory is skipped for both, since it remembers
+the present base language. In the editor, `Ctrl+B D` inside a
+`#lang("kel/lowland")[…]` span translates the span's text into that language
+and variety.
+
 ### Translation memory (Tier 2 — retrieval; LANG-3 Amendment A1)
 
 Tier 2 layers a **translation memory** over the rule-based result rather than a
@@ -892,7 +1414,11 @@ toward the sun"* matches a remembered *"the warrior raises his sword to the sun"
 at 92% even with no shared content words. The exact path needs no embedding (a
 seeded sentence costs nothing), and the retrieval strategy (exact → semantic →
 lexical) lives in one place so the merge policy is identical however the match was
-found.
+found. The memory is indexed (3.26 LP-G): an exact match is one hash lookup,
+and the lexical match scores only the remembered sentences that share a word
+with the query, so seeding a large corpus no longer slows down with every
+pair added. The semantic scan still reads every cached vector, because a
+paraphrase may share no word with its match.
 
 You don't have to seed the memory by hand. **Corpus generation** translates a
 pool of English sentences with the RBMT and keeps the ones the language fully
@@ -925,6 +1451,12 @@ cosine) — a healthy language scores well above 0.7. **Coverage** is the fracti
 the lexicon can fully translate (the same maturity signal as `corpus`). The eval
 measures the rule-based engine (not the memory, which would echo confirmed pairs);
 scriptable as `lang.eval`.
+
+`--from <lang>` evaluates a test set written in Russian, German, French or
+Spanish, and `--variety <id>` measures coverage in a variety. The round trip
+reads the base language back into English, so it is scored only for English
+sources without a variety. The bundled pool now ends with tense, ditransitive,
+oblique, possessive, relative, complement and coordinate cases (LP-I).
 
 ### Shipping a translation pack (LANG-3 P3)
 
@@ -1091,12 +1623,13 @@ Every `inkhaven language` subcommand, one line each, generated from the CLI's ow
 - `tone` — Apply the language's tone-sandhi rules to a sequence of per-syllable tones · `--json`
 - `scan` — Scan a line (or several) of verse: syllabify each word, mark it stressed or unstressed, and name the metre (iambic tetrameter, trochaic trimeter, …) · `--json`
 - `trace` — The Consequence Tracer · `--json`
+- `rules` — How a rule chain's rules interact over the lexicon: how many words each rule changes, which rules feed, bleed or counter-feed one another, and which never fire · `--json`
 
 ### Morphology and syntax
 
 - `paradigm` — Generate the full paradigm of a root: apply a paradigm template's morpheme sequence (from the `Morphology` chapter) to the root, run the language's allophony across the affix boundaries, and print the surface form + Leipzig gloss for every cell · `--json`
 - `agree` — Apply **agreement** (concord): inflect a dependent word (an adjective, a verb) to agree with the grammatical features of its head (its noun, its subject)
-- `sentence` — Assemble a **sentence** from a subject, verb, and object · `--json`
+- `sentence` — Assemble a **sentence** from a subject, verb, and object · `--tense`, `--aspect`, `--mood`, `--evidential`, `--indirect`, `--oblique`, `--subject-possessor`, `--json`
 - `relative` — Build a noun phrase with a **relative clause** ("the bird that sees the stone"), obeying the `relative_clause` typology (prenominal vs postnominal)
 - `complement` — Build a sentence with a **complement clause**: a whole clause serving as the object of a matrix verb of speech or cognition ("I know that the bird sees the stone")
 - `coordinate` — **coordinate** noun phrases or clauses with a conjunction ("the bird and the stone", "the bird sees and the river falls")
@@ -1137,11 +1670,11 @@ Every `inkhaven language` subcommand, one line each, generated from the CLI's ow
 - `concordance` — A KWIC concordance of a word across the stored texts: every occurrence with its context · `--json`
 - `collocations` — The collocates of a word: the neighbours that fall within its window across the stored texts, ranked by co-occurrence and scored by PMI (a distinctive collocate outranks a merely-frequent word) · `--json`
 - `corpus` — Generate a **synthetic corpus**: translate an English source pool with the RBMT and keep the sentences the language fully covers, seeding the translation memory (Amendment A1) · `--json`
-- `eval` — **evaluate** translation quality without a human reference (Amendment A1 / RFC §8.8): *round-trip* semantic similarity (translate then reverse, compared to the source by embedding cosine) and *coverage* (the fraction of the test set the lexicon fully translates) · `--json`
+- `eval` — **evaluate** translation quality without a human reference (Amendment A1 / RFC §8.8): *round-trip* semantic similarity (translate then reverse, compared to the source by embedding cosine) and *coverage* (the fraction of the test set the lexicon fully translates) · `--from`, `--variety`, `--json`
 
 ### Translation
 
-- `translate` — **translate** English into the conlang · `--json`
+- `translate` — **translate** English, Russian, German, French or Spanish into the conlang · `--from`, `--variety`, `--at`, `--trace`, `--json`
 - `reverse` — **reverse** a conlang sentence back into English (Tier 1 RBMT) · `--json`
 - `cross` — **cross-translate** one conlang into another by pivoting through English (reverse the source, then translate into the target) · `--json`
 - `remember` — **remember** a confirmed English→conlang translation (the correction loop, Amendment A1)
@@ -1155,6 +1688,7 @@ Every `inkhaven language` subcommand, one line each, generated from the CLI's ow
 - `sound-change` — Apply a language's diachronic sound-change chain to a proto-form and print the resulting daughter form · `--json`
 - `reconstruct` — AI comparative reconstruction: given cognate forms from daughter languages, propose the most plausible proto-form (with sound correspondences + reasoning)
 - `realism-check` — AI genealogical-realism check: assess whether a language's diachronic sound-change chain is typologically plausible (attested) or unnatural, rule by rule
+- `at` — The words as they stood in a year of the Timeline calendar (or a named era from `Meta/overview` `eras`): each word's proto form runs through only the diachronic rules whose `since` is by then (undated rules count as in effect), an inflected form is re-inflected by its cell, and words not yet attested or already out of use are noted · `--json`
 
 ### Varieties and contact
 

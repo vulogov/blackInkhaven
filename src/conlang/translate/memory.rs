@@ -35,6 +35,72 @@ struct Pair {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TranslationMemory {
     pairs: Vec<Pair>,
+    /// LP-G — the lookup index over `pairs`, built on first use (a memory
+    /// loaded from disk carries none) and kept in step by [`Self::add`].
+    #[serde(skip)]
+    index: std::sync::OnceLock<Index>,
+}
+
+/// LP-G — the translation-memory index: an exact-match hash over the
+/// normalized token sequence, and token buckets for the lexical scan.
+///
+/// Before it, `add` re-tokenized every remembered pair to find a duplicate,
+/// so seeding a memory of *n* sentences cost O(n²), and every lookup
+/// tokenized the whole memory twice.
+#[derive(Debug, Clone, Default)]
+struct Index {
+    /// The normalized token sequence (`tokens(english).join(" ")`) → its pair.
+    exact: std::collections::HashMap<String, usize>,
+    /// A distinct token → the pairs carrying it, ascending.
+    buckets: std::collections::HashMap<String, Vec<usize>>,
+    /// Each pair's distinct-token count (the Jaccard union needs it).
+    sizes: Vec<usize>,
+}
+
+impl Index {
+    fn build(pairs: &[Pair]) -> Self {
+        let mut idx = Index::default();
+        for (i, p) in pairs.iter().enumerate() {
+            idx.insert(i, &tokens(&p.english));
+        }
+        idx
+    }
+
+    /// Index pair `i` (always the next pair: `i == sizes.len()`).
+    fn insert(&mut self, i: usize, toks: &[String]) {
+        self.exact.insert(toks.join(" "), i);
+        let distinct: std::collections::BTreeSet<&String> = toks.iter().collect();
+        for t in &distinct {
+            self.buckets.entry((*t).clone()).or_default().push(i);
+        }
+        self.sizes.push(distinct.len());
+    }
+
+    /// The best lexical near match: Jaccard over the distinct tokens, read
+    /// off the buckets, so only pairs sharing a token with the query are
+    /// scored (a pair sharing none scores 0, so the prefilter loses nothing).
+    /// Ties go to the earliest pair, as the linear scan did.
+    fn lexical(&self, q: &[String]) -> Option<(usize, f32)> {
+        let distinct: std::collections::BTreeSet<&String> = q.iter().collect();
+        if distinct.is_empty() {
+            return None;
+        }
+        let mut shared: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
+        for t in &distinct {
+            for &i in self.buckets.get(*t).into_iter().flatten() {
+                *shared.entry(i).or_default() += 1;
+            }
+        }
+        let mut best: Option<(usize, f32)> = None;
+        for (i, inter) in shared {
+            let union = distinct.len() + self.sizes[i] - inter;
+            let s = if union == 0 { 0.0 } else { inter as f32 / union as f32 };
+            if s >= FUZZY_THRESHOLD && best.map(|(_, b)| s > b).unwrap_or(true) {
+                best = Some((i, s));
+            }
+        }
+        best
+    }
 }
 
 /// The result of looking an English source up in the memory.
@@ -87,6 +153,9 @@ fn tokens(s: &str) -> Vec<String> {
 /// Token-set Jaccard similarity, `0.0..=1.0`. Deduplicates first — over a raw
 /// slice a repeated query token over-counts the intersection and pushes the score
 /// above 1.0 (and could underflow the union), mis-ranking fuzzy memory hits.
+/// The lookup reads the same score off the index buckets
+/// ([`Index::lexical`]); this form is the tests' reference.
+#[cfg(test)]
 fn jaccard(a: &[String], b: &[String]) -> f32 {
     use std::collections::BTreeSet;
     let sa: BTreeSet<&String> = a.iter().collect();
@@ -108,18 +177,37 @@ impl TranslationMemory {
     /// replaces the prior target — a correction supersedes — and clears any
     /// cached embedding so it is recomputed.
     pub fn add(&mut self, english: &str, conlang: &str) {
-        let key = tokens(english);
-        if let Some(p) = self.pairs.iter_mut().find(|p| tokens(&p.english) == key) {
-            p.conlang = conlang.to_string();
-            p.english = english.to_string();
-            p.embedding.clear();
-        } else {
-            self.pairs.push(Pair {
-                english: english.to_string(),
-                conlang: conlang.to_string(),
-                embedding: Vec::new(),
-            });
+        let toks = tokens(english);
+        match self.position(&toks) {
+            Some(i) => {
+                let p = &mut self.pairs[i];
+                p.conlang = conlang.to_string();
+                p.english = english.to_string();
+                p.embedding.clear();
+            }
+            None => {
+                let i = self.pairs.len();
+                self.pairs.push(Pair {
+                    english: english.to_string(),
+                    conlang: conlang.to_string(),
+                    embedding: Vec::new(),
+                });
+                // `position` built the index, so it is there to extend.
+                if let Some(idx) = self.index.get_mut() {
+                    idx.insert(i, &toks);
+                }
+            }
         }
+    }
+
+    /// The index, built on first use.
+    fn index(&self) -> &Index {
+        self.index.get_or_init(|| Index::build(&self.pairs))
+    }
+
+    /// The pair whose normalized token sequence is `toks`.
+    fn position(&self, toks: &[String]) -> Option<usize> {
+        self.index().exact.get(&toks.join(" ")).copied()
     }
 
     /// The English sources whose embedding has not been computed yet — the app
@@ -130,9 +218,8 @@ impl TranslationMemory {
 
     /// Cache the embedding of a remembered English source.
     pub fn set_embedding(&mut self, english: &str, embedding: Vec<f32>) {
-        let key = tokens(english);
-        if let Some(p) = self.pairs.iter_mut().find(|p| tokens(&p.english) == key) {
-            p.embedding = embedding;
+        if let Some(i) = self.position(&tokens(english)) {
+            self.pairs[i].embedding = embedding;
         }
     }
 
@@ -143,10 +230,12 @@ impl TranslationMemory {
     /// path needs no embedding, so a seeded sentence costs nothing.
     pub fn best(&self, english: &str, query_embedding: Option<&[f32]>) -> MemoryHit {
         let q = tokens(english);
-        if let Some(p) = self.pairs.iter().find(|p| tokens(&p.english) == q) {
-            return MemoryHit::Exact { conlang: p.conlang.clone() };
+        if let Some(i) = self.position(&q) {
+            return MemoryHit::Exact { conlang: self.pairs[i].conlang.clone() };
         }
         // Semantic, when a query vector is supplied and any pair is embedded.
+        // A linear scan over the cached vectors: a synonym hit shares no
+        // token with the query, so the token buckets cannot prefilter it.
         if let Some(qv) = query_embedding {
             let mut best: Option<(&Pair, f32)> = None;
             for p in &self.pairs {
@@ -166,19 +255,12 @@ impl TranslationMemory {
                 };
             }
         }
-        // Lexical fallback.
-        let mut best: Option<(&Pair, f32)> = None;
-        for p in &self.pairs {
-            let s = jaccard(&q, &tokens(&p.english));
-            if s >= FUZZY_THRESHOLD && best.map(|(_, b)| s > b).unwrap_or(true) {
-                best = Some((p, s));
-            }
-        }
-        match best {
-            Some((p, score)) => MemoryHit::Fuzzy {
-                conlang: p.conlang.clone(),
+        // Lexical fallback, over the token buckets.
+        match self.index().lexical(&q) {
+            Some((i, score)) => MemoryHit::Fuzzy {
+                conlang: self.pairs[i].conlang.clone(),
                 score,
-                english: p.english.clone(),
+                english: self.pairs[i].english.clone(),
             },
             None => MemoryHit::None,
         }
@@ -351,6 +433,66 @@ mod tests {
         }
         // Without the query vector it is a miss (no lexical overlap).
         assert_eq!(m.best("a soldier lifts a blade", None), MemoryHit::None);
+    }
+
+    #[test]
+    fn the_index_agrees_with_the_linear_scan() {
+        // LP-G: the bucketed Jaccard and the exact hash give what the old
+        // linear scan gave, including for a memory loaded from disk (which
+        // carries no index) and after a correction.
+        let mut m = TranslationMemory::default();
+        let sents = [
+            "the bird sees the stone",
+            "the man sees the bird",
+            "the woman eats the fish",
+            "the bird eats the fish",
+            "the dog sees the bird",
+        ];
+        for (k, s) in sents.iter().enumerate() {
+            m.add(s, &format!("T{k}"));
+        }
+        let loaded: TranslationMemory = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+        for q in ["the bird sees a stone", "a dog sees birds", "the fish eats the woman", "nothing here", "the bird eats the fish"] {
+            let qt = tokens(q);
+            let linear = if let Some(p) = m.pairs.iter().find(|p| tokens(&p.english) == qt) {
+                MemoryHit::Exact { conlang: p.conlang.clone() }
+            } else {
+                let mut best: Option<(&Pair, f32)> = None;
+                for p in &m.pairs {
+                    let s = jaccard(&qt, &tokens(&p.english));
+                    if s >= FUZZY_THRESHOLD && best.map(|(_, b)| s > b).unwrap_or(true) {
+                        best = Some((p, s));
+                    }
+                }
+                best.map_or(MemoryHit::None, |(p, score)| MemoryHit::Fuzzy {
+                    conlang: p.conlang.clone(),
+                    score,
+                    english: p.english.clone(),
+                })
+            };
+            assert_eq!(m.best(q, None), linear, "{q}");
+            assert_eq!(loaded.best(q, None), linear, "loaded: {q}");
+        }
+        let mut loaded = loaded;
+        loaded.add("the dog sees the bird", "corrected");
+        loaded.add("a new sentence entirely", "N");
+        assert_eq!(loaded.len(), 6);
+        assert_eq!(loaded.best("the dog sees the bird", None), MemoryHit::Exact { conlang: "corrected".into() });
+        assert_eq!(loaded.best("a new sentence entirely", None), MemoryHit::Exact { conlang: "N".into() });
+    }
+
+    #[test]
+    fn seeding_a_large_memory_is_not_quadratic() {
+        // 20 000 distinct sentences: the old duplicate scan re-tokenized every
+        // pair per insert (2·10⁸ tokenizations); the hash makes it linear.
+        let mut m = TranslationMemory::default();
+        let t = std::time::Instant::now();
+        for i in 0..20_000 {
+            m.add(&format!("the bird {i} sees the stone {}", i * 7), "x");
+        }
+        assert_eq!(m.len(), 20_000);
+        assert!(t.elapsed() < std::time::Duration::from_secs(10), "{:?}", t.elapsed());
+        assert!(matches!(m.best("the bird 19999 sees the stone 139993", None), MemoryHit::Exact { .. }));
     }
 
     #[test]

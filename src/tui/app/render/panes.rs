@@ -538,16 +538,9 @@ impl super::super::App {
                 // hierarchy; cheap at literary scale.
                 let incoming_events: usize = status_node
                     .filter(|n| n.event.is_none())
-                    .map(|n| {
-                        let me = n.id;
-                        self.hierarchy
-                            .iter()
-                            .filter(|other| {
-                                other.event.is_some()
-                                    && other.linked_paragraphs.contains(&me)
-                            })
-                            .count()
-                    })
+                    // 3.26 (audit P10) — counted once per tree change in
+                    // `refresh_chip_caches`, not by a scan every frame.
+                    .map(|n| self.incoming_events_cache.get(&n.id).copied().unwrap_or(0))
                     .unwrap_or(0);
 
                 let mut spans: Vec<Span<'_>> = Vec::new();
@@ -609,7 +602,11 @@ impl super::super::App {
             }
             None => Line::from(" Editor "),
         };
-        let block = self.editor_block_line(title_line);
+        let mut block = self.editor_block_line(title_line);
+        // 3.26 LP-D — the span view / script input read-out.
+        if let Some(line) = self.script_view_line() {
+            block = block.title_bottom(Line::from(Span::styled(line, Style::default().fg(Color::Magenta))));
+        }
         let inner = block.inner(area);
         f.render_widget(block, area);
 
@@ -2181,6 +2178,14 @@ impl super::super::App {
                         }
                     }
                     None => lines.push(Line::from(vec![Span::raw("   "), Span::styled(text, text_style)])),
+                }
+            } else if m.kind == crate::pane::output::kinds::CONLANG_IGT {
+                // LP-B — the interlinear keeps its columns: one row per line.
+                lines.push(Line::from(vec![Span::raw("   "), Span::styled(text, text_style)]));
+                for il in m.metadata.get("igt_lines").and_then(|v| v.as_array()).into_iter().flatten() {
+                    if let Some(s) = il.as_str() {
+                        lines.push(Line::from(vec![Span::raw("     "), Span::styled(s.to_string(), Style::default().fg(Color::Cyan))]));
+                    }
                 }
             } else {
                 lines.push(Line::from(vec![Span::raw("   "), Span::styled(text, text_style)]));

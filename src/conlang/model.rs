@@ -112,6 +112,7 @@ pub struct LanguageModel {
     gloss: OnceLock<GlossIndex>,
     reverse: OnceLock<ReverseIndex>,
     analyzer: OnceLock<Analyzer>,
+    forms: OnceLock<crate::conlang::hover::FormIndex>,
 }
 
 impl LanguageModel {
@@ -350,6 +351,7 @@ impl LanguageModel {
             gloss: OnceLock::new(),
             reverse: OnceLock::new(),
             analyzer: OnceLock::new(),
+            forms: OnceLock::new(),
         }
     }
 
@@ -383,6 +385,13 @@ impl LanguageModel {
     /// on first use. Drives the Oracle and the parser.
     pub fn analyzer(&self) -> &Analyzer {
         self.analyzer.get_or_init(|| Analyzer::new(self.phon(), self.morph(), &self.entries))
+    }
+
+    /// LP-B — every form the lexicon produces (headwords, `inflection`
+    /// forms, paradigm cells), keeping every reading; built on first use.
+    /// Drives the hover card and the passage gloss.
+    pub fn forms(&self) -> &crate::conlang::hover::FormIndex {
+        self.forms.get_or_init(|| crate::conlang::hover::FormIndex::build(self.phon(), self.morph(), &self.entries))
     }
 }
 

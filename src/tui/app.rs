@@ -539,6 +539,9 @@ pub fn run(project: &Path) -> Result<()> {
     app.tts_speak_greeting();
 
     let result = app.run(&mut terminal);
+    // 3.26 (audit C1) — the loop ended on an error: write every dirty buffer
+    // to its `.inkhaven-rescue` file before anything else can lose it.
+    let rescued = if result.is_err() { app.rescue_dirty_buffers() } else { Vec::new() };
 
     // 1.2.9+: TTS goodbye fires after the main loop
     // returns but BEFORE shutdown_flush + terminal
@@ -581,6 +584,12 @@ pub fn run(project: &Path) -> Result<()> {
     // main(), but doesn't try to "restore" a terminal
     // that's already cooked.
     crate::crash::set_terminal_restore(None);
+    for (rescue, err) in &rescued {
+        match err {
+            None => eprintln!("inkhaven: unsaved buffer kept in {rescue} (restore with `inkhaven recover`)"),
+            Some(e) => eprintln!("inkhaven: could not write rescue file {rescue}: {e}"),
+        }
+    }
 
     result
 }
@@ -1480,7 +1489,7 @@ llm: {
         let raw = crate::config::DEFAULT_PROJECT_CONFIG;
         let edited = set_llm_default_in_hjson(raw, "ollama").unwrap();
         let cfg: crate::config::Config =
-            serde_hjson::from_str(&edited).expect("edited HJSON should still parse");
+            crate::hjson_guard::from_str(&edited).expect("edited HJSON should still parse");
         assert_eq!(cfg.llm.default, "ollama");
         // The two non-llm sections should round-trip unchanged.
         assert_eq!(cfg.language, "english");
@@ -1510,7 +1519,7 @@ sound: {
         let raw = crate::config::DEFAULT_PROJECT_CONFIG;
         let edited = set_sound_enabled_in_hjson(raw, true).unwrap();
         let cfg: crate::config::Config =
-            serde_hjson::from_str(&edited).expect("edited HJSON should still parse");
+            crate::hjson_guard::from_str(&edited).expect("edited HJSON should still parse");
         assert!(cfg.sound.enabled);
         // Sound-unrelated stanzas untouched.
         assert_eq!(cfg.language, "english");
@@ -1527,7 +1536,7 @@ sound: {
         assert!(out.contains("sound: {"), "got:\n{out}");
         assert!(out.contains("enabled: true"));
         let cfg: crate::config::Config =
-            serde_hjson::from_str(&out).expect("inserted HJSON should still parse");
+            crate::hjson_guard::from_str(&out).expect("inserted HJSON should still parse");
         assert!(cfg.sound.enabled);
     }
 
@@ -1544,7 +1553,7 @@ sound: {
             sound_idx < last_close,
             "sound block must be before root close — got:\n{out}"
         );
-        let _: crate::config::Config = serde_hjson::from_str(&out).expect("must parse");
+        let _: crate::config::Config = crate::hjson_guard::from_str(&out).expect("must parse");
     }
 
     #[test]
@@ -2043,6 +2052,10 @@ pub(crate) struct App {
     /// SENTINEL-1 (CT-P5) — the continuity watch's cooldown floor. On-save
     /// incremental re-check is gated by `continuity.ambient` + this throttle.
     continuity_last_run: Option<std::time::Instant>,
+    /// 3.26 LP-D — `Ctrl+B '` script input inside a `#lang` span.
+    script_input: Option<script_input::ScriptInput>,
+    /// 3.26 LP-D — `Ctrl+B "` span view (script ↔ romanized on the border).
+    script_view: bool,
     /// POEM-TUI (PO-P16) — ambient Inner Poet: auto fast-scan a verse paragraph
     /// on open when on (toggled `Ctrl+B J → P → A`). Free (no LLM), so no cost
     /// cap; `poet_ambient_fp` debounces re-scans of identical (paragraph, text).
@@ -2099,6 +2112,12 @@ pub(crate) struct App {
     /// "rebuild on next use"; `reload_hierarchy` drops it (a Glossary edit saves →
     /// reload_hierarchy → invalidation), the same lifecycle as glossary_counts_cache.
     glossary_detector_cache: Option<super::style_warnings::BannedSynonymDetector>,
+    /// 3.26 (audit P10) — paragraph id → number of timeline events linking it.
+    incoming_events_cache: std::collections::HashMap<Uuid, usize>,
+    /// 3.26 (audit P2) — the span view's font per language book, so a redraw
+    /// does not re-read the Phonology paragraphs; dropped on a tree change
+    /// and on every save.
+    span_font_cache: std::cell::RefCell<std::collections::HashMap<Uuid, Option<crate::conlang::types::font::FontConfig>>>,
     tree_cursor: usize,
     tree_scroll: usize,
     /// 3.19 — the tree row drawn on each body line of the last frame (rows
@@ -2349,6 +2368,10 @@ pub(crate) struct App {
     /// `self.opened`; routing happens via a swap performed at
     /// the key-dispatch + save boundaries.
     secondary_focused: bool,
+    /// 3.26 (audit C2) — true while `opened` and `secondary` are swapped
+    /// for a right-pane key; a pin made then must target the real right
+    /// pane (`opened` at that moment), not the hidden left one.
+    panes_swapped: bool,
     /// R1 — set whenever observable state changes (input handled, resize, a tick
     /// that mutated the view). The main loop only calls `terminal.draw` when this
     /// is set, an animation is live, or a ~1s backstop expires — so an idle editor
@@ -2770,6 +2793,8 @@ mod threads_impl;
 mod timeline_impl;
 mod tree_impl;
 mod fact_card;
+mod gloss_card;
+mod script_input;
 #[cfg(test)]
 mod modal_probe;
 #[cfg(test)]
@@ -2798,6 +2823,10 @@ mod undo_probe;
 mod snippet_probe;
 #[cfg(test)]
 mod answer_probe;
+#[cfg(test)]
+mod gloss_probe;
+#[cfg(test)]
+mod span_probe;
 #[cfg(test)]
 mod comments_probe;
 
@@ -2894,6 +2923,14 @@ const SEED_PROCEDURE: &str = r#"+ Step one.
 + Step three.
 "#;
 
+const SEED_IGT: &str = r#"// igt: <language>
+```text
+kata-n    sino
+stone-PL  river
+''
+```
+"#;
+
 const SEED_TABLE: &str = r#"#table(
   columns: (auto, 1fr, 1fr),
   table.header(
@@ -2917,6 +2954,9 @@ const STRUCTURAL_TYPES: &[(&str, &str, &str, &str)] = &[
     ("para:math", "∫ ", "math", SEED_MATH),
     ("para:procedure", "≡ ", "procedure", SEED_PROCEDURE),
     ("para:table", "⊞ ", "table", SEED_TABLE),
+    // 3.26 LANG-PROSE (LP-B) — an interlinear gloss (`Ctrl+B ;` on a
+    // selection, then Enter / i on the Output row).
+    ("para:igt", "≋ ", "interlinear gloss", SEED_IGT),
 ];
 
 /// The tree glyph for a paragraph's `para:*` structural subtype, if it carries
@@ -3563,6 +3603,74 @@ fn run_rigor_check(
     Ok(findings.len())
 }
 
+/// ORACLE + LP-C — post one prose finding: a phonotactic breach as an
+/// `oracle` row, an impossible inflection as a `conlang_form` row (whose
+/// `Enter` opens the gloss card). Both anchor to the paragraph. Returns the
+/// number of rows posted. Shared by the on-save scan and the review pass.
+pub(crate) fn emit_prose_finding(language: &str, para_id: Uuid, pf: &crate::conlang::oracle::ProseFinding) -> usize {
+    use crate::pane::output::{Lifetime, Message, Severity, kinds};
+    let mut n = 0;
+    if !pf.findings.is_empty() {
+        let detail = pf.findings.iter().map(|f| f.message.clone()).collect::<Vec<_>>().join("; ");
+        let text = format!("[{language}] `{}` breaks phonotactics — {detail}", pf.word);
+        let msg = Message::new(
+            kinds::ORACLE,
+            Severity::Info,
+            Lifetime::UntilActedOn,
+            serde_json::json!({ "text": text, "word": pf.word, "language": language }),
+        )
+        .with_source_paragraph(para_id)
+        .with_source_language(language.to_string());
+        crate::pane::output::emit(&msg);
+        n += 1;
+    }
+    if let Some(f) = &pf.form {
+        let text = format!("[{language}] `{}` is {}", pf.word, f.message());
+        let msg = Message::new(
+            kinds::CONLANG_FORM,
+            Severity::Warning,
+            Lifetime::UntilActedOn,
+            serde_json::json!({
+                "text": text, "word": pf.word, "language": language, "root": f.root,
+                "parsed": f.parsed, "nearest": f.nearest, "nearest_cell": f.nearest_cell,
+            }),
+        )
+        .with_source_paragraph(para_id)
+        .with_source_language(language.to_string());
+        crate::pane::output::emit(&msg);
+        n += 1;
+    }
+    n
+}
+
+/// LP-D — post one in-span agreement finding as a `conlang_form` row.
+pub(crate) fn emit_agreement_finding(language: &str, para_id: Uuid, f: &crate::conlang::oracle::AgreementFinding) {
+    use crate::pane::output::{Lifetime, Message, Severity, kinds};
+    let text = format!("[{language}] {} (head `{}`)", f.finding.message, f.head);
+    let msg = Message::new(
+        kinds::CONLANG_FORM,
+        Severity::Warning,
+        Lifetime::UntilActedOn,
+        serde_json::json!({ "text": text, "word": f.word, "language": language, "head": f.head, "agreement": true }),
+    )
+    .with_source_paragraph(para_id)
+    .with_source_language(language.to_string());
+    crate::pane::output::emit(&msg);
+}
+
+/// LP-D — post everything [`crate::conlang::oracle::scan_paragraph`] found.
+pub(crate) fn emit_paragraph_findings(language: &str, para_id: Uuid, f: &crate::conlang::oracle::ParagraphFindings) -> usize {
+    let mut n = 0;
+    for pf in &f.words {
+        n += emit_prose_finding(language, para_id, pf);
+    }
+    for a in &f.agreement {
+        emit_agreement_finding(language, para_id, a);
+        n += 1;
+    }
+    n
+}
+
 /// ORACLE — the conlang phonotactic guardian over the whole manuscript in the
 /// review pass. For each defined language, scan every user-book paragraph for
 /// words that segment into that language's inventory but break its phonotactics,
@@ -3572,16 +3680,17 @@ fn run_rigor_check(
 fn run_oracle_check(
     store: &Store,
     cfg: &Config,
-    _layout: &ProjectLayout,
+    layout: &ProjectLayout,
 ) -> std::result::Result<usize, String> {
-    use crate::pane::output::{Lifetime, Message, Severity, kinds};
-    use unicode_segmentation::UnicodeSegmentation;
+    use crate::pane::output::kinds;
 
     let clear = || {
         if let Some(s) = crate::pane::output::active() {
-            if let Ok(msgs) = s.by_kind(kinds::ORACLE) {
-                for m in &msgs {
-                    let _ = s.dismiss(m.id);
+            for kind in [kinds::ORACLE, kinds::CONLANG_FORM, kinds::CONLANG_SPEAKER] {
+                if let Ok(msgs) = s.by_kind(kind) {
+                    for m in &msgs {
+                        let _ = s.dismiss(m.id);
+                    }
                 }
             }
         }
@@ -3600,17 +3709,14 @@ fn run_oracle_check(
         return Ok(0);
     };
 
-    // Preload each language's phonology / morphology / lexicon once.
+    // LP-C — the cached models, the same path the on-save scan takes.
     let langs: Vec<_> = h
         .children_of(Some(lang_root.id))
         .into_iter()
         .filter(|n| n.kind == NodeKind::Book)
         .filter_map(|lang| {
-            let phon = crate::cli::language::load_phonology(store, &h, lang).ok().flatten()?;
-            let morph =
-                crate::cli::language::load_morphology(store, &h, lang).ok().flatten().unwrap_or_default();
-            let entries = crate::cli::language::load_dictionary(store, &h, lang).unwrap_or_default();
-            Some((lang.title.clone(), phon, morph, entries))
+            let (m, _) = crate::conlang::model::cached(store, &h, lang).ok()?;
+            m.phonology.is_some().then(|| (lang.title.clone(), m))
         })
         .collect();
     if langs.is_empty() {
@@ -3643,27 +3749,40 @@ fn run_oracle_check(
         }
         let Ok(Some(bytes)) = store.get_content(node.id) else { continue };
         let Ok(body) = std::str::from_utf8(&bytes) else { continue };
-        let plain = crate::audiobook::typst_to_plain(body);
-        let words: Vec<String> = plain.unicode_words().map(String::from).collect();
-        if words.is_empty() {
-            continue;
+        for (title, m) in &langs {
+            let found = crate::conlang::oracle::scan_paragraph(title, m, body, cfg.oracle.prose_agreement);
+            count += emit_paragraph_findings(title, node.id, &found);
         }
-        for (title, phon, morph, entries) in &langs {
-            for pf in crate::conlang::oracle::scan_prose(phon, morph, entries, &words) {
-                let detail = pf.findings.iter().map(|f| f.message.clone()).collect::<Vec<_>>().join("; ");
-                let text = format!("[{}] `{}` breaks phonotactics — {}", title, pf.word, detail);
-                let msg = Message::new(
-                    kinds::ORACLE,
-                    Severity::Info,
-                    Lifetime::UntilActedOn,
-                    serde_json::json!({ "text": text, "word": pf.word, "language": title }),
-                )
-                .with_source_paragraph(node.id)
-                .with_source_language(title.clone());
-                crate::pane::output::emit(&msg);
-                count += 1;
-            }
+    }
+
+    // LP-D — a character heard speaking a language they declare nothing in,
+    // once per chapter.
+    let links = crate::conlang::links::ConlangLinks::load(store.project_root()).unwrap_or_default();
+    let mix = crate::conlang::speech::collect(store, &h, Some((layout, cfg)));
+    for mm in mix.mismatches(&links) {
+        use crate::pane::output::{Lifetime, Message, Severity};
+        let text = format!(
+            "[{}] {} speaks {} in chapter {} ({} word{}) but declares no {} — `inkhaven language link-character`",
+            mm.language,
+            mm.character,
+            mm.language,
+            mm.chapter_ord,
+            mm.words,
+            if mm.words == 1 { "" } else { "s" },
+            mm.language
+        );
+        let mut msg = Message::new(
+            kinds::CONLANG_SPEAKER,
+            Severity::Info,
+            Lifetime::UntilActedOn,
+            serde_json::json!({ "text": text, "character": mm.character, "language": mm.language, "chapter": mm.chapter_ord }),
+        )
+        .with_source_language(mm.language.clone());
+        if let Some(pid) = mm.para_id {
+            msg = msg.with_source_paragraph(pid);
         }
+        crate::pane::output::emit(&msg);
+        count += 1;
     }
     Ok(count)
 }
@@ -3879,6 +3998,12 @@ impl App {
         // 1.8.24 — seed the status-bar chip caches from the loaded hierarchy so the
         // first frame is correct (they're refreshed on every `reload_hierarchy`).
         let glossary_counts_cache = glossary_counts(&hierarchy);
+        let mut incoming_events_cache: std::collections::HashMap<Uuid, usize> = std::collections::HashMap::new();
+        for ev in hierarchy.iter().filter(|n| n.event.is_some()) {
+            for p in &ev.linked_paragraphs {
+                *incoming_events_cache.entry(*p).or_default() += 1;
+            }
+        }
         let facts_count_cache = hierarchy
             .iter()
             .find(|n| {
@@ -3932,6 +4057,8 @@ impl App {
             prose_auto: prose_ambient,
             prose_last_run: None,
             continuity_last_run: None,
+            script_input: None,
+            script_view: false,
             poet_ambient: false,
             poet_ambient_fp: None,
             poet_store,
@@ -3972,6 +4099,8 @@ impl App {
             claim_glyph_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
             claim_ctx: std::cell::RefCell::new(None),
             glossary_detector_cache: None,
+            incoming_events_cache,
+            span_font_cache: Default::default(),
             output_expanded: std::collections::HashSet::new(),
             output_filter: crate::pane::output::OutputFilter::default(),
             output_query_focused: false,
@@ -4020,6 +4149,7 @@ impl App {
             opened: None,
             secondary: None,
             secondary_focused: false,
+            panes_swapped: false,
             needs_redraw: true,
             split_view: false,
             similar_mode: false,
@@ -4514,14 +4644,19 @@ impl App {
         }
         match self.focus {
             Focus::Editor => {
-                if self.opened.as_ref().is_some_and(|d| d.read_only) {
+                // 3.26 (audit C5) — paste into the focused pane, like a key.
+                let doc = if self.secondary_focused && self.secondary.is_some() {
+                    self.secondary.as_mut()
+                } else {
+                    self.opened.as_mut()
+                };
+                let Some(doc) = doc else { return };
+                if doc.read_only {
                     self.status = "read-only buffer: paste ignored".into();
                     return;
                 }
-                if let Some(doc) = self.opened.as_mut() {
-                    doc.textarea.insert_str(&text);
-                    doc.dirty = true;
-                }
+                doc.textarea.insert_str(&text);
+                doc.dirty = true;
             }
             Focus::Ai | Focus::AiPrompt => self.ai_input.insert_str(&text),
             Focus::SearchBar => self.search_input.insert_str(&text),
@@ -4676,6 +4811,26 @@ impl App {
                 }
             }
         }
+    }
+
+    /// 3.26 (audit C1) — write each dirty pane to its rescue file now
+    /// (the main loop is ending on an error).  Returns `(rescue path,
+    /// error)` per buffer.
+    fn rescue_dirty_buffers(&self) -> Vec<(String, Option<String>)> {
+        let mut mirrors = std::collections::HashMap::new();
+        for doc in [self.opened.as_ref(), self.secondary.as_ref()].into_iter().flatten() {
+            if doc.dirty && !doc.read_only {
+                let (row, col) = doc.textarea.cursor();
+                mirrors.insert(
+                    doc.rel_path.clone(),
+                    crate::crash::DirtyMirror::new(doc.textarea.lines().join("\n"), row, col),
+                );
+            }
+        }
+        crate::crash::rescue::flush_dirty_buffers(Some(&self.layout.root), &mirrors)
+            .into_iter()
+            .map(|o| (o.rescue_path, o.error))
+            .collect()
     }
 
     /// 1.2.15+ Phase R.1 — push the open paragraph's
@@ -4897,6 +5052,10 @@ impl App {
         elapsed_secs: u64,
     ) {
         match kind {
+            BgJobKind::VoiceDownload => self.on_voice_downloaded(result),
+            BgJobKind::VoiceCatalog => self.on_voice_catalog_loaded(result),
+            BgJobKind::UniverseFetch => self.on_universe_fetched(result, false),
+            BgJobKind::UniverseRefresh => self.on_universe_fetched(result, true),
             BgJobKind::DeepRefresh => match result {
                 // The Ok payload is the outcome verb ("done" / "cancelled").
                 Ok(verb) => {
@@ -5964,7 +6123,9 @@ impl App {
             // that was the wrong buffer. Same swap as `handle_editor_key`.
             if self.secondary_focused && self.secondary.is_some() {
                 std::mem::swap(&mut self.opened, &mut self.secondary);
+                self.panes_swapped = true;
                 let r = self.handle_modal_key(key);
+                self.panes_swapped = false;
                 std::mem::swap(&mut self.opened, &mut self.secondary);
                 return r;
             }
@@ -6219,7 +6380,10 @@ impl App {
         if self.keymap.save.matches(&key)
             && (self.opened.is_some() || self.secondary.is_some())
         {
-            self.save_focused()?;
+            // 3.26 (audit C1) — a failed save must not leave the editor: the
+            // error is already on the status line and the buffer stays dirty.
+            // (`?` here ended `run`, and the unsaved buffer with it.)
+            let _ = self.save_focused();
             return Ok(false);
         }
 
@@ -6636,7 +6800,9 @@ impl App {
     fn handle_editor_key(&mut self, key: KeyEvent) -> Result<bool> {
         if self.secondary_focused && self.secondary.is_some() {
             std::mem::swap(&mut self.opened, &mut self.secondary);
+            self.panes_swapped = true;
             let r = self.handle_editor_key_inner(key);
+            self.panes_swapped = false;
             std::mem::swap(&mut self.opened, &mut self.secondary);
             return r;
         }
@@ -7037,6 +7203,11 @@ impl App {
         // (Shift+Home keeps the textarea's select-to-line-start default.)
         if matches!(key.code, KeyCode::Home) && key.modifiers.is_empty() {
             self.editor_smart_home();
+            return Ok(false);
+        }
+
+        // 3.26 LP-D — script input inside a `#lang` span composes first.
+        if self.script_input_key(&key) {
             return Ok(false);
         }
 
@@ -7585,8 +7756,14 @@ impl App {
         // be the one in `opened` (H1). Read-only pins are skipped.
         if self.secondary.as_ref().is_some_and(|d| d.dirty && !d.read_only) {
             if let Some(mut sec) = self.secondary.take() {
-                let _ = self.save_doc(&mut sec);
+                // 3.26 (audit C3) — a right pane that can't be saved blocks
+                // the quit, exactly like the left one below.
+                let saved = self.save_doc(&mut sec);
                 self.secondary = Some(sec);
+                if let Err(e) = saved {
+                    self.status = format!("not quitting: the right pane could not be saved — {e:#}");
+                    return false;
+                }
             }
         }
         if self.opened.as_ref().is_some_and(|d| d.dirty) {
@@ -8359,12 +8536,20 @@ impl App {
             // exit uses.
             if !self.similar_mode {
                 if let Some(mut sec) = self.secondary.take() {
-                    if sec.dirty {
+                    if sec.dirty && !sec.read_only {
                         if let Err(e) = self.save_doc(&mut sec) {
+                            // 3.26 (audit C4) — keep the unsaved pane and the
+                            // split; dropping it here lost the edits.
                             tracing::warn!(
                                 target: "inkhaven::split_view",
                                 "secondary save on exit failed: {e:#}",
                             );
+                            self.secondary = Some(sec);
+                            self.split_view = true;
+                            self.status = format!(
+                                "split view kept open: the right pane could not be saved — {e:#}"
+                            );
+                            return;
                         }
                     }
                 }
@@ -8761,6 +8946,34 @@ pub(super) enum BgMsg {
     Done(std::result::Result<String, String>),
 }
 
+/// Blocking download of `voice_key` via the T.4 pipeline (run on a background
+/// job — 3.26 audit P3).
+fn tts_voice_download(
+    cfg: &crate::config::TtsConfig,
+    root: &std::path::Path,
+    voice_key: &str,
+) -> Result<(), String> {
+    use super::piper::catalog::Catalog;
+    use super::piper::download::{curl_get_json, curl_get_to_file};
+    use super::piper::voice::ensure_voice_downloaded;
+    let voices_dir = crate::path_safety::resolve_within_str(root, cfg.voices_dir.trim())
+        .map_err(|e| format!("voices_dir invalid: {e}"))?;
+    let ttl = std::time::Duration::from_secs(cfg.catalog_ttl_hours as u64 * 3600);
+    let catalog = Catalog::load(&voices_dir, &cfg.catalog_url, ttl, curl_get_json).map_err(|e| e.to_user_message())?;
+    let voice = catalog.voice(voice_key).ok_or_else(|| format!("voice `{voice_key}` not found in catalog"))?;
+    ensure_voice_downloaded(
+        voice,
+        &voices_dir,
+        root,
+        cfg.cache_max_voices,
+        cfg.auto_gitignore,
+        curl_get_to_file,
+        |_progress| {},
+    )
+    .map(|_files| ())
+    .map_err(|e| e.to_user_message())
+}
+
 /// Which background job is running — the completion handler dispatches on it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum BgJobKind {
@@ -8830,6 +9043,19 @@ pub(super) enum BgJobKind {
     /// thread; the `Ok` payload is the raw JSON, parsed + shown as a picker in the
     /// completion handler (which reads `thesaurus_pending` for the replace bounds).
     Thesaurus,
+    /// 3.26 (audit P3) — a Piper voice download (`curl`, up to 10 minutes), off
+    /// the UI thread. The `Ok` payload is the voice key.
+    VoiceDownload,
+    /// 3.26 (audit P3) — the Piper voice catalog refresh (`curl`, up to 30 s)
+    /// behind the voice picker. The `Ok` payload is empty: the worker writes
+    /// the cache and the completion handler opens the picker from disk.
+    VoiceCatalog,
+    /// 3.26 (audit P3) — the Typst Universe manifest fetch behind `Ctrl+V #`
+    /// (`reqwest`, up to 30 s); `UniverseRefresh` is the picker's `Ctrl+R`.
+    /// The `Ok` payload is the filter text to restore; the handler opens the
+    /// picker from the cache the worker wrote.
+    UniverseFetch,
+    UniverseRefresh,
 }
 
 /// An in-flight background job: its progress/result channel + a label + which
@@ -10625,6 +10851,8 @@ impl App {
             // INNER_SOCRATES-1 — per-finding outcomes on a socratic_inquiry message:
             // `i` record-as-intent, `m` make-note, `x` mark addressed.
             // INNER_EDITOR-1 — `i` also records intent on an inner_editor row.
+            // LP-B — `i` on an interlinear inserts it under the paragraph.
+            KeyCode::Char('i') if plain && self.insert_output_igt() => {}
             KeyCode::Char('i') if plain => {
                 let editor_row = crate::pane::output::active()
                     .and_then(|s| s.active().ok())
@@ -10808,6 +11036,10 @@ impl App {
         };
         if m.kind == kinds::TRANSLATION_RESULT {
             self.insert_output_translation();
+        } else if m.kind == kinds::CONLANG_IGT {
+            self.insert_output_igt();
+        } else if m.kind == kinds::CONLANG_FORM {
+            self.open_output_form_card(&m);
         } else if m.kind == kinds::LEXICON_PROPOSAL {
             self.promote_output_message();
         } else if m.kind == kinds::AI_TASK_COMPLETE {
@@ -11136,7 +11368,14 @@ impl App {
             self.status = "translate: no paragraph open".into();
             return;
         };
-        let text = doc.textarea.lines().join("\n");
+        let buffer = doc.textarea.lines().join("\n");
+        // 3.26 LP-I — inside a `#lang("kel/lowland")[…]` span, translate the
+        // span's text into the language and variety it names.
+        let span = crate::conlang::span::span_at(&buffer, gloss_card::cursor_byte(doc));
+        let text = match &span {
+            Some(s) => s.inner(&buffer).to_string(),
+            None => crate::conlang::span::unwrap(&buffer),
+        };
         if text.trim().is_empty() {
             self.status = "translate: paragraph is empty".into();
             return;
@@ -11159,67 +11398,65 @@ impl App {
             return;
         };
         let lang_books = self.hierarchy.children_of(Some(lang_root_id));
-        let multiple = lang_books.len() > 1;
-        let Some(lang_book) = lang_books.into_iter().next() else {
-            self.status = "translate: no invented languages defined — \
-                           run `inkhaven language init <name>` first"
-                .into();
-            return;
+        let mut multiple = lang_books.len() > 1;
+        let mut variety_id: Option<String> = None;
+        let lang_book = match &span {
+            Some(s) => {
+                let Some(book) = self.span_language(&s.key) else {
+                    self.status = format!("translate: `#lang(\"{}\")` names no project language", s.key);
+                    return;
+                };
+                multiple = false;
+                variety_id = crate::conlang::span::split_key(&s.key).1.map(str::to_string);
+                book
+            }
+            None => {
+                let Some(book) = lang_books.into_iter().next() else {
+                    self.status = "translate: no invented languages defined — \
+                                   run `inkhaven language init <name>` first"
+                        .into();
+                    return;
+                };
+                book.clone()
+            }
         };
         let language = lang_book.title.clone();
 
-        // Load the engine inputs against the project's open store/hierarchy.
-        // Phonology is optional (inflection/allophony only); the rest default
-        // cleanly so a half-built language still produces a best-effort map.
-        macro_rules! bail {
-            ($e:expr) => {{
-                self.status = format!("translate: {}", $e);
+        // The cached model: phonology, morphology, the whole Grammar chapter,
+        // the gloss index and the varieties, built once per lexicon state.
+        let model = match crate::conlang::model::cached(&self.store, &self.hierarchy, &lang_book) {
+            Ok((m, _)) => m,
+            Err(e) => {
+                self.status = format!("translate: {e}");
                 return;
-            }};
-        }
-        let phon = match crate::cli::language::load_phonology(
-            &self.store,
-            &self.hierarchy,
-            &lang_book,
-        ) {
-            Ok(p) => p.unwrap_or_default(),
-            Err(e) => bail!(e),
+            }
         };
-        let morph = match crate::cli::language::load_morphology(
-            &self.store,
-            &self.hierarchy,
-            &lang_book,
-        ) {
-            Ok(m) => m.unwrap_or_default(),
-            Err(e) => bail!(e),
+        let variety = match variety_id.as_deref() {
+            Some(v) => match model.varieties.get(v) {
+                Some(var) => Some(var),
+                None => {
+                    self.status = format!("translate: {language} has no variety `{v}`");
+                    return;
+                }
+            },
+            None => None,
         };
-        let grammar = match crate::cli::language::load_grammar_spec(
-            &self.store,
-            &self.hierarchy,
-            &lang_book,
-        ) {
-            Ok((spec, _)) => spec.grammar,
-            Err(e) => bail!(e),
-        };
-        let entries = match crate::cli::language::load_dictionary(
-            &self.store,
-            &self.hierarchy,
-            &lang_book,
-        ) {
-            Ok(e) => e,
-            Err(e) => bail!(e),
-        };
+        let source = translate::source::SourceLang::detect(&text, &self.cfg.language);
 
         // Tier 2 (retrieval): layer translation memory over the rule-based
-        // result. A non-empty memory gets a semantic query embedding.
+        // result. A non-empty memory gets a semantic query embedding. A
+        // variety rendering is not what the memory remembers.
         let mem = match translate::memory::TranslationMemory::load(
             &self.layout.root,
             &language,
         ) {
             Ok(m) => m,
-            Err(e) => bail!(e),
+            Err(e) => {
+                self.status = format!("translate: {e}");
+                return;
+            }
         };
-        let query_embedding: Option<Vec<f32>> = if mem.is_empty() {
+        let query_embedding: Option<Vec<f32>> = if mem.is_empty() || variety.is_some() {
             None
         } else {
             self.store
@@ -11227,11 +11464,11 @@ impl App {
                 .ok()
                 .and_then(|mut v| (!v.is_empty()).then(|| v.remove(0)))
         };
-        let t = translate::apply_memory(
-            translate::translate(&phon, &morph, &grammar, &entries, &text),
-            &mem,
-            query_embedding.as_deref(),
-        );
+        let opts = translate::Options { source: Some(source), variety };
+        let mut t = translate::translate_in(model.gloss(), model.phon(), model.morph(), &model.grammar, &text, &opts);
+        if variety.is_none() {
+            t = translate::apply_memory(t, &mem, query_embedding.as_deref());
+        }
         let confidence = t.confidence;
         let target = t.target.clone();
         let trace = crate::cli::language::translation_trace_json(&t);
@@ -11252,11 +11489,14 @@ impl App {
         self.output_selected = 0;
         self.change_focus(Focus::Ai);
         self.right_pane = RightPane::Output;
-        let note = if multiple {
+        let mut note = if multiple {
             format!(" · multiple languages — used {language}")
         } else {
             String::new()
         };
+        if let Some(v) = &variety_id {
+            note.push_str(&format!(" · variety {v}"));
+        }
         let cov = if target.contains('«') { " (some words uncovered)" } else { "" };
         self.status = format!(
             "translated → {language} [{:.0}%]{cov} → Output (^B Tab){note}",
@@ -12230,43 +12470,85 @@ impl App {
                 "universe: open a paragraph first (Ctrl+V # inserts an #import)".into();
             return;
         }
-        self.status = "universe: fetching package list…".into();
-        let Some(entries) = self.load_universe_entries(false) else {
+        let ttl = std::time::Duration::from_secs(self.cfg.typst_universe.ttl_hours as u64 * 3600);
+        let cache_dir = self.layout.root.join(".inkhaven");
+        // 3.26 (audit P3) — a fresh cache opens at once; otherwise the fetch
+        // (up to 30 s) runs on a background job and the picker opens when it
+        // lands.
+        if crate::typst_universe::cache_is_fresh(&cache_dir, ttl) {
+            self.show_universe_picker(String::new(), false);
+            return;
+        }
+        self.start_universe_fetch(false, String::new());
+    }
+
+    /// 3.26 (audit P3) — fetch the Universe manifest off the UI thread. The
+    /// worker writes the cache (or falls back to the stale copy); the `Ok`
+    /// payload is the filter text to restore. `force` ignores the TTL (`Ctrl+R`).
+    fn start_universe_fetch(&mut self, force: bool, query: String) {
+        let cache_dir = self.layout.root.join(".inkhaven");
+        let url = self.cfg.typst_universe.url.clone();
+        let ttl = std::time::Duration::from_secs(self.cfg.typst_universe.ttl_hours as u64 * 3600);
+        let kind = if force { BgJobKind::UniverseRefresh } else { BgJobKind::UniverseFetch };
+        self.start_bg_job(kind, "typst universe", move |tx, _cancel| {
+            let loaded = if force {
+                crate::typst_universe::load_forced(&cache_dir, &url, crate::typst_universe::reqwest_fetch)
+            } else {
+                crate::typst_universe::load(&cache_dir, &url, ttl, crate::typst_universe::reqwest_fetch)
+            };
+            let _ = tx.send(BgMsg::Done(loaded.map(|_| query)));
+        });
+    }
+
+    /// 3.26 (audit P3) — the background Universe fetch finished.
+    fn on_universe_fetched(&mut self, result: std::result::Result<String, String>, refreshed: bool) {
+        match result {
+            Ok(query) => {
+                // A refresh only lands in a picker that is still open; a first
+                // open needs a paragraph to insert into.
+                if refreshed && !matches!(self.modal, Modal::UniversePicker { .. }) {
+                    return;
+                }
+                if self.opened.is_none() {
+                    self.status = "universe: package list cached · open a paragraph and press Ctrl+V # again".into();
+                    return;
+                }
+                self.show_universe_picker(query, refreshed);
+            }
+            Err(e) => self.status = format!("universe: {e}"),
+        }
+    }
+
+    /// Open (or re-open) the Universe picker from the on-disk cache, never the
+    /// network, restoring `query` as the filter.
+    fn show_universe_picker(&mut self, query: String, refreshed: bool) {
+        let Some(entries) = self.load_universe_entries() else {
             return; // loader set the status
         };
-        self.status =
-            "universe: type to filter · ↑↓ · Enter inserts #import · Ctrl+R refresh · Esc".into();
-        self.modal = Modal::UniversePicker {
-            input: TextInput::new(),
-            entries,
-            cursor: 0,
-            scroll: 0,
+        let n = entries.len();
+        let mut input = TextInput::new();
+        let qlen = query.chars().count();
+        input.set_with_cursor(query, qlen);
+        self.modal = Modal::UniversePicker { input, entries, cursor: 0, scroll: 0 };
+        self.status = if refreshed {
+            format!("universe: refreshed ({n} packages) · type to filter · Enter inserts #import · Esc")
+        } else {
+            "universe: type to filter · ↑↓ · Enter inserts #import · Ctrl+R refresh · Esc".into()
         };
     }
 
-    /// Load the Typst Universe manifest and map it to picker rows. `force`
-    /// bypasses the TTL cache (the `Ctrl+R` refresh). Returns `None` and sets a
-    /// status message on error / empty list.
-    fn load_universe_entries(&mut self, force: bool) -> Option<Vec<ScriptPickerEntry>> {
+    /// Map the cached Universe manifest to picker rows. Reads the cache only:
+    /// the fetch already happened (or the cache is fresh). Returns `None` and
+    /// sets a status message on error / empty list.
+    fn load_universe_entries(&mut self) -> Option<Vec<ScriptPickerEntry>> {
         let cache_dir = self.layout.root.join(".inkhaven");
         let url = &self.cfg.typst_universe.url;
-        let loaded = if force {
-            crate::typst_universe::load_forced(
-                &cache_dir,
-                url,
-                crate::typst_universe::reqwest_fetch,
-            )
-        } else {
-            let ttl = std::time::Duration::from_secs(
-                self.cfg.typst_universe.ttl_hours as u64 * 3600,
-            );
-            crate::typst_universe::load(
-                &cache_dir,
-                url,
-                ttl,
-                crate::typst_universe::reqwest_fetch,
-            )
-        };
+        let loaded = crate::typst_universe::load(
+            &cache_dir,
+            url,
+            std::time::Duration::MAX,
+            |_url: &str| Err("no package list cached".to_string()),
+        );
         let packages = match loaded {
             Ok(p) => p,
             Err(e) => {
@@ -12315,18 +12597,8 @@ impl App {
                 Modal::UniversePicker { input, .. } => input.as_str().to_string(),
                 _ => return,
             };
-            self.status = "universe: refreshing package list…".into();
-            if let Some(entries) = self.load_universe_entries(true) {
-                let n = entries.len();
-                let mut input = TextInput::new();
-                let qlen = query.chars().count();
-                input.set_with_cursor(query, qlen);
-                self.modal = Modal::UniversePicker { input, entries, cursor: 0, scroll: 0 };
-                self.status = format!(
-                    "universe: refreshed ({n} packages) · type to filter · Enter inserts #import · Esc"
-                );
-            }
-            // On error the loader set the status; leave the modal as-is.
+            self.start_universe_fetch(true, query);
+            // The picker stays open on the old list until the fetch lands.
             return;
         }
 
@@ -13464,16 +13736,18 @@ impl App {
                 return;
             }
             if let Some(mut sec) = self.secondary.take() {
-                if sec.dirty {
+                if sec.dirty && !sec.read_only {
                     if let Err(e) = self.save_doc(&mut sec) {
+                        // 3.26 (audit C4) — stay in the mode with the pane
+                        // intact; the old path dropped the unsaved buffer.
                         tracing::warn!(
                             target: "inkhaven::view_similar",
                             "secondary save failed: {e:#}",
                         );
+                        self.secondary = Some(sec);
                         self.status = format!(
-                            "view S: exited (secondary save warning: {e:#})"
+                            "view S: still open — the right pane could not be saved: {e:#}"
                         );
-                        self.secondary_focused = false;
                         return;
                     }
                 }
@@ -14398,6 +14672,9 @@ impl App {
             A::TranslateToInvented => self.start_translate_to_invented(),
             A::TranslateFromInvented => self.start_translate_from_invented(),
             A::TranslateLang3 => self.translate_lang3_to_output(),
+            A::ConlangGloss => self.conlang_gloss(),
+            A::ConlangScriptInput => self.toggle_script_input(),
+            A::ConlangScriptView => self.toggle_script_view(),
 
             // ── View prefix ───────────────────────────────────
             A::ViewExportMarkdownBuffer => self.view_export_markdown(ViewMdScope::Buffer),
@@ -19937,22 +20214,25 @@ impl App {
     /// ORACLE (1.7.9+) — on save, the conlang phonotactic guardian. For each
     /// defined language, scan the just-saved paragraph for words that segment into
     /// that language's inventory but break its phonotactics, and emit each as an
-    /// advisory Output finding. Zero-AI; clears this paragraph's prior findings and
-    /// re-emits. Gated on `oracle.enabled && oracle.on_save`; a no-op for projects
-    /// with no languages (nothing anchors the scan).
+    /// advisory Output finding. LP-C — and a word whose listed root no paradigm
+    /// cell inflects that way, as a `conlang_form` row. Zero-AI; clears this
+    /// paragraph's prior findings and re-emits. Gated on `oracle.enabled &&
+    /// oracle.on_save`; a no-op for projects with no languages (nothing anchors
+    /// the scan).
     fn oracle_scan_saved_paragraph(&mut self, para_id: Uuid, body: &str) {
-        use crate::pane::output::{Lifetime, Message, Severity, kinds};
-        use unicode_segmentation::UnicodeSegmentation;
+        use crate::pane::output::kinds;
 
         if !self.cfg.oracle.enabled || !self.cfg.oracle.on_save {
             return;
         }
 
-        // Clear this paragraph's prior Oracle findings (re-emitted below).
+        // Clear this paragraph's prior Oracle and form findings (re-emitted below).
         if let Some(s) = crate::pane::output::active() {
-            if let Ok(msgs) = s.by_kind(kinds::ORACLE) {
-                for m in msgs.iter().filter(|m| m.source_paragraph_id == Some(para_id)) {
-                    let _ = s.dismiss(m.id);
+            for kind in [kinds::ORACLE, kinds::CONLANG_FORM] {
+                if let Ok(msgs) = s.by_kind(kind) {
+                    for m in msgs.iter().filter(|m| m.source_paragraph_id == Some(para_id)) {
+                        let _ = s.dismiss(m.id);
+                    }
                 }
             }
         }
@@ -19973,12 +20253,10 @@ impl App {
             return;
         }
 
-        let plain = crate::audiobook::typst_to_plain(body);
-        let words: Vec<String> = plain.unicode_words().map(String::from).collect();
-        if words.is_empty() {
+        if body.trim().is_empty() {
             return;
         }
-
+        let agreement = self.cfg.oracle.prose_agreement;
         for lang in &langs {
             // 3.18 LI-2 — the cached model: reloaded only after the language
             // book itself changed (its stamp comes from `self.hierarchy`,
@@ -19987,22 +20265,9 @@ impl App {
             let Ok((m, _)) = crate::conlang::model::cached(&self.store, &self.hierarchy, lang) else {
                 continue;
             };
-            if m.phonology.is_none() {
-                continue;
-            }
-            for pf in crate::conlang::oracle::scan_prose_with(m.phon(), m.analyzer(), &words) {
-                let detail = pf.findings.iter().map(|f| f.message.clone()).collect::<Vec<_>>().join("; ");
-                let text = format!("[{}] `{}` breaks phonotactics — {}", lang.title, pf.word, detail);
-                let msg = Message::new(
-                    kinds::ORACLE,
-                    Severity::Info,
-                    Lifetime::UntilActedOn,
-                    serde_json::json!({ "text": text, "word": pf.word, "language": lang.title }),
-                )
-                .with_source_paragraph(para_id)
-                .with_source_language(lang.title.clone());
-                crate::pane::output::emit(&msg);
-            }
+            // LP-D — spans keyed to this language are judged as its words.
+            let found = crate::conlang::oracle::scan_paragraph(&lang.title, &m, body, agreement);
+            emit_paragraph_findings(&lang.title, para_id, &found);
         }
     }
 
@@ -23119,10 +23384,16 @@ impl App {
         };
         let before_id = pos.and_then(|i| siblings.get(i + 1).map(|n| n.id));
         let abs = node.file.as_ref().map(|rel| self.layout.root.join(rel));
-        let content = abs
-            .as_ref()
-            .and_then(|abs| std::fs::read(abs).ok())
-            .unwrap_or_default();
+        // 3.26 (audit C19) — an open, dirty buffer of this paragraph is what
+        // the author last saw: stash that, not the older text on disk.
+        let live = [self.opened.as_ref(), self.secondary.as_ref()]
+            .into_iter()
+            .flatten()
+            .find(|d| d.id == node.id && d.dirty)
+            .map(|d| d.textarea.lines().join("\n").into_bytes());
+        let content = live.unwrap_or_else(|| {
+            abs.as_ref().and_then(|abs| std::fs::read(abs).ok()).unwrap_or_default()
+        });
         // 3.23 (audit C4) — the comment sidecar goes with the file.
         let comments = abs
             .as_ref()
@@ -23763,6 +24034,14 @@ impl App {
         // 1.8.34 — a tree change may have added/removed/edited a Glossary entry;
         // drop the cached banned-synonym detector so it rebuilds on next use.
         self.glossary_detector_cache = None;
+        self.span_font_cache.borrow_mut().clear();
+        let mut incoming: std::collections::HashMap<Uuid, usize> = std::collections::HashMap::new();
+        for ev in self.hierarchy.iter().filter(|n| n.event.is_some()) {
+            for p in &ev.linked_paragraphs {
+                *incoming.entry(*p).or_default() += 1;
+            }
+        }
+        self.incoming_events_cache = incoming;
         self.facts_count_cache = self.facts_paragraph_ids().len();
     }
 
@@ -24298,7 +24577,6 @@ impl App {
     fn open_tts_voice_picker(&mut self) {
         use super::piper::catalog::Catalog;
         use super::piper::download::curl_get_json;
-        use super::voice_picker::TtsVoicePickerState;
         let cfg = &self.cfg.editor.tts;
         let voices_dir = match crate::path_safety::resolve_within_str(
             &self.layout.root,
@@ -24316,11 +24594,68 @@ impl App {
         let ttl = std::time::Duration::from_secs(
             cfg.catalog_ttl_hours as u64 * 3600,
         );
+        // 3.26 (audit P3) — a fresh cache opens at once; a stale or missing one
+        // is refreshed on a background job (curl, up to 30 s) so the editor keeps
+        // drawing, autosaving and mirroring meanwhile.
+        if super::piper::catalog::cache_is_fresh(&voices_dir, ttl) {
+            self.show_tts_voice_picker(&voices_dir, ttl, None);
+            return;
+        }
+        let url = cfg.catalog_url.clone();
+        let dir = voices_dir.clone();
+        let started = self.start_bg_job(BgJobKind::VoiceCatalog, "voice catalog", move |tx, _cancel| {
+            let r = Catalog::load(&dir, &url, ttl, curl_get_json)
+                .map(|_| String::new())
+                .map_err(|e| e.to_user_message());
+            let _ = tx.send(BgMsg::Done(r));
+        });
+        if !started {
+            // Another job holds the slot: open from whatever is on disk.
+            self.show_tts_voice_picker(&voices_dir, ttl, Some("catalog refresh deferred: a background job is running".into()));
+        }
+    }
+
+    /// 3.26 (audit P3) — the background catalog refresh finished. On success the
+    /// cache was just written, so it is read as fresh; on failure the picker
+    /// falls back to the stale cache or the downloaded voices, offline.
+    fn on_voice_catalog_loaded(&mut self, result: std::result::Result<String, String>) {
+        let Ok(voices_dir) = crate::path_safety::resolve_within_str(
+            &self.layout.root,
+            self.cfg.editor.tts.voices_dir.trim(),
+        ) else {
+            return;
+        };
+        match result {
+            Ok(_) => self.show_tts_voice_picker(&voices_dir, std::time::Duration::MAX, None),
+            Err(reason) => {
+                let ttl = std::time::Duration::from_secs(self.cfg.editor.tts.catalog_ttl_hours as u64 * 3600);
+                self.show_tts_voice_picker(&voices_dir, ttl, Some(reason))
+            }
+        }
+    }
+
+    /// Build + show the voice picker from disk only (never the network):
+    /// `offline` is the reason a refresh did not happen, if any.
+    fn show_tts_voice_picker(
+        &mut self,
+        voices_dir: &std::path::Path,
+        ttl: std::time::Duration,
+        offline: Option<String>,
+    ) {
+        use super::piper::catalog::Catalog;
+        use super::piper::PiperUnavailable;
+        use super::voice_picker::TtsVoicePickerState;
+        let voices_dir = voices_dir.to_path_buf();
+        let cfg = &self.cfg.editor.tts;
+        let reason = offline.unwrap_or_else(|| "catalog cache expired".into());
+        let no_network = |_url: &str| -> std::result::Result<Vec<u8>, PiperUnavailable> {
+            Err(PiperUnavailable::DownloadFailed(reason.clone()))
+        };
         let state = match Catalog::load(
             &voices_dir,
             &cfg.catalog_url,
             ttl,
-            curl_get_json,
+            no_network,
         ) {
             Ok(catalog) => TtsVoicePickerState::from_catalog(&catalog, &voices_dir),
             Err(e) => TtsVoicePickerState::from_dir_only(
@@ -24456,84 +24791,42 @@ impl App {
             );
             return;
         }
-        // Download path — blocking.  Surface progress
-        // in the picker's status before the call so the
-        // user sees a sane "downloading..." line if the
-        // terminal redraws between key handlers.
-        if let super::modal::Modal::TtsVoicePicker { state } = &mut self.modal {
-            state.status = format!(
-                "downloading `{voice_key}` — please wait...",
-            );
-        }
-        let result = self.tts_voice_picker_download(&voice_key);
-        let super::modal::Modal::TtsVoicePicker { state } = &mut self.modal
-        else {
-            return;
-        };
-        match result {
-            Ok(()) => {
-                state.refresh_downloaded(
-                    &self.layout.root.join(
-                        self.cfg.editor.tts.voices_dir.trim(),
-                    ),
-                );
-                self.cfg.editor.tts.voice = voice_key.clone();
-                state.status =
-                    format!("downloaded `{voice_key}` · runtime voice set");
-                self.status = format!(
-                    "voice picker: downloaded `{voice_key}` · runtime voice set",
-                );
-            }
-            Err(reason) => {
-                state.status =
-                    format!("download failed: {reason}");
-                self.status =
-                    format!("voice picker: download failed: {reason}");
+        // 3.26 (audit P3) — download on a background job: the blocking call
+        // froze the editor (no redraw, autosave or crash mirror) for up to the
+        // 10-minute curl limit.
+        let cfg = self.cfg.editor.tts.clone();
+        let root = self.layout.root.clone();
+        let key = voice_key.clone();
+        let started = self.start_bg_job(BgJobKind::VoiceDownload, format!("voice {voice_key}"), move |tx, _cancel| {
+            let r = tts_voice_download(&cfg, &root, &key).map(|()| key);
+            let _ = tx.send(BgMsg::Done(r));
+        });
+        if started {
+            if let super::modal::Modal::TtsVoicePicker { state } = &mut self.modal {
+                state.status = format!("downloading `{voice_key}` in the background…");
             }
         }
     }
 
-    /// Blocking download of `voice_key` via the T.4
-    /// pipeline.  Reuses the catalog loaded by
-    /// open_tts_voice_picker — re-load if it's not
-    /// present (defensive).
-    fn tts_voice_picker_download(
-        &self,
-        voice_key: &str,
-    ) -> Result<(), String> {
-        use super::piper::catalog::Catalog;
-        use super::piper::download::{curl_get_json, curl_get_to_file};
-        use super::piper::voice::ensure_voice_downloaded;
-        let cfg = &self.cfg.editor.tts;
-        let voices_dir = crate::path_safety::resolve_within_str(
-            &self.layout.root,
-            cfg.voices_dir.trim(),
-        )
-        .map_err(|e| format!("voices_dir invalid: {e}"))?;
-        let ttl = std::time::Duration::from_secs(
-            cfg.catalog_ttl_hours as u64 * 3600,
-        );
-        let catalog = Catalog::load(
-            &voices_dir,
-            &cfg.catalog_url,
-            ttl,
-            curl_get_json,
-        )
-        .map_err(|e| e.to_user_message())?;
-        let voice = catalog.voice(voice_key).ok_or_else(|| {
-            format!("voice `{voice_key}` not found in catalog")
-        })?;
-        ensure_voice_downloaded(
-            voice,
-            &voices_dir,
-            &self.layout.root,
-            cfg.cache_max_voices,
-            cfg.auto_gitignore,
-            curl_get_to_file,
-            |_progress| {},
-        )
-        .map(|_files| ())
-        .map_err(|e| e.to_user_message())
+    /// 3.26 (audit P3) — the voice download finished.
+    fn on_voice_downloaded(&mut self, result: std::result::Result<String, String>) {
+        let voices_dir = self.layout.root.join(self.cfg.editor.tts.voices_dir.trim());
+        match result {
+            Ok(voice_key) => {
+                self.cfg.editor.tts.voice = voice_key.clone();
+                if let super::modal::Modal::TtsVoicePicker { state } = &mut self.modal {
+                    state.refresh_downloaded(&voices_dir);
+                    state.status = format!("downloaded `{voice_key}` · runtime voice set");
+                }
+                self.status = format!("voice picker: downloaded `{voice_key}` · runtime voice set");
+            }
+            Err(reason) => {
+                if let super::modal::Modal::TtsVoicePicker { state } = &mut self.modal {
+                    state.status = format!("download failed: {reason}");
+                }
+                self.status = format!("voice picker: download failed: {reason}");
+            }
+        }
     }
 
     /// 1.2.17+ T.6 — `d` handler: remove the selected
@@ -29907,6 +30200,7 @@ impl App {
         let is_thesaurus = matches!(self.modal, Modal::Thesaurus { .. });
         let is_progress = matches!(self.modal, Modal::Progress { .. });
         let is_fact_card = matches!(self.modal, Modal::FactCard { .. });
+        let is_gloss_card = matches!(self.modal, Modal::GlossCard { .. });
         let is_goals_editor = matches!(self.modal, Modal::GoalsEditor { .. });
         let is_paragraph_target = matches!(self.modal, Modal::ParagraphTarget { .. });
         let is_save_markdown = matches!(self.modal, Modal::SaveMarkdown { .. });
@@ -30292,6 +30586,11 @@ impl App {
 
         if is_fact_card {
             self.fact_card_handle_key(key);
+            return Ok(false);
+        }
+
+        if is_gloss_card {
+            self.gloss_card_handle_key(key);
             return Ok(false);
         }
 
@@ -31435,7 +31734,17 @@ impl App {
         // Close editor if its open doc was inside the deleted subtree.
         if let Some(doc) = &self.opened {
             if ids.contains(&doc.id) {
+                crate::crash::context().clear_mirror(&doc.rel_path);
                 self.opened = None;
+            }
+        }
+        // 3.26 (audit C19) — and the right pane: left open, its autosave
+        // tried to write the deleted file back.
+        if let Some(doc) = &self.secondary {
+            if ids.contains(&doc.id) {
+                crate::crash::context().clear_mirror(&doc.rel_path);
+                self.secondary = None;
+                self.secondary_focused = false;
             }
         }
 
@@ -34591,7 +34900,8 @@ impl App {
         timeout_ms: i64,
     ) -> std::result::Result<Option<String>, String> {
         self.ink_ai_send(prompt)?;
-        let timeout = std::time::Duration::from_millis(timeout_ms.max(0) as u64);
+        // 3.26 (audit C8) — this blocks the UI thread: at most five minutes.
+        let timeout = std::time::Duration::from_millis(timeout_ms.clamp(0, 300_000) as u64);
         let started = std::time::Instant::now();
         loop {
             // Pull whatever's accumulated in the stream channel.
@@ -34625,11 +34935,28 @@ impl App {
         // Borrow the existing input-driven path: pre-load
         // `ai_input` then call `start_inference`. Same code
         // path the AI prompt input field uses.
+        // 3.26 (audit C8) — `start_inference` can decline silently (a graph
+        // walk running, an unknown `/prompt`, no provider, no selection) and
+        // leave the PREVIOUS inference in place, whose `Done` a blocking
+        // caller then returned as this prompt's answer. Refuse while one is
+        // streaming, and fail unless a new inference actually started.
+        if self.inference.as_ref().is_some_and(|i| matches!(i.status, InferenceStatus::Streaming)) {
+            return Err("an AI request is already streaming".into());
+        }
+        let before = self.inference.as_ref().map(|i| i.started_at);
         self.ai_input.clear();
         for c in prompt.chars() {
             self.ai_input.insert_char(c);
         }
         self.start_inference();
+        let after = self.inference.as_ref().map(|i| i.started_at);
+        if after.is_none() || after == before {
+            return Err(if self.status.is_empty() {
+                "the AI request did not start".into()
+            } else {
+                format!("the AI request did not start: {}", self.status)
+            });
+        }
         Ok(())
     }
 
@@ -35365,7 +35692,12 @@ pub(super) fn highlight_for_content(
         // (headings, fences, emphasis, links, lists, HRs).
         Some("markdown") | Some("md") =>
             super::markdown_highlight::highlight_markdown_lines(source, theme),
-        _ => highlighter.highlight_lines(source, theme),
+        _ => {
+            let mut lines = highlighter.highlight_lines(source, theme);
+            // 3.26 LP-D — the faint badge on `#lang("…")[…]` spans.
+            super::highlight::badge_lang_spans(&mut lines, source);
+            lines
+        }
     }
 }
 
@@ -37507,7 +37839,7 @@ mod tests_structural {
             assert!(glyph.ends_with(' '), "glyph for {tag} needs trailing space");
             assert!(!label.is_empty() && !seed.is_empty(), "{tag}");
         }
-        assert_eq!(STRUCTURAL_TYPES.len(), 8);
+        assert_eq!(STRUCTURAL_TYPES.len(), 9);
     }
 }
 

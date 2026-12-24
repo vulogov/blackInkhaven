@@ -307,6 +307,13 @@ impl super::App {
         let body = doc.textarea.lines().join("\n");
         let prev_words =
             crate::progress::count_words(&doc.saved_lines.join("\n"));
+        // 3.26 (audit C19) — look the node up first: a paragraph deleted
+        // under an open pane must not be recreated on disk by its autosave.
+        let mut node = self
+            .hierarchy
+            .get(doc.id)
+            .cloned()
+            .ok_or_else(|| format!("paragraph {} not in hierarchy", doc.id))?;
         // 1.2.15+ Phase S.4 — atomic write so a crash
         // mid-save can't leave the paragraph file
         // truncated on disk.  Matches save_current.
@@ -316,15 +323,11 @@ impl super::App {
         // text. We deliberately skip the snapshot machinery —
         // secondary saves are routine + cheap; explicit snapshots
         // go through the F5 / Ctrl+B N flow on the primary doc.
-        let mut node = self
-            .hierarchy
-            .get(doc.id)
-            .cloned()
-            .ok_or_else(|| format!("paragraph {} not in hierarchy", doc.id))?;
         self.store
             .update_paragraph_content(&mut node, body.as_bytes())
             .map_err(|e| format!("store update: {e}"))?;
         doc.dirty = false;
+        self.span_font_cache.borrow_mut().clear();
         // 1.2.15+ Phase R.1 — buffer is clean, drop
         // its crash-rescue mirror so the next panic
         // doesn't try to rescue stale content.
@@ -554,6 +557,13 @@ impl super::App {
     }
 
     pub(super) fn load_paragraph(&mut self, node: &Node) -> Result<()> {
+        // 3.26 (audit C19) — two editable buffers of one file overwrite each
+        // other's saves: a paragraph already editable in the other pane is
+        // not opened again.
+        if self.secondary.as_ref().is_some_and(|d| d.id == node.id && !d.read_only) {
+            self.status = format!("`{}` is already open in the other pane — Tab to it", node.title);
+            return Ok(());
+        }
         if let Some(prev) = &self.opened {
             if prev.id == node.id {
                 self.change_focus(Focus::Editor);
@@ -824,6 +834,7 @@ impl super::App {
             // blocks every write — but a stray block_anchor or focus blur
             // could still flip dirty=true on a corner case.
             doc.dirty = false;
+        self.span_font_cache.borrow_mut().clear();
             self.status = "Help is read-only — nothing to save".into();
             return Ok(());
         }
@@ -851,16 +862,17 @@ impl super::App {
         // open-another-paragraph, pane toggles) refuse to drop the buffer, and
         // the ones that report errors can show this one.  The status line is
         // set here too, for the fire-and-forget callers.
-        if let Err(e) = crate::io_atomic::write(&abs, body.as_bytes()) {
-            self.status = format!("write {}: {e} — buffer kept, Ctrl+S to retry", abs.display());
-            return Err(anyhow::anyhow!("write {}: {e}", abs.display()));
-        }
-
+        // 3.26 (audit C19) — the node is looked up before the write, so a
+        // paragraph deleted under the open buffer is not recreated on disk.
         let id = doc.id;
         let Some(mut node) = self.hierarchy.get(id).cloned() else {
             self.status = format!("node {id} missing from hierarchy — try reopening the TUI");
             return Err(anyhow::anyhow!("paragraph {id} missing from hierarchy"));
         };
+        if let Err(e) = crate::io_atomic::write(&abs, body.as_bytes()) {
+            self.status = format!("write {}: {e} — buffer kept, Ctrl+S to retry", abs.display());
+            return Err(anyhow::anyhow!("write {}: {e}", abs.display()));
+        }
 
         // If this paragraph still has the placeholder title, derive a real one
         // from the body's first sentence and stamp it onto the node — that
@@ -925,6 +937,7 @@ impl super::App {
         self.store.sync_in_background();
 
         doc.dirty = false;
+        self.span_font_cache.borrow_mut().clear();
         // 1.2.15+ Phase R.1 — buffer is clean, drop
         // its crash-rescue mirror.
         crate::crash::context().clear_mirror(&doc.rel_path);
@@ -1151,6 +1164,30 @@ impl super::App {
         &mut self,
         id: Uuid,
     ) -> std::result::Result<(), String> {
+        // 3.26 (audit C2) — during a right-pane key the panes are swapped:
+        // un-swap for the load so it replaces the real right pane, not the
+        // left one, then swap back for the caller.
+        if self.panes_swapped {
+            std::mem::swap(&mut self.opened, &mut self.secondary);
+            self.panes_swapped = false;
+            let r = self.load_secondary_paragraph(id);
+            self.panes_swapped = true;
+            std::mem::swap(&mut self.opened, &mut self.secondary);
+            return r;
+        }
+        if self.opened.as_ref().is_some_and(|d| d.id == id) {
+            return Err("that paragraph is already open in the left pane".into());
+        }
+        // 3.26 (audit C2) — never replace a right pane holding unsaved edits.
+        if let Some(mut sec) = self.secondary.take() {
+            if sec.dirty && !sec.read_only {
+                if let Err(e) = self.save_doc(&mut sec) {
+                    self.secondary = Some(sec);
+                    return Err(format!("the right pane could not be saved, so it was kept — {e}"));
+                }
+            }
+            self.secondary = Some(sec);
+        }
         let node = self
             .hierarchy
             .get(id)
@@ -1542,11 +1579,11 @@ impl super::App {
         let (row, col) = doc.textarea.cursor();
         let lines = doc.textarea.lines();
         let line = lines.get(row)?;
-        let detector = crate::tui::style_warnings::BannedSynonymDetector::from_store(
-            &self.store,
-            &self.hierarchy,
-            None,
-        );
+        // 3.26 (audit P1) — the renderer's cached detector, not a fresh one per
+        // frame (that re-read every Glossary paragraph and opened the Inner
+        // Socrates database on each redraw). The editor pane fills the cache
+        // when the overlay is on; until then there is simply no chip.
+        let detector = self.glossary_detector_cache.as_ref()?;
         if detector.is_empty() {
             return None;
         }

@@ -167,7 +167,7 @@ mod tests {
 
     #[test]
     fn stress_rules_display_as_words_not_debug() {
-        let st = StressRule { primary: StressPlacement::Penultimate };
+        let st = StressRule::of(StressPlacement::Penultimate);
         assert_eq!(st.to_string(), "penultimate");
         assert_eq!(StressPlacement::LatinRule.to_string(), "latin (heavy penult, otherwise antepenult)");
         assert_eq!(StressPlacement::Initial.to_string(), "initial");

@@ -262,7 +262,8 @@ fn footnotes_xml(bodies: &[String]) -> String {
 fn runs(text: &str) -> String {
     use crate::manuscript::Emphasis;
     let mut out = String::with_capacity(text.len() + 16);
-    for span in crate::manuscript::parse_emphasis(text) {
+    // 3.26 (audit C18) — `\$5` in the source is `$5` on the page.
+    for span in crate::manuscript::parse_emphasis(&crate::manuscript::protect_escapes(text)) {
         let rpr = match span.emphasis {
             Emphasis::Bold => "<w:rPr><w:b/></w:rPr>",
             Emphasis::Italic => "<w:rPr><w:i/></w:rPr>",
@@ -270,7 +271,7 @@ fn runs(text: &str) -> String {
         };
         out.push_str(&format!(
             "<w:r>{rpr}<w:t xml:space=\"preserve\">{}</w:t></w:r>",
-            xml_escape(&span.text)
+            xml_escape(&crate::manuscript::restore_escapes(&span.text))
         ));
     }
     out

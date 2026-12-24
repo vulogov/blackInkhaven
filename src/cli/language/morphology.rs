@@ -371,13 +371,26 @@ pub(crate) fn parse_surface(project: &Path, language: &str, word: &str, json: bo
     println!("parse · {language} · {word}");
     if report.parses.is_empty() {
         println!("  no analysis — no root + affix combination reaches a dictionary word.");
+        // LP-H — the cells the word's edges match, around an unknown root.
+        for g in &report.guesses {
+            let tags = g.affixes.iter().rev().cloned().collect::<Vec<_>>().join("-");
+            println!("  guess: ?ROOT-{tags}  (root `{}`)", g.root);
+        }
         return Ok(());
     }
     for p in &report.parses {
         if p.affixes.is_empty() {
             println!("      {} ‘{}’  (bare root)", p.root, p.gloss);
         } else {
-            println!("      {} ‘{}’ + {}", p.root, p.gloss, p.affixes.join(" + "));
+            // LP-H — the verified cell, or what the morphotactics objects to.
+            let cell = match (&p.cell, &p.paradigm) {
+                (Some(c), Some(par)) if p.verified => format!("  [{par}: {c}]"),
+                _ => String::new(),
+            };
+            println!("      {} ‘{}’ + {}{cell}", p.root, p.gloss, p.affixes.join(" + "));
+            for v in &p.violations {
+                println!("          ⚠ {v}");
+            }
         }
     }
     Ok(())
@@ -608,9 +621,9 @@ pub(crate) fn gloss_text(project: &Path, language: &str, text: &str, json: bool)
             top.push_str(&format!("{:<width$}", p.surface, width = width));
             bot.push_str(&format!("{:<width$}", gl, width = width));
         }
-        println!("{}", top.trim_end());
-        println!("{}", bot.trim_end());
-        eprintln!("\n{} / {} word(s) glossed", g.matched, g.words.len());
+        out!("{}", top.trim_end());
+        out!("{}", bot.trim_end());
+        outn!("\n{} / {} word(s) glossed", g.matched, g.words.len());
     })
 }
 
@@ -1162,7 +1175,7 @@ pub(crate) fn paradigm(
         .map(|r| shapes::ParadigmCell { form: r.form.clone(), gloss: r.gloss.clone(), features: r.features.clone() })
         .collect();
     emit(json, &cells, |cells| {
-        println!("paradigm `{}` of {root} ({root_gloss}) · {} cell(s)", tmpl.name, cells.len());
+        out!("paradigm `{}` of {root} ({root_gloss}) · {} cell(s)", tmpl.name, cells.len());
         for r in cells {
             let feats = r
                 .features
@@ -1170,7 +1183,7 @@ pub(crate) fn paradigm(
                 .map(|(k, v)| format!("{k}={v}"))
                 .collect::<Vec<_>>()
                 .join(" ");
-            println!("  {:<18} {:<24} {}", r.form, r.gloss, feats);
+            out!("  {:<18} {:<24} {}", r.form, r.gloss, feats);
         }
     })
 }

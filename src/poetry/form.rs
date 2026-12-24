@@ -59,12 +59,12 @@ impl PoemForm {
         struct Wrap {
             poem: PoemForm,
         }
-        if let Ok(w) = serde_hjson::from_str::<Wrap>(src) {
+        if let Ok(w) = crate::hjson_guard::from_str::<Wrap>(src) {
             if !w.poem.is_empty() {
                 return Some(w.poem);
             }
         }
-        match serde_hjson::from_str::<PoemForm>(src) {
+        match crate::hjson_guard::from_str::<PoemForm>(src) {
             Ok(f) if !f.is_empty() => Some(f),
             _ => None,
         }
@@ -161,7 +161,7 @@ impl FormsLibrary {
             forms: Vec<PoemForm>,
         }
         let file: FormsFile =
-            serde_hjson::from_str(FORMS_HJSON).expect("bundled forms.hjson must parse");
+            crate::hjson_guard::from_str(FORMS_HJSON).expect("bundled forms.hjson must parse");
         FormsLibrary { forms: file.forms }
     }
 

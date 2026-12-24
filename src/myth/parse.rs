@@ -59,7 +59,7 @@ struct ArchetypeBody {
 }
 
 pub(super) fn parse_symbol_block(para_id: &str, body: &str) -> Option<MythSymbol> {
-    let s = serde_hjson::from_str::<SymbolDoc>(body).ok()?.myth_symbol?;
+    let s = crate::hjson_guard::from_str::<SymbolDoc>(body).ok()?.myth_symbol?;
     let vocabulary: Vec<String> = s
         .vocabulary
         .into_iter()
@@ -79,7 +79,7 @@ pub(super) fn parse_symbol_block(para_id: &str, body: &str) -> Option<MythSymbol
 }
 
 pub(super) fn parse_motif_block(para_id: &str, body: &str) -> Option<MythMotif> {
-    let m = serde_hjson::from_str::<MotifDoc>(body).ok()?.myth_motif?;
+    let m = crate::hjson_guard::from_str::<MotifDoc>(body).ok()?.myth_motif?;
     let name = m.name.trim().to_string();
     if name.is_empty() {
         return None;
@@ -93,7 +93,7 @@ pub(super) fn parse_motif_block(para_id: &str, body: &str) -> Option<MythMotif> 
 }
 
 pub(super) fn parse_archetype_block(para_id: &str, body: &str) -> Option<MythArchetype> {
-    let a = serde_hjson::from_str::<ArchetypeDoc>(body).ok()?.myth_archetype?;
+    let a = crate::hjson_guard::from_str::<ArchetypeDoc>(body).ok()?.myth_archetype?;
     let role = ArchetypeRole::from_code(a.role.as_deref().unwrap_or(""));
     // An archetype with no role string at all is unusable.
     if a.role.as_deref().map(str::trim).unwrap_or("").is_empty() {

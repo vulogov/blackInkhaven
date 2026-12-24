@@ -84,8 +84,12 @@ pub fn import_epub(
         return Ok(report);
     }
 
+    // 3.26 (audit P8) — one snapshot for the whole import, kept current with
+    // `Hierarchy::insert` after each create (was a full reload per node: O(n²)).
+    let mut hierarchy = Hierarchy::load(store).map_err(|e| anyhow::anyhow!("hierarchy: {e}"))?;
+
     // 1. The book.
-    let book_id = create_node(store, cfg, NodeKind::Book, &book_title, None)?;
+    let book_id = create_node(store, cfg, &mut hierarchy, NodeKind::Book, &book_title, None)?;
 
     // Manifest hrefs imported as image nodes — skipped by the sidecar step below.
     let mut imported_hrefs: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -105,6 +109,10 @@ pub fn import_epub(
         ));
     }
     let mut total_xhtml_bytes: usize = 0;
+    const MAX_IMAGES: usize = 5_000;
+    const MAX_TOTAL_IMAGE_BYTES: usize = 1024 * 1024 * 1024; // 1 GiB of pictures per import
+    let mut total_image_bytes: usize = 0;
+    let mut image_cap_reported = false;
     for (i, href) in pkg.spine.iter().take(MAX_SPINE_DOCS).enumerate() {
         let xhtml = match archive.read(href) {
             Some(b) => {
@@ -138,6 +146,7 @@ pub fn import_epub(
         let chapter_id = match create_node(
             store,
             cfg,
+            &mut hierarchy,
             NodeKind::Chapter,
             &chapter_title,
             Some(book_id),
@@ -152,7 +161,7 @@ pub fn import_epub(
             }
         };
 
-        match create_paragraph(store, cfg, chapter_id, &chapter_title, &body) {
+        match create_paragraph(store, cfg, &mut hierarchy, chapter_id, &chapter_title, &body) {
             Ok(()) => report.paragraphs_created += 1,
             Err(e) => report
                 .errors
@@ -162,15 +171,35 @@ pub fn import_epub(
         // Import each referenced image as an Image node under the chapter. The
         // hierarchy is reloaded per node (via `create_image`) so ordering stays
         // correct across successive inserts.
+        // 3.26 (audit S10) — one Image node per distinct picture in a chapter,
+        // and a ceiling on images and bytes per import: 40k `<img>` tags at one
+        // highly compressible 64 MiB entry otherwise wrote terabytes.
+        let mut seen_here: std::collections::HashSet<String> = std::collections::HashSet::new();
         for (res, alt) in chapter_images {
+            if !seen_here.insert(res.clone()) {
+                continue;
+            }
+            if report.images_imported >= MAX_IMAGES || total_image_bytes >= MAX_TOTAL_IMAGE_BYTES {
+                if !image_cap_reported {
+                    image_cap_reported = true;
+                    report.errors.push(format!(
+                        "stopped importing images: past {MAX_IMAGES} images or {} MiB",
+                        MAX_TOTAL_IMAGE_BYTES / (1024 * 1024)
+                    ));
+                }
+                break;
+            }
             let Some(bytes) = archive.read(&res) else { continue };
+            total_image_bytes = total_image_bytes.saturating_add(bytes.len());
             let fname = res.rsplit('/').next().unwrap_or("image");
             let (stem, ext) = match fname.rsplit_once('.') {
-                Some((s, e)) if !e.is_empty() => (s, e.to_ascii_lowercase()),
+                Some((s, e)) if !e.is_empty() && e.len() <= 8 && e.chars().all(|c| c.is_ascii_alphanumeric()) => {
+                    (s, e.to_ascii_lowercase())
+                }
                 _ => (fname, "png".to_string()),
             };
             let title = alt.filter(|a| !a.trim().is_empty()).unwrap_or_else(|| stem.to_string());
-            match create_image(store, cfg, chapter_id, &title, &ext, &bytes) {
+            match create_image(store, cfg, &mut hierarchy, chapter_id, &title, &ext, &bytes) {
                 Ok(()) => {
                     report.images_imported += 1;
                     imported_hrefs.insert(res);
@@ -212,24 +241,25 @@ pub fn import_epub(
 }
 
 /// Create an `Image` node under `parent_id`, writing `bytes` as its content.
-/// Reloads the hierarchy so `create_image_node`'s ordering is correct across
-/// successive inserts under the same parent.
+/// The new node goes into `hierarchy` so successive inserts under the same
+/// parent order correctly without a reload.
 fn create_image(
     store: &Store,
     cfg: &Config,
+    hierarchy: &mut Hierarchy,
     parent_id: Uuid,
     title: &str,
     ext: &str,
     bytes: &[u8],
 ) -> Result<()> {
-    let hierarchy = Hierarchy::load(store).map_err(|e| anyhow::anyhow!("hierarchy: {e}"))?;
     let parent = hierarchy
         .get(parent_id)
         .cloned()
         .ok_or_else(|| anyhow::anyhow!("parent {parent_id} missing"))?;
-    store
-        .create_image_node(cfg, &hierarchy, title, ext, bytes, Some(&parent), InsertPosition::End)
+    let node = store
+        .create_image_node(cfg, hierarchy, title, ext, bytes, Some(&parent), InsertPosition::End)
         .map_err(|e| anyhow::anyhow!("create image `{title}`: {e}"))?;
+    hierarchy.insert(node);
     Ok(())
 }
 
@@ -292,16 +322,18 @@ fn resolve_href(base: &str, src: &str) -> String {
 fn create_node(
     store: &Store,
     cfg: &Config,
+    hierarchy: &mut Hierarchy,
     kind: NodeKind,
     title: &str,
     parent_id: Option<Uuid>,
 ) -> Result<Uuid> {
-    let hierarchy = Hierarchy::load(store).map_err(|e| anyhow::anyhow!("hierarchy: {e}"))?;
     let parent = parent_id.and_then(|id| hierarchy.get(id).cloned());
     let node = store
-        .create_node(cfg, &hierarchy, kind, title, parent.as_ref(), None, InsertPosition::End)
+        .create_node(cfg, hierarchy, kind, title, parent.as_ref(), None, InsertPosition::End)
         .map_err(|e| anyhow::anyhow!("create {kind:?} `{title}`: {e}"))?;
-    Ok(node.id)
+    let id = node.id;
+    hierarchy.insert(node);
+    Ok(id)
 }
 
 /// Create a Paragraph node under `parent_id` and write `body` to it
@@ -309,18 +341,19 @@ fn create_node(
 fn create_paragraph(
     store: &Store,
     cfg: &Config,
+    hierarchy: &mut Hierarchy,
     parent_id: Uuid,
     title: &str,
     body: &str,
 ) -> Result<()> {
-    let hierarchy = Hierarchy::load(store).map_err(|e| anyhow::anyhow!("hierarchy: {e}"))?;
     let parent = hierarchy
         .get(parent_id)
         .cloned()
         .ok_or_else(|| anyhow::anyhow!("parent {parent_id} missing"))?;
     let mut node = store
-        .create_node(cfg, &hierarchy, NodeKind::Paragraph, title, Some(&parent), None, InsertPosition::End)
+        .create_node(cfg, hierarchy, NodeKind::Paragraph, title, Some(&parent), None, InsertPosition::End)
         .map_err(|e| anyhow::anyhow!("create paragraph: {e}"))?;
+    hierarchy.insert(node.clone());
     if body.is_empty() {
         return Ok(());
     }

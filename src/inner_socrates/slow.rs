@@ -253,6 +253,13 @@ pub fn build_slow_prompt(
     )
 }
 
+/// 3.26 (audit C7) — does `raw` hold a JSON array at all (an empty one is a
+/// real "no questions"; prose or a truncated array is not)?
+pub fn is_findings_array(raw: &str) -> bool {
+    extract_json_array(raw)
+        .is_some_and(|j| serde_json::from_str::<Vec<serde_json::Value>>(&j).is_ok())
+}
+
 /// Parse the LLM's JSON response into prose findings (the five prose categories).
 pub fn parse_slow_findings(raw: &str, persona_id: &str) -> Vec<SocraticFinding> {
     parse_findings(raw, persona_id, &PROSE_CATEGORIES)

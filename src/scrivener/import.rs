@@ -78,6 +78,7 @@ pub fn import_scrivener_project(
         opts,
         report: &mut report,
         calendar: calendar.as_ref(),
+        hierarchy: None,
     };
     // Each top-level item is either the Draft, a system-book-
     // mappable folder, or skip. Walk them in order.
@@ -105,7 +106,13 @@ fn locate_rtf(docs_dir: &Path, item: &BinderItem) -> PathBuf {
         data_dir.join(item.uuid.to_string()).join("content.rtf"),
         docs_dir.join(format!("{}.rtf", item.uuid)),
     ];
-    if !item.raw_id.is_empty() {
+    // 3.26 (audit S13) — the binder `ID` is untrusted: only a plain segment
+    // (digits, a UUID, letters, `-`/`_`) may name a file, never `../x` or
+    // an absolute path that `join` would take instead of the project's.
+    let id_is_plain = !item.raw_id.is_empty()
+        && item.raw_id.len() <= 64
+        && item.raw_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if id_is_plain {
         candidates.push(docs_dir.join(format!("{}.rtf", item.raw_id)));
         candidates.push(data_dir.join(&item.raw_id).join("content.rtf"));
     }
@@ -165,6 +172,22 @@ struct WalkCtx<'a> {
     /// CustomMeta date-extract pass in `create_paragraph` only
     /// runs when this is `Some`.
     calendar: Option<&'a Calendar>,
+    /// 3.26 (audit P8) — one hierarchy snapshot for the whole import, kept
+    /// current with `Hierarchy::insert` after each create (was a full reload
+    /// per node: O(n²)). Loaded on first use; dropped on an error so the next
+    /// create reloads.
+    hierarchy: Option<Hierarchy>,
+}
+
+impl WalkCtx<'_> {
+    /// Take the snapshot out (loading it on first use); the caller puts it
+    /// back with `self.hierarchy = Some(h)` once the create succeeded.
+    fn take_tree(&mut self) -> Result<Hierarchy> {
+        match self.hierarchy.take() {
+            Some(h) => Ok(h),
+            None => Hierarchy::load(self.store).map_err(|e| anyhow::anyhow!("hierarchy: {e}")),
+        }
+    }
 }
 
 impl<'a> WalkCtx<'a> {
@@ -273,8 +296,7 @@ impl<'a> WalkCtx<'a> {
         if self.opts.dry_run {
             return Ok(uuid::Uuid::nil());
         }
-        let hierarchy = Hierarchy::load(self.store)
-            .map_err(|e| anyhow::anyhow!("hierarchy: {e}"))?;
+        let hierarchy = self.take_tree()?;
         let mut node = self
             .store
             .create_node(
@@ -295,7 +317,11 @@ impl<'a> WalkCtx<'a> {
                 .update_metadata(node.id, node.to_json())
                 .map_err(|e| anyhow::anyhow!("tag book `{title}`: {e}"))?;
         }
-        Ok(node.id)
+        let id = node.id;
+        let mut hierarchy = hierarchy;
+        hierarchy.insert(node);
+        self.hierarchy = Some(hierarchy);
+        Ok(id)
     }
 
     fn create_branch(
@@ -307,8 +333,7 @@ impl<'a> WalkCtx<'a> {
         if self.opts.dry_run {
             return Ok(uuid::Uuid::nil());
         }
-        let hierarchy = Hierarchy::load(self.store)
-            .map_err(|e| anyhow::anyhow!("hierarchy: {e}"))?;
+        let mut hierarchy = self.take_tree()?;
         let parent_node: Option<Node> = parent_id
             .and_then(|id| hierarchy.get(id).cloned());
         let parent_ref = parent_node.as_ref();
@@ -326,7 +351,10 @@ impl<'a> WalkCtx<'a> {
             .map_err(|e| {
                 anyhow::anyhow!("create_node {:?} `{title}`: {e}", kind)
             })?;
-        Ok(node.id)
+        let id = node.id;
+        hierarchy.insert(node);
+        self.hierarchy = Some(hierarchy);
+        Ok(id)
     }
 
     fn create_paragraph(
@@ -372,8 +400,7 @@ impl<'a> WalkCtx<'a> {
             String::new()
         };
 
-        let hierarchy = Hierarchy::load(self.store)
-            .map_err(|e| anyhow::anyhow!("hierarchy: {e}"))?;
+        let mut hierarchy = self.take_tree()?;
         let parent_node = hierarchy
             .get(parent_id)
             .cloned()
@@ -390,6 +417,8 @@ impl<'a> WalkCtx<'a> {
                 InsertPosition::End,
             )
             .map_err(|e| anyhow::anyhow!("create_node paragraph: {e}"))?;
+        hierarchy.insert(node.clone());
+        self.hierarchy = Some(hierarchy);
         // Write the body bytes to the new node's on-disk file
         // + the store blob. `update_paragraph_content` handles
         // both halves; `put_node`-was-create already wrote the
@@ -505,14 +534,14 @@ impl<'a> WalkCtx<'a> {
     ) -> Result<()> {
         // Look up the existing system book by tag; if it doesn't
         // exist (older project pre-seeding), create one.
-        let hierarchy = Hierarchy::load(self.store)
-            .map_err(|e| anyhow::anyhow!("hierarchy: {e}"))?;
+        let hierarchy = self.take_tree()?;
         let book_id = hierarchy
             .iter()
             .find(|n| {
                 n.kind == NodeKind::Book && n.system_tag.as_deref() == Some(tag)
             })
             .map(|n| n.id);
+        self.hierarchy = Some(hierarchy);
         let book_id = match book_id {
             Some(id) => id,
             None => {

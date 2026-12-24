@@ -59,7 +59,7 @@ pub struct TraceReport {
 /// resolved against `phon`'s inventory so `ai > e` reads as `a i > e` (LI-4).
 fn parse_rule(phon: &Phonology, rule_str: &str) -> Option<AllophonyRule> {
     let json = format!("{{ \"rule\": {} }}", serde_json::to_string(rule_str).ok()?);
-    let mut rule = serde_hjson::from_str::<AllophonyRule>(&json).ok()?;
+    let mut rule = crate::hjson_guard::from_str::<AllophonyRule>(&json).ok()?;
     phon.resolve_rules(std::slice::from_mut(&mut rule));
     Some(rule)
 }

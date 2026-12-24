@@ -33,7 +33,7 @@ impl Diachronics {
             diachronics: Diachronics,
         }
         let block = crate::language_entry::extract_hjson_block(body).unwrap_or(body);
-        match serde_hjson::from_str::<Wrapper>(block) {
+        match crate::hjson_guard::from_str::<Wrapper>(block) {
             Ok(w) if !w.diachronics.rules.is_empty() => Ok(Some(w.diachronics)),
             Ok(_) => Ok(None),
             Err(e) => Err(format!("diachronics HJSON parse failed: {e}")),

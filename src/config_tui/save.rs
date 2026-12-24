@@ -98,7 +98,7 @@ fn walk(node: &SchemaNode, index: &HjsonIndex, out: &mut Vec<Edit>) {
                 // the comparison is type-aware (not
                 // string-equal).
                 let raw = &index.source[span.value_range.clone()];
-                serde_hjson::from_str::<Value>(raw)
+                crate::hjson_guard::from_str::<Value>(raw)
                     .unwrap_or_else(|_| Value::String(raw.to_string()))
             }
             None => node.default.clone(),
@@ -891,7 +891,7 @@ mod tests {
         // Pre-existing entry untouched.
         assert!(out.contains("gemini-2.5-pro"));
         // Result is still parseable.
-        let _ = serde_hjson::from_str::<Value>(&out).expect("re-parse");
+        let _ = crate::hjson_guard::from_str::<Value>(&out).expect("re-parse");
     }
 
     #[test]
@@ -922,7 +922,7 @@ mod tests {
         // Sibling still there.
         assert!(out.contains("claude-sonnet-4-5"));
         // Still parseable.
-        let _ = serde_hjson::from_str::<Value>(&out).expect("re-parse after delete");
+        let _ = crate::hjson_guard::from_str::<Value>(&out).expect("re-parse after delete");
     }
 
     #[test]
@@ -965,7 +965,7 @@ mod tests {
         assert!(out.contains("claude-sonnet-4-5"));
         assert!(out.contains("ollama_remote"));
         assert!(out.contains("llama3.2"));
-        let _ = serde_hjson::from_str::<Value>(&out).expect("re-parse after mixed save");
+        let _ = crate::hjson_guard::from_str::<Value>(&out).expect("re-parse after mixed save");
     }
 
     #[test]

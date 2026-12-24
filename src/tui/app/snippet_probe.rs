@@ -5,7 +5,7 @@
 //!
 //! * trusted project: `;;x␠` expands to the program's result, a plain
 //!   placeholder snippet expands as before;
-//! * trust revoked (`.inkhaven/trust` removed): the same trigger is left
+//! * trust revoked (`project_trust::revoke`): the same trigger is left
 //!   in the buffer untouched, nothing is evaluated, the status says why;
 //!   plain snippets keep working;
 //! * trust granted again: the trigger expands.

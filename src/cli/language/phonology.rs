@@ -57,9 +57,9 @@ pub(crate) fn romanize_text(
     };
     emit(json, &shape, |r| {
         if reverse {
-            println!("/{}/", r.output);
+            out!("/{}/", r.output);
         } else {
-            println!("{}", r.output);
+            out!("{}", r.output);
         }
     })
 }
@@ -69,7 +69,15 @@ pub(crate) fn romanize_text(
 pub(crate) fn stress_word(project: &Path, language: &str, word: &str, json: bool) -> Result<()> {
     use crate::conlang::phonology::{stress_eval, syllable};
 
-    let (_store, phonology) = open_phonology(project, language)?;
+    let (store, hierarchy, lang_book) = open_lang_book(project, language)?;
+    let phonology = load_phonology(&store, &hierarchy, &lang_book)?.ok_or_else(|| {
+        Error::Config(format!(
+            "language `{language}` has no phoneme block yet — add `phonemes` / `classes` / \
+             `templates` HJSON under its `Phonology` chapter (see Documentation/PROPOSALS/LANG-1_PLAN.md)"
+        ))
+    })?;
+    let morph = load_morphology(&store, &hierarchy, &lang_book)?.unwrap_or_default();
+    let entries = load_dictionary(&store, &hierarchy, &lang_book)?;
     let rule = phonology.stress.clone().ok_or_else(|| {
         Error::Config(format!(
             "language `{language}` declares no `stress` rule in its Phonology block \
@@ -79,7 +87,16 @@ pub(crate) fn stress_word(project: &Path, language: &str, word: &str, json: bool
 
     let seq = phonology.segment(word);
     let sylls = syllable::syllabify(&phonology, &seq);
-    let stressed = stress_eval::primary_stress(&rule, &sylls);
+    // LP-H — the same stress the card and the pronunciation show: a paradigm
+    // form's assembled pattern, the headword's, or the rule's.
+    let forms = crate::conlang::hover::FormIndex::build(&phonology, &morph, &entries);
+    let pattern = forms
+        .lookup(word)
+        .iter()
+        .find_map(|h| h.prosody.as_ref().map(|p| p.stress.clone()))
+        .unwrap_or_else(|| stress_eval::pattern(&rule, &sylls));
+    let stressed = pattern.primary;
+    let secondary = pattern.secondary.clone();
 
     let g = |ipa: &String| {
         phonology
@@ -94,10 +111,18 @@ pub(crate) fn stress_word(project: &Path, language: &str, word: &str, json: bool
     let marked = syllables
         .iter()
         .enumerate()
-        .map(|(i, body)| if Some(i) == stressed { format!("ˈ{body}") } else { body.clone() })
+        .map(|(i, body)| {
+            if Some(i) == stressed {
+                format!("ˈ{body}")
+            } else if secondary.contains(&i) {
+                format!("ˌ{body}")
+            } else {
+                body.clone()
+            }
+        })
         .collect::<Vec<_>>()
         .join(".");
-    let shape = shapes::StressedWord { word: word.to_string(), syllables, stressed, marked };
+    let shape = shapes::StressedWord { word: word.to_string(), syllables, stressed, secondary, marked };
     emit(json, &shape, |s| println!("{}", s.marked))
 }
 
@@ -114,8 +139,11 @@ pub(crate) fn scan_verse(project: &Path, language: &str, text: &str, json: bool)
         ))
     })?;
     let entries = load_dictionary(&store, &hierarchy, &lang_book)?;
-
-    let lines = scansion::scan_text(&phonology, &entries, text);
+    let morph = load_morphology(&store, &hierarchy, &lang_book)?.unwrap_or_default();
+    // LP-H — an inflected form scans with the stress its paradigm gave it.
+    let forms = crate::conlang::hover::FormIndex::build(&phonology, &morph, &entries);
+    let lookup = |w: &str| forms.lookup(w).iter().find_map(|h| h.prosody.as_ref().map(|p| p.stress.clone()));
+    let lines = scansion::scan_text_with(&phonology, &entries, &lookup, text);
     if lines.is_empty() {
         return Err(Error::Config("no verse to scan (the text is empty)".into()));
     }
@@ -175,16 +203,29 @@ pub(crate) fn ipa_surface(project: &Path, language: &str, word: &str, json: bool
                 .unwrap_or_else(|| ipa.clone())
         })
         .collect();
+    let variants: Vec<String> = crate::conlang::phonology::rewrite::variants(
+        &underlying,
+        &phonology.allophony,
+        crate::conlang::phonology::rewrite::Env::phonology(&phonology),
+    )
+    .iter()
+    .map(|v| v.join(""))
+    .collect();
     let shape = shapes::IpaSurface {
         word: word.to_string(),
         underlying: underlying.join(""),
         surface: surface.join(""),
         romanized,
+        variants,
     };
     emit(json, &shape, |s| {
         println!("underlying  /{}/", s.underlying);
         println!("surface     [{}]", s.surface);
         println!("romanized    {}", s.romanized);
+        if !s.variants.is_empty() {
+            let v: Vec<String> = s.variants.iter().map(|v| format!("[{v}]")).collect();
+            println!("variants     {}   (optional rules)", v.join(" ~ "));
+        }
     })
 }
 
@@ -205,9 +246,19 @@ pub(crate) fn syllabify_word(project: &Path, language: &str, word: &str, json: b
         .map(|s| s.onset.iter().chain(&s.nucleus).chain(&s.coda).map(&g).collect())
         .collect();
     emit(json, &syllables, |_| {
-        println!("{}", crate::conlang::phonology::syllable::render(&phonology, &sylls));
+        out!("{}", crate::conlang::phonology::syllable::render(&phonology, &sylls));
+        // LP-A — the surface variants the optional allophony rules produce,
+        // syllabified the same way.
+        let env = crate::conlang::phonology::rewrite::Env::phonology(&phonology);
+        let surface = crate::conlang::phonology::allophony_eval::surface_form(&phonology, &seq);
+        for v in crate::conlang::phonology::rewrite::variants(&seq, &phonology.allophony, env) {
+            if v != surface {
+                let vs = crate::conlang::phonology::syllable::syllabify(&phonology, &v);
+                out!("  ~ [{}]   (optional rule)", crate::conlang::phonology::syllable::render(&phonology, &vs));
+            }
+        }
     })?;
-    eprintln!(
+    outn!(
         "{} → {} syllable(s), {} phoneme(s)",
         word,
         sylls.len(),
@@ -274,6 +325,81 @@ pub(crate) fn generate_word(project: &Path, language: &str, role: &str, count: u
         language
     );
     Ok(())
+}
+
+/// 3.26 LANG-PROSE LP-A — the rule-interaction report over the lexicon.
+pub(crate) fn rule_interactions(project: &Path, language: &str, chain: &str, json: bool) -> Result<()> {
+    let report = rules_report(project, language, chain)?;
+    if json {
+        out!(
+            "{}",
+            serde_json::to_string_pretty(&report).map_err(|e| Error::Store(format!("serialising the rule report: {e}")))?
+        );
+        return Ok(());
+    }
+    out!("{}", crate::conlang::rules::render_text(&report, language).trim_end_matches('\n'));
+    Ok(())
+}
+
+/// Build the rule report for `chain` from a project path.
+pub(crate) fn rules_report(project: &Path, language: &str, chain: &str) -> Result<crate::conlang::rules::Report> {
+    let (store, hierarchy, lang_book) = open_lang_book(project, language)?;
+    rules_report_for(&store, &hierarchy, &lang_book, language, chain)
+}
+
+/// Build the rule report for `chain` over an open store (the companion's
+/// `/rules` shares it; it holds the store already).
+pub(crate) fn rules_report_for(
+    store: &Store,
+    hierarchy: &Hierarchy,
+    lang_book: &crate::store::node::Node,
+    language: &str,
+    chain: &str,
+) -> Result<crate::conlang::rules::Report> {
+    use crate::conlang::phonology::rewrite::Env;
+
+    let phon = load_phonology(store, hierarchy, lang_book)?.ok_or_else(|| {
+        Error::Config(format!(
+            "language `{language}` has no phoneme block yet — add one under its `Phonology` chapter"
+        ))
+    })?;
+    let key = chain.trim().to_ascii_lowercase();
+    let (label, rules, words_phon, entries) = match key.as_str() {
+        "" | "allophony" => {
+            let entries = load_dictionary(store, hierarchy, lang_book)?;
+            ("allophony".to_string(), phon.allophony.clone(), phon.clone(), entries)
+        }
+        "diachronics" | "diachronic" | "history" => {
+            let dia = load_diachronics(store, hierarchy, lang_book)?.ok_or_else(|| {
+                Error::Config(format!("language `{language}` declares no `diachronics` block"))
+            })?;
+            let (proto_book, proto_phon, proto_name) =
+                super::diachronic::resolve_proto(store, hierarchy, &dia, language)?;
+            let entries = load_dictionary(store, hierarchy, &proto_book)?;
+            (format!("diachronics from {proto_name}"), dia.rules.clone(), proto_phon, entries)
+        }
+        _ => {
+            let vars = load_varieties(store, hierarchy, lang_book)?;
+            let v = vars.varieties.iter().find(|v| v.id.eq_ignore_ascii_case(chain.trim())).ok_or_else(|| {
+                let ids: Vec<&str> = vars.varieties.iter().map(|v| v.id.as_str()).collect();
+                Error::Config(format!(
+                    "`{chain}` is not a chain of `{language}` — use `allophony`, `diachronics`{}",
+                    if ids.is_empty() { String::new() } else { format!(" or a variety ({})", ids.join(", ")) }
+                ))
+            })?;
+            let entries = load_dictionary(store, hierarchy, lang_book)?;
+            (format!("variety {}", v.id), v.sound_changes.clone(), phon.clone(), entries)
+        }
+    };
+    let words: Vec<(String, Vec<String>)> = entries
+        .iter()
+        .filter(|e| !e.word.trim().is_empty())
+        .map(|e| (e.word.clone(), words_phon.segment(&e.word)))
+        .collect();
+    let render = |seq: &[String]| -> String {
+        seq.iter().map(|ipa| words_phon.phoneme(ipa).map(|p| p.grapheme().to_string()).unwrap_or_else(|| ipa.clone())).collect()
+    };
+    Ok(crate::conlang::rules::analyse(&label, &rules, &words, Env::phonology(&words_phon), &render))
 }
 
 #[cfg(test)]

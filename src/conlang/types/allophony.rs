@@ -27,11 +27,65 @@
 use serde::Deserialize;
 
 /// One element of a context (or the target): a symbol (class-or-phoneme,
-/// resolved against the inventory at eval time) or a word boundary.
+/// resolved against the inventory at eval time), a word boundary, or one of
+/// the LANG-PROSE LP-A atoms — a feature matrix, a set, an optional group, a
+/// repetition, a syllable or a morpheme boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PatternAtom {
     Symbol(String),
+    /// `#` — the edge of the word.
     Boundary,
+    /// `[+voice -son]` — any segment whose feature row agrees (LP-A).
+    Features(FeatureSpec),
+    /// `{p, t, k}` — any one of the members (each a class or a literal).
+    Set(Vec<String>),
+    /// `(C)` / `(C V)` — the group, or nothing. Contexts only.
+    Optional(Vec<PatternAtom>),
+    /// `C*` / `(C V)*` — zero or more of the group. Contexts only.
+    Repeat(Vec<PatternAtom>),
+    /// `$` — a syllable boundary (word edges count). Contexts only.
+    Syllable,
+    /// `+` — a morpheme boundary, carried by paradigm assembly. Contexts only.
+    Morpheme,
+}
+
+/// A feature matrix: `(value, feature)` pairs, `true` for `+`.
+pub type FeatureSpec = Vec<(bool, String)>;
+
+/// One element of a replacement (LP-A): a literal segment, a set mapped by
+/// position against the target, or a feature change of the aligned segment.
+/// A literal that names a class, aligned with a class or set in the target,
+/// also maps by position (`Cvl > Cvd` with equal-sized classes).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RhsAtom {
+    Literal(String),
+    Set(Vec<String>),
+    Features(FeatureSpec),
+}
+
+impl RhsAtom {
+    /// The author's spelling of the atom.
+    pub fn display(&self) -> String {
+        match self {
+            RhsAtom::Literal(s) => s.clone(),
+            RhsAtom::Set(m) => format!("{{{}}}", m.join(", ")),
+            RhsAtom::Features(f) => display_features(f),
+        }
+    }
+}
+
+/// `[+voice -son]`.
+pub fn display_features(f: &FeatureSpec) -> String {
+    let inner: Vec<String> = f.iter().map(|(v, n)| format!("{}{n}", if *v { '+' } else { '-' })).collect();
+    format!("[{}]", inner.join(" "))
+}
+
+/// Which way a rule scans the word (LP-A).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Direction {
+    #[default]
+    Ltr,
+    Rtl,
 }
 
 /// A single ordered rewrite rule.
@@ -40,24 +94,65 @@ pub struct AllophonyRule {
     pub name: String,
     /// Target segments, matched in order. Empty = ∅ (the rule inserts).
     pub lhs: Vec<PatternAtom>,
-    /// Replacement segments, emitted in order. Empty = ∅ (the rule deletes).
-    pub rhs: Vec<String>,
+    /// Replacement, emitted in order. Empty = ∅ (the rule deletes).
+    pub rhs: Vec<RhsAtom>,
     /// Left context (segments that must immediately precede the target).
     pub left: Vec<PatternAtom>,
     /// Right context (segments that must immediately follow the target).
     pub right: Vec<PatternAtom>,
     /// Optional rules describe a variant pronunciation; the canonical
-    /// surface derivation skips them.
+    /// surface derivation skips them, and `rewrite::variants` lists them.
     pub optional: bool,
+    /// Scan direction (`direction: rtl`), default left to right.
+    pub direction: Direction,
+    /// Re-apply until nothing changes (`iterative: true`), bounded.
+    pub iterative: bool,
     /// The original SPE rule string (`k > tʃ / _ i`), for display.
     pub source: String,
+    /// 3.26 LP-E — when the change happened (a diachronic rule) or set in (a
+    /// variety's change): a Timeline year or an era name. `None` = undated.
+    pub since: Option<String>,
 }
 
 impl PatternAtom {
     /// NFC-normalise a symbol atom (LB-3); a boundary is unchanged.
     pub fn normalize(&mut self) {
-        if let PatternAtom::Symbol(s) = self {
-            super::norm::nfc_in_place(s);
+        match self {
+            PatternAtom::Symbol(s) => super::norm::nfc_in_place(s),
+            PatternAtom::Set(m) => m.iter_mut().for_each(super::norm::nfc_in_place),
+            PatternAtom::Optional(g) | PatternAtom::Repeat(g) => g.iter_mut().for_each(PatternAtom::normalize),
+            _ => {}
+        }
+    }
+
+    /// Every symbol the atom names (a set's members, a group's symbols), for
+    /// validation against the inventory.
+    pub fn symbols(&self) -> Vec<&str> {
+        match self {
+            PatternAtom::Symbol(s) => vec![s.as_str()],
+            PatternAtom::Set(m) => m.iter().map(String::as_str).collect(),
+            PatternAtom::Optional(g) | PatternAtom::Repeat(g) => g.iter().flat_map(PatternAtom::symbols).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether the atom consumes no segment (`#`, `$`, `+`).
+    pub fn is_zero_width(&self) -> bool {
+        matches!(self, PatternAtom::Boundary | PatternAtom::Syllable | PatternAtom::Morpheme)
+    }
+
+    /// Whether the atom matches exactly one segment.
+    pub fn is_segment(&self) -> bool {
+        matches!(self, PatternAtom::Symbol(_) | PatternAtom::Features(_) | PatternAtom::Set(_))
+    }
+}
+
+impl RhsAtom {
+    fn normalize(&mut self) {
+        match self {
+            RhsAtom::Literal(s) => super::norm::nfc_in_place(s),
+            RhsAtom::Set(m) => m.iter_mut().for_each(super::norm::nfc_in_place),
+            RhsAtom::Features(_) => {}
         }
     }
 }
@@ -66,7 +161,7 @@ impl AllophonyRule {
     /// NFC-normalise the target, replacement and both contexts (LB-3).
     pub fn normalize(&mut self) {
         self.lhs.iter_mut().for_each(PatternAtom::normalize);
-        self.rhs.iter_mut().for_each(super::norm::nfc_in_place);
+        self.rhs.iter_mut().for_each(RhsAtom::normalize);
         self.left.iter_mut().for_each(PatternAtom::normalize);
         self.right.iter_mut().for_each(PatternAtom::normalize);
     }
@@ -84,7 +179,7 @@ impl AllophonyRule {
             }
             split_units(s, units).filter(|parts| parts.len() >= 2)
         };
-        let resolve_atoms = |atoms: &mut Vec<PatternAtom>| {
+        fn resolve_atoms(atoms: &mut Vec<PatternAtom>, split: &dyn Fn(&str) -> Option<Vec<String>>) {
             let mut out = Vec::with_capacity(atoms.len());
             for atom in atoms.drain(..) {
                 match atom {
@@ -92,19 +187,33 @@ impl AllophonyRule {
                         Some(parts) => out.extend(parts.into_iter().map(PatternAtom::Symbol)),
                         None => out.push(PatternAtom::Symbol(s)),
                     },
+                    PatternAtom::Optional(mut g) => {
+                        resolve_atoms(&mut g, split);
+                        out.push(PatternAtom::Optional(g));
+                    }
+                    PatternAtom::Repeat(mut g) => {
+                        resolve_atoms(&mut g, split);
+                        out.push(PatternAtom::Repeat(g));
+                    }
                     b => out.push(b),
                 }
             }
             *atoms = out;
-        };
-        resolve_atoms(&mut self.lhs);
-        resolve_atoms(&mut self.left);
-        resolve_atoms(&mut self.right);
+        }
+        resolve_atoms(&mut self.lhs, &split);
+        resolve_atoms(&mut self.left, &split);
+        resolve_atoms(&mut self.right, &split);
+        // A replacement aligned position-for-position with a mapping target
+        // stays whole: splitting it would break the alignment.
+        let mapping = self.rhs.iter().any(|r| !matches!(r, RhsAtom::Literal(_)));
         let mut rhs = Vec::with_capacity(self.rhs.len());
-        for s in self.rhs.drain(..) {
-            match split(&s) {
-                Some(parts) => rhs.extend(parts),
-                None => rhs.push(s),
+        for r in self.rhs.drain(..) {
+            match r {
+                RhsAtom::Literal(s) if !mapping => match split(&s) {
+                    Some(parts) => rhs.extend(parts.into_iter().map(RhsAtom::Literal)),
+                    None => rhs.push(RhsAtom::Literal(s)),
+                },
+                other => rhs.push(other),
             }
         }
         self.rhs = rhs;
@@ -114,7 +223,7 @@ impl AllophonyRule {
     /// before any inventory split — what the author actually wrote. `None`
     /// when the source does not parse (a rule built by hand in code).
     pub fn source_tokens(&self) -> Option<(Vec<String>, Vec<String>)> {
-        let (lhs, mut rhs, _, _) = parse_rule(&self.source).ok()?;
+        let (lhs, rhs, _, _) = parse_rule(&self.source).ok()?;
         let lhs = lhs
             .into_iter()
             .filter_map(|a| match a {
@@ -122,11 +231,26 @@ impl AllophonyRule {
                     super::norm::nfc_in_place(&mut s);
                     Some(s)
                 }
-                PatternAtom::Boundary => None,
+                _ => None,
             })
             .collect();
-        rhs.iter_mut().for_each(super::norm::nfc_in_place);
+        let rhs = rhs
+            .into_iter()
+            .filter_map(|r| match r {
+                RhsAtom::Literal(mut s) => {
+                    super::norm::nfc_in_place(&mut s);
+                    Some(s)
+                }
+                _ => None,
+            })
+            .collect();
         Some((lhs, rhs))
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    /// The replacement as display strings (a literal, `{b, d, g}`, `[+voice]`).
+    pub fn rhs_strings(&self) -> Vec<String> {
+        self.rhs.iter().map(RhsAtom::display).collect()
     }
 }
 
@@ -177,7 +301,8 @@ pub fn alternative_split(s: &str, units: &[&str], not: &[String]) -> Option<Vec<
     go(s, units, &mut Vec::new(), not, &mut budget)
 }
 
-/// Wire form: `{ name: "palatalization", rule: "k > tʃ / _ i", optional: false }`.
+/// Wire form: `{ name: "palatalization", rule: "k > tʃ / _ i", optional: false,
+/// direction: "rtl", iterative: true }` (the last two LP-A, both optional).
 #[derive(Deserialize)]
 struct RawRule {
     #[serde(default)]
@@ -185,6 +310,12 @@ struct RawRule {
     rule: String,
     #[serde(default)]
     optional: bool,
+    #[serde(default)]
+    direction: Option<String>,
+    #[serde(default)]
+    iterative: bool,
+    #[serde(default, deserialize_with = "crate::conlang::dating::de_opt_when")]
+    since: Option<String>,
 }
 
 impl TryFrom<RawRule> for AllophonyRule {
@@ -192,6 +323,12 @@ impl TryFrom<RawRule> for AllophonyRule {
 
     fn try_from(r: RawRule) -> Result<Self, Self::Error> {
         let (lhs, rhs, left, right) = parse_rule(&r.rule)?;
+        let direction = match r.direction.as_deref().map(|d| d.trim().to_ascii_lowercase()) {
+            None => Direction::Ltr,
+            Some(d) if d.is_empty() || d == "ltr" || d == "left_to_right" => Direction::Ltr,
+            Some(d) if d == "rtl" || d == "right_to_left" => Direction::Rtl,
+            Some(d) => return Err(format!("rule `{}`: direction `{d}` is not `ltr` or `rtl`", r.rule.trim())),
+        };
         Ok(AllophonyRule {
             name: if r.name.trim().is_empty() {
                 r.rule.trim().to_string()
@@ -203,7 +340,10 @@ impl TryFrom<RawRule> for AllophonyRule {
             left,
             right,
             optional: r.optional,
+            direction,
+            iterative: r.iterative,
             source: r.rule.trim().to_string(),
+            since: r.since,
         })
     }
 }
@@ -217,8 +357,23 @@ impl<'de> Deserialize<'de> for AllophonyRule {
     }
 }
 
-/// Strip SPE brackets / slashes and whitespace from a token, and normalize
-/// the empty-string markers (`∅`, `0`) to "".
+impl AllophonyRule {
+    #[cfg_attr(not(test), allow(dead_code))]
+    /// Build a rule from its SPE string alone (tests).
+    pub fn parse(rule: &str) -> Result<AllophonyRule, String> {
+        AllophonyRule::try_from(RawRule {
+            name: String::new(),
+            rule: rule.into(),
+            optional: false,
+            direction: None,
+            iterative: false,
+            since: None,
+        })
+    }
+}
+
+/// Strip SPE slashes and whitespace from a token, and normalize the
+/// empty-string markers (`∅`, `0`) to "".
 fn clean(tok: &str) -> String {
     let t = tok.trim().trim_matches(|c| c == '/' || c == '[' || c == ']').trim();
     if t == "∅" || t == "0" {
@@ -228,25 +383,237 @@ fn clean(tok: &str) -> String {
     }
 }
 
-fn parse_atom(tok: &str) -> Option<PatternAtom> {
-    let t = clean(tok);
-    if t.is_empty() {
-        None
-    } else if t == "#" {
-        Some(PatternAtom::Boundary)
-    } else {
-        Some(PatternAtom::Symbol(t))
+/// Feature names and their short forms (LP-A), mapped to the names of
+/// [`crate::conlang::features::FEATURE_NAMES`].
+fn feature_name(raw: &str) -> Option<&'static str> {
+    let n = raw.trim().to_ascii_lowercase();
+    let full = match n.as_str() {
+        "syl" | "syllabic" => "syllabic",
+        "cons" | "consonantal" => "consonantal",
+        "son" | "sonorant" => "sonorant",
+        "cont" | "continuant" => "continuant",
+        "voi" | "voice" | "voiced" => "voice",
+        "nas" | "nasal" => "nasal",
+        "lat" | "lateral" => "lateral",
+        "lab" | "labial" => "labial",
+        "cor" | "coronal" => "coronal",
+        "dor" | "dorsal" => "dorsal",
+        "ant" | "anterior" => "anterior",
+        "strid" | "strident" => "strident",
+        "hi" | "high" => "high",
+        "lo" | "low" => "low",
+        "bk" | "back" => "back",
+        "rd" | "round" => "round",
+        _ => return None,
+    };
+    Some(full)
+}
+
+/// A raw token of a rule side: a plain word or a bracketed group with its
+/// bracket and an optional trailing `*`.
+#[derive(Debug, PartialEq)]
+enum Tok {
+    Word(String),
+    Group(char, String, bool),
+}
+
+/// Split a rule side on whitespace, keeping `[…]`, `{…}` and `(…)` groups
+/// whole (nesting allowed) and noting a `*` after a word or a group.
+fn tokenize(part: &str) -> Result<Vec<Tok>, String> {
+    let chars: Vec<char> = part.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_whitespace() || c == ',' {
+            i += 1;
+            continue;
+        }
+        if matches!(c, '[' | '{' | '(') {
+            let close = match c {
+                '[' => ']',
+                '{' => '}',
+                _ => ')',
+            };
+            let mut depth = 0usize;
+            let start = i;
+            let mut end = None;
+            while i < chars.len() {
+                if matches!(chars[i], '[' | '{' | '(') {
+                    depth += 1;
+                } else if matches!(chars[i], ']' | '}' | ')') {
+                    depth -= 1;
+                    if depth == 0 {
+                        if chars[i] != close {
+                            return Err(format!("`{}` closes `{c}` with `{}`", part.trim(), chars[i]));
+                        }
+                        end = Some(i);
+                        break;
+                    }
+                }
+                i += 1;
+            }
+            let end = end.ok_or_else(|| format!("unclosed `{c}` in `{}`", part.trim()))?;
+            let inner: String = chars[start + 1..end].iter().collect();
+            i = end + 1;
+            let star = i < chars.len() && chars[i] == '*';
+            if star {
+                i += 1;
+            }
+            out.push(Tok::Group(c, inner, star));
+            continue;
+        }
+        let start = i;
+        while i < chars.len() && !chars[i].is_whitespace() && !matches!(chars[i], '[' | '{' | '(' | ',') {
+            i += 1;
+        }
+        out.push(Tok::Word(chars[start..i].iter().collect()));
+    }
+    Ok(out)
+}
+
+/// `+voice -son` → the spec, when every item is a signed feature; `None`
+/// when the bracket holds a phone (`[x]`, `[t s]`).
+fn feature_spec(inner: &str) -> Result<Option<FeatureSpec>, String> {
+    let items: Vec<&str> = inner.split(|c: char| c.is_whitespace() || c == ',').filter(|t| !t.is_empty()).collect();
+    if items.is_empty() || !items.iter().all(|t| (t.starts_with('+') || t.starts_with('-')) && t.len() > 1) {
+        return Ok(None);
+    }
+    let mut spec = Vec::with_capacity(items.len());
+    for t in items {
+        let (sign, name) = t.split_at(1);
+        let full = feature_name(name).ok_or_else(|| {
+            format!(
+                "unknown feature `{name}` in `[{inner}]` (features: {})",
+                crate::conlang::features::FEATURE_NAMES.join(", ")
+            )
+        })?;
+        spec.push((sign == "+", full.to_string()));
+    }
+    Ok(Some(spec))
+}
+
+fn set_members(inner: &str) -> Vec<String> {
+    inner
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .map(clean)
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
+fn word_atom(w: &str) -> Option<PatternAtom> {
+    match w {
+        "#" => Some(PatternAtom::Boundary),
+        "$" => Some(PatternAtom::Syllable),
+        "+" => Some(PatternAtom::Morpheme),
+        _ => {
+            let t = clean(w);
+            (!t.is_empty()).then_some(PatternAtom::Symbol(t))
+        }
     }
 }
 
-fn parse_context(part: &str) -> Vec<PatternAtom> {
-    part.split_whitespace().filter_map(parse_atom).collect()
+fn parse_atoms(part: &str) -> Result<Vec<PatternAtom>, String> {
+    let mut out = Vec::new();
+    for tok in tokenize(part)? {
+        match tok {
+            Tok::Word(w) => {
+                let (w, star) = match w.strip_suffix('*') {
+                    Some(base) if !base.is_empty() => (base.to_string(), true),
+                    _ => (w, false),
+                };
+                if let Some(a) = word_atom(&w) {
+                    if star {
+                        if a.is_zero_width() {
+                            return Err(format!("`{w}*` repeats a boundary"));
+                        }
+                        out.push(PatternAtom::Repeat(vec![a]));
+                    } else {
+                        out.push(a);
+                    }
+                }
+            }
+            Tok::Group(open, inner, star) => {
+                let atoms = match open {
+                    '[' => match feature_spec(&inner)? {
+                        Some(spec) => vec![PatternAtom::Features(spec)],
+                        // `[x]`, `[t s]` — SPE phone brackets around literals.
+                        None => parse_atoms(&inner)?,
+                    },
+                    '{' => {
+                        let m = set_members(&inner);
+                        if m.is_empty() {
+                            return Err(format!("empty set `{{{inner}}}`"));
+                        }
+                        vec![PatternAtom::Set(m)]
+                    }
+                    _ => {
+                        let g = parse_atoms(&inner)?;
+                        if g.is_empty() {
+                            return Err(format!("empty group `({inner})`"));
+                        }
+                        vec![PatternAtom::Optional(g)]
+                    }
+                };
+                if star {
+                    let g = match atoms.as_slice() {
+                        [PatternAtom::Optional(g)] => g.clone(),
+                        _ => atoms,
+                    };
+                    if g.iter().all(PatternAtom::is_zero_width) {
+                        return Err(format!("`{}` repeats nothing but boundaries", part.trim()));
+                    }
+                    out.push(PatternAtom::Repeat(g));
+                } else {
+                    out.extend(atoms);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn parse_rhs(part: &str, rule: &str) -> Result<Vec<RhsAtom>, String> {
+    let mut out = Vec::new();
+    for tok in tokenize(part)? {
+        match tok {
+            Tok::Word(w) => {
+                if w == "#" || w == "$" || w == "+" {
+                    return Err(format!("allophony rule `{rule}` emits a boundary"));
+                }
+                if w.ends_with('*') && w.len() > 1 {
+                    return Err(format!("allophony rule `{rule}`: `*` belongs in a context, not the replacement"));
+                }
+                let t = clean(&w);
+                if !t.is_empty() {
+                    out.push(RhsAtom::Literal(t));
+                }
+            }
+            Tok::Group('[', inner, false) => match feature_spec(&inner)? {
+                Some(spec) => out.push(RhsAtom::Features(spec)),
+                None => out.extend(parse_rhs(&inner, rule)?),
+            },
+            Tok::Group('{', inner, false) => {
+                let m = set_members(&inner);
+                if m.is_empty() {
+                    return Err(format!("empty set `{{{inner}}}` in `{rule}`"));
+                }
+                out.push(RhsAtom::Set(m));
+            }
+            Tok::Group(..) => {
+                return Err(format!(
+                    "allophony rule `{rule}`: `( )` and `*` belong in a context, not the replacement"
+                ))
+            }
+        }
+    }
+    Ok(out)
 }
 
 #[allow(clippy::type_complexity)]
 fn parse_rule(
     s: &str,
-) -> Result<(Vec<PatternAtom>, Vec<String>, Vec<PatternAtom>, Vec<PatternAtom>), String> {
+) -> Result<(Vec<PatternAtom>, Vec<RhsAtom>, Vec<PatternAtom>, Vec<PatternAtom>), String> {
     // `/` is overloaded — it delimits `/k/` phonemes *and* introduces the
     // context. The real separator is the last `/` before the `_` target
     // marker; a rule with no `_` has no context.
@@ -267,16 +634,43 @@ fn parse_rule(
     // Target and replacement are whitespace-separated sequences, like a
     // context: `a i > e`, `t > t s`, `∅ > ə`. A lone `∅` / `0` is the empty
     // sequence.
-    let lhs = parse_context(lhs_str);
-    let rhs: Vec<String> = rhs_str.split_whitespace().map(clean).filter(|t| !t.is_empty()).collect();
+    let lhs = parse_atoms(lhs_str).map_err(|e| format!("allophony rule `{s}`: {e}"))?;
+    let rhs = parse_rhs(rhs_str, s.trim())?;
     if lhs.is_empty() && rhs.is_empty() {
         return Err(format!("allophony rule `{s}` is ∅ > ∅ (no-op)"));
     }
     if lhs.contains(&PatternAtom::Boundary) {
         return Err(format!("allophony rule `{s}` targets a boundary"));
     }
-    if rhs.iter().any(|t| t == "#") {
-        return Err(format!("allophony rule `{s}` emits a boundary"));
+    if lhs.iter().any(|a| !a.is_segment()) {
+        return Err(format!(
+            "allophony rule `{s}`: the target takes segments, classes, `{{…}}` sets and `[±feature]` matrices — boundaries, `( )` and `*` belong in the context"
+        ));
+    }
+    // A mapping replacement (a set, a feature change, or a class aligned with
+    // a class) is read position by position, so it must line up.
+    if rhs.iter().any(|r| !matches!(r, RhsAtom::Literal(_))) && rhs.len() != lhs.len() {
+        return Err(format!(
+            "allophony rule `{s}`: a `{{…}}` set or a `[±feature]` change in the replacement maps position by position, so target and replacement need the same length ({} vs {})",
+            lhs.len(),
+            rhs.len()
+        ));
+    }
+    for (l, r) in lhs.iter().zip(&rhs) {
+        if let (RhsAtom::Set(rm), PatternAtom::Set(lm)) = (r, l)
+            && rm.len() != lm.len()
+        {
+            return Err(format!(
+                "allophony rule `{s}`: the set {} maps onto {} — they need the same number of members",
+                r.display(),
+                format_args!("{{{}}}", lm.join(", "))
+            ));
+        }
+        if matches!(r, RhsAtom::Set(_)) && matches!(l, PatternAtom::Features(_)) {
+            return Err(format!(
+                "allophony rule `{s}`: a set in the replacement needs a set or a class at the same place in the target"
+            ));
+        }
     }
 
     let (left, right) = match context {
@@ -284,7 +678,10 @@ fn parse_rule(
             let (l, r) = ctx
                 .split_once('_')
                 .ok_or_else(|| format!("allophony rule `{s}` context has no `_`"))?;
-            (parse_context(l), parse_context(r))
+            (
+                parse_atoms(l).map_err(|e| format!("allophony rule `{s}`: {e}"))?,
+                parse_atoms(r).map_err(|e| format!("allophony rule `{s}`: {e}"))?,
+            )
         }
         None => (Vec::new(), Vec::new()),
     };
@@ -297,8 +694,7 @@ mod tests {
     use super::*;
 
     fn parsed(rule: &str) -> AllophonyRule {
-        AllophonyRule::try_from(RawRule { name: String::new(), rule: rule.into(), optional: false })
-            .expect("parses")
+        AllophonyRule::parse(rule).expect("parses")
     }
 
     fn sym(s: &str) -> PatternAtom {
@@ -309,11 +705,15 @@ mod tests {
         parts.iter().map(|s| s.to_string()).collect()
     }
 
+    fn lits(parts: &[&str]) -> Vec<RhsAtom> {
+        parts.iter().map(|s| RhsAtom::Literal(s.to_string())).collect()
+    }
+
     #[test]
     fn parses_substitution_with_right_context() {
         let r = parsed("k > tʃ / _ i");
         assert_eq!(r.lhs, vec![sym("k")]);
-        assert_eq!(r.rhs, strs(&["tʃ"]));
+        assert_eq!(r.rhs, lits(&["tʃ"]));
         assert!(r.left.is_empty());
         assert_eq!(r.right, vec![sym("i")]);
     }
@@ -321,7 +721,7 @@ mod tests {
     #[test]
     fn parses_final_devoicing_with_boundary() {
         let r = parsed("d > t / _ #");
-        assert_eq!(r.rhs, strs(&["t"]));
+        assert_eq!(r.rhs, lits(&["t"]));
         assert_eq!(r.right, vec![PatternAtom::Boundary]);
     }
 
@@ -329,7 +729,7 @@ mod tests {
     fn parses_epenthesis_and_deletion() {
         let ins = parsed("∅ > ə / C _ C");
         assert!(ins.lhs.is_empty());
-        assert_eq!(ins.rhs, strs(&["ə"]));
+        assert_eq!(ins.rhs, lits(&["ə"]));
         assert_eq!(ins.left, vec![sym("C")]);
 
         let del = parsed("V > 0 / _ #");
@@ -341,7 +741,7 @@ mod tests {
     fn strips_spe_brackets() {
         let r = parsed("/k/ > [x] / V _ V");
         assert_eq!(r.lhs, vec![sym("k")]);
-        assert_eq!(r.rhs, strs(&["x"]));
+        assert_eq!(r.rhs, lits(&["x"]));
         assert_eq!(r.left, vec![sym("V")]);
         assert_eq!(r.right, vec![sym("V")]);
     }
@@ -351,23 +751,22 @@ mod tests {
         // LI-4: a diphthong target and a two-segment replacement.
         let mono = parsed("a i > e / _ #");
         assert_eq!(mono.lhs, vec![sym("a"), sym("i")]);
-        assert_eq!(mono.rhs, strs(&["e"]));
+        assert_eq!(mono.rhs, lits(&["e"]));
         assert_eq!(mono.right, vec![PatternAtom::Boundary]);
 
         let affr = parsed("t > t s / _ i");
         assert_eq!(affr.lhs, vec![sym("t")]);
-        assert_eq!(affr.rhs, strs(&["t", "s"]));
+        assert_eq!(affr.rhs, lits(&["t", "s"]));
 
         let ins = parsed("∅ > a i / C _ #");
         assert!(ins.lhs.is_empty());
-        assert_eq!(ins.rhs, strs(&["a", "i"]));
+        assert_eq!(ins.rhs, lits(&["a", "i"]));
     }
 
     #[test]
     fn a_boundary_in_the_target_or_replacement_is_rejected() {
         let bad = |rule: &str| {
-            AllophonyRule::try_from(RawRule { name: String::new(), rule: rule.into(), optional: false })
-                .expect_err("rejected")
+            AllophonyRule::parse(rule).expect_err("rejected")
         };
         assert!(bad("a # > e").contains("targets a boundary"));
         assert!(bad("a > # / _").contains("emits a boundary"));
@@ -391,14 +790,14 @@ mod tests {
 
         let mut affr = parsed("t > ts / _ ai");
         affr.resolve(&units, &classes);
-        assert_eq!(affr.rhs, strs(&["t", "s"]));
+        assert_eq!(affr.rhs, lits(&["t", "s"]));
         assert_eq!(affr.right, vec![sym("a"), sym("i")]);
 
         // A declared unit, a class, and an unknown surface replacement stay whole.
         let mut keep = parsed("tʃ > x / V _");
         keep.resolve(&units, &classes);
         assert_eq!(keep.lhs, vec![sym("tʃ")]);
-        assert_eq!(keep.rhs, strs(&["x"]));
+        assert_eq!(keep.rhs, lits(&["x"]));
         assert_eq!(keep.left, vec![sym("V")]);
 
         // Idempotent.

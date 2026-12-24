@@ -19,7 +19,7 @@ use crate::error::{Error, Result};
 /// confirmations and counts on stderr.
 pub(crate) fn emit<T: Serialize>(json: bool, value: &T, text: impl FnOnce(&T)) -> Result<()> {
     if json {
-        println!(
+        out!(
             "{}",
             serde_json::to_string_pretty(value)
                 .map_err(|e| Error::Store(format!("serialising json: {e}")))?
@@ -48,6 +48,9 @@ pub(crate) struct IpaSurface {
     pub underlying: String,
     pub surface: String,
     pub romanized: String,
+    /// LP-A — the forms the optional rules produce (omitted when none).
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub variants: Vec<String>,
 }
 
 /// `language stress` — the syllables, which one carries primary stress, and
@@ -58,6 +61,9 @@ pub(crate) struct StressedWord {
     pub syllables: Vec<String>,
     /// Index into `syllables`; `None` when the rule placed no stress.
     pub stressed: Option<usize>,
+    /// LP-H — the secondary stresses (indices into `syllables`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secondary: Vec<usize>,
     pub marked: String,
 }
 
@@ -304,10 +310,10 @@ mod tests {
         let v = roundtrip(&vec![LanguageSummary { name: "Avesha".into(), entries: 12, grammar: 3, phonology: 1, samples: 0 }]);
         assert_eq!(v[0]["entries"], 12);
 
-        let v = roundtrip(&IpaSurface { word: "kaʃi".into(), underlying: "kaʃi".into(), surface: "kaʒi".into(), romanized: "kazhi".into() });
+        let v = roundtrip(&IpaSurface { word: "kaʃi".into(), underlying: "kaʃi".into(), surface: "kaʒi".into(), romanized: "kazhi".into(), variants: Vec::new() });
         assert_eq!(v["surface"], "kaʒi");
 
-        let v = roundtrip(&StressedWord { word: "kata".into(), syllables: vec!["ka".into(), "ta".into()], stressed: Some(0), marked: "ˈka.ta".into() });
+        let v = roundtrip(&StressedWord { word: "kata".into(), syllables: vec!["ka".into(), "ta".into()], stressed: Some(0), secondary: Vec::new(), marked: "ˈka.ta".into() });
         assert_eq!(v["stressed"], 0);
 
         let v = roundtrip(&Romanized { input: "k a".into(), scheme: "default".into(), direction: "ipa_to_text".into(), output: "ka".into() });

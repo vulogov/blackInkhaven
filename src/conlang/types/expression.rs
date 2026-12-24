@@ -51,7 +51,7 @@ impl Expressions {
             return Ok(None);
         }
         let block = crate::language_entry::extract_hjson_block(body).unwrap_or(body);
-        match serde_hjson::from_str::<Self>(block) {
+        match crate::hjson_guard::from_str::<Self>(block) {
             Ok(e) if !e.idioms.is_empty() || !e.metaphors.is_empty() => Ok(Some(e)),
             Ok(_) => Ok(None),
             Err(e) => Err(format!("expressions HJSON parse failed: {e}")),

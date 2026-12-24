@@ -57,7 +57,9 @@ pub fn run(path: &Path, force: bool, template: &str) -> Result<()> {
     std::fs::write(&prompts_path, DEFAULT_PROMPTS)?;
     info!(path = %prompts_path.display(), "wrote prompt library");
 
-    // Round-trip parse the config to validate it.
+    // Round-trip parse the config to validate it. Raw `load` is safe here
+    // only because the file is the compiled default written just above;
+    // every other reader of a project config uses `load_layered` (audit S2).
     let cfg = Config::load(&config_path)?;
 
     // Open the document store. This creates `metadata.db` + `vecstore/`.

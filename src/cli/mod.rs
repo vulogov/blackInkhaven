@@ -696,24 +696,25 @@ pub enum Command {
         min_count: usize,
     },
 
-    /// 3.23 — the project trust boundary. Without flags, report
-    /// whether this project is trusted (`<project>/.inkhaven/trust`)
-    /// and list the privileged `inkhaven.hjson` keys the loader is
-    /// ignoring because it is not: script trust and sandbox width,
-    /// provider `base_url` / `api_key_env`, docs-verify runners, TTS
-    /// binaries, absolute artefact and backup directories. `--grant`
-    /// writes the marker after you have audited the config and the
-    /// Scripts book; `--revoke` removes it. The same marker gates
-    /// Bund script auto-load.
     /// 3.24 RESRCH-ANSWER — print the curated anachronism term list
     /// (`term`, earliest year) that `/anachronism` dates prose against, plus a
     /// project's `anachronism.hjson` extras and allowances when run inside one.
     AnachronismList,
+    /// 3.23 — the project trust boundary. Without flags, report
+    /// whether this project is trusted and list the privileged
+    /// `inkhaven.hjson` keys the loader is ignoring because it is not:
+    /// script trust and sandbox width, provider `base_url` /
+    /// `api_key_env`, docs-verify runners and extensions, TTS binaries,
+    /// artefact and backup directories. `--grant` records trust after you
+    /// have audited the config and the Scripts book; `--revoke` removes
+    /// it. The same answer gates Bund script auto-load. Since 3.26 trust
+    /// is kept in `~/.config/inkhaven/trusted-projects.json`, never inside
+    /// the project, so a cloned or unzipped project cannot arrive trusted.
     Trust {
-        /// Trust this project: write `.inkhaven/trust`.
+        /// Trust this project (recorded in your own config dir).
         #[arg(long, conflicts_with = "revoke")]
         grant: bool,
-        /// Withdraw trust: remove `.inkhaven/trust`.
+        /// Withdraw trust.
         #[arg(long)]
         revoke: bool,
     },
@@ -1398,6 +1399,15 @@ pub enum Command {
         /// `--dry-run` prints the plan. Exits 2 when a provider call failed.
         #[arg(long, requires = "anachronism")]
         deep: bool,
+        /// 3.26 LP-E — with `--anachronism`: the project languages' stage
+        /// instead of the Wikidata one. On any Timeline calendar, each dated
+        /// paragraph's words of a project language are judged against the scene:
+        /// a word attested later (or of a later era), a form that already shows a
+        /// sound change dated after the scene (with the older form), a variety
+        /// used before its `since`; a word already out of use is a softer row.
+        /// No network. Exits 1 on a hit.
+        #[arg(long = "language", requires = "anachronism", conflicts_with = "deep")]
+        anachronism_language: bool,
         /// 3.24 RESRCH-ANSWER — the research health gate: six counts
         /// (unsupported paragraphs, stale links, aging facts, dead sources,
         /// open contradictions, anachronism hits) in one headless run, no
@@ -4265,6 +4275,22 @@ pub enum LanguageCommand {
         json: bool,
     },
 
+    /// 3.26 LANG-PROSE LP-A — how a rule chain's rules interact over the
+    /// lexicon: how many words each rule changes, which rules feed, bleed or
+    /// counter-feed one another, and which never fire. `--chain` picks
+    /// `allophony` (default), `diachronics` (the proto's lexicon through this
+    /// language's sound changes) or a variety id.
+    Rules {
+        /// Target language name (case-insensitive).
+        language: String,
+        /// `allophony`, `diachronics`, or a variety id.
+        #[arg(long, default_value = "allophony")]
+        chain: String,
+        /// Emit the report as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+
     /// LANG-1 P1.3 — derive the surface pronunciation of a word by applying
     /// the language's allophony rules to its underlying form.  Segments the
     /// word into phonemes, runs the ordered allophony rewrites
@@ -4798,7 +4824,9 @@ pub enum LanguageCommand {
         native_variety: Option<String>,
     },
 
-    /// LANG-1 P2.6 — list the Places and Characters linked to a language.
+    /// LANG-1 P2.6 — list the Places and Characters linked to a language.  LP-D
+    /// — plus who is heard speaking it in attributed dialogue (`#lang` spans),
+    /// and characters heard speaking it who declare no proficiency in it.
     Speakers {
         /// Language name (case-insensitive).
         language: String,
@@ -5447,6 +5475,29 @@ pub enum LanguageCommand {
         /// the language uses one.
         #[arg(long)]
         q_particle: Option<String>,
+        /// 3.26 LP-I — the verb's tense (`pst`, `prs`, `fut`), realised as
+        /// the Grammar chapter's `verb_features` declares.
+        #[arg(long)]
+        tense: Option<String>,
+        /// 3.26 LP-I — the verb's aspect (`pfv`, `ipfv`, `prog`, `prf`).
+        #[arg(long)]
+        aspect: Option<String>,
+        /// 3.26 LP-I — the verb's mood (`ind`, `sbjv`, `imp`, `cond`).
+        #[arg(long)]
+        mood: Option<String>,
+        /// 3.26 LP-I — the verb's evidential (`dir`, `rep`, `infr`).
+        #[arg(long)]
+        evidential: Option<String>,
+        /// 3.26 LP-I — a recipient (`tiku:child`), for a ditransitive.
+        #[arg(long)]
+        indirect: Option<String>,
+        /// 3.26 LP-I — an oblique phrase, `relation=noun` with an optional
+        /// adposition after `@` (`loc=muru:river@en:in`). Repeatable.
+        #[arg(long = "oblique")]
+        obliques: Vec<String>,
+        /// 3.26 LP-I — the subject's possessor (`tiku:child`).
+        #[arg(long)]
+        subject_possessor: Option<String>,
         /// Emit the result as JSON instead of text.
         #[arg(long)]
         json: bool,
@@ -5601,8 +5652,9 @@ pub enum LanguageCommand {
         json: bool,
     },
 
-    /// 1.3.23 LANG-3 P0 — **translate** English into the conlang. Tier 1 (the
-    /// deterministic rule-based spine): each English word is mapped to a
+    /// 1.3.23 LANG-3 P0 — **translate** English, Russian, German, French or
+    /// Spanish into the conlang. 3.26 LP-I adds the four non-English sources.
+    /// Tier 1 (the deterministic rule-based spine): each English word is mapped to a
     /// headword by its lexicon gloss, and the LANG-1 syntax engine orders,
     /// case-marks, inflects, and agrees the result. Pure-Rust and offline; it
     /// handles simple declarative sentences (the neural tiers, for richer
@@ -5611,8 +5663,21 @@ pub enum LanguageCommand {
     Translate {
         /// Source language name (case-insensitive).
         language: String,
-        /// The English text to translate.
+        /// The text to translate.
         text: String,
+        /// 3.26 LP-I — the language the text is written in: `en`, `ru`,
+        /// `de`, `fr` or `es`. Default: Russian for Cyrillic text, else the
+        /// project language when it is one of these, else English.
+        #[arg(long)]
+        from: Option<String>,
+        /// 3.26 LP-I — render the translation in this variety (its sound
+        /// changes and its own words).
+        #[arg(long)]
+        variety: Option<String>,
+        /// 3.26 LP-I — translate into the language as it stood in this year
+        /// or era (LP-E), with `--variety`'s changes dated by then.
+        #[arg(long)]
+        at: Option<String>,
         /// Show the per-word decision trace.
         #[arg(long)]
         trace: bool,
@@ -5715,6 +5780,13 @@ pub enum LanguageCommand {
         /// Cap how many sentences to evaluate.
         #[arg(long)]
         limit: Option<usize>,
+        /// 3.26 LP-I — the test set's language (`en`, `ru`, `de`, `fr`, `es`).
+        #[arg(long)]
+        from: Option<String>,
+        /// 3.26 LP-I — measure coverage in this variety (the round trip reads
+        /// the base language, so it is not scored).
+        #[arg(long)]
+        variety: Option<String>,
         /// Emit JSON instead of the formatted display.
         #[arg(long)]
         json: bool,
@@ -5856,12 +5928,36 @@ pub enum LanguageCommand {
         provider: Option<String>,
     },
 
+    /// 3.26 LP-E — the words as they stood in a year of the Timeline calendar
+    /// (or a named era from `Meta/overview` `eras`): each word's proto form runs
+    /// through only the diachronic rules whose `since` is by then (undated rules
+    /// count as in effect), an inflected form is re-inflected by its cell, and
+    /// words not yet attested or already out of use are noted.
+    At {
+        /// Language name (case-insensitive).
+        language: String,
+        /// A year, a range (its start is used) or an era name.
+        year: String,
+        /// The words or text.
+        #[arg(required = true, num_args = 1..)]
+        text: Vec<String>,
+        /// Also apply this variety's sound changes dated by then.
+        #[arg(long)]
+        variety: Option<String>,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
+
     /// LANG-1 P2.7 — scan the manuscript for candidate **undefined** conlang
     /// words: words that look like the language (segment fully into its
     /// inventory + pass its phonotactics) but aren't in the dictionary.  Only
     /// paragraphs that already contain a known conlang word are scanned, so
     /// working-language prose is skipped.  Heuristic — review the list, then
-    /// `add-word` the real ones or fix the typos.
+    /// `add-word` the real ones or fix the typos.  LP-C — also reports what
+    /// the on-save scan flags (phonotactic breaches; inflections no paradigm
+    /// cell of their listed root produces, with the nearest valid form) and
+    /// exits 1 when there is one.
     ScanManuscript {
         /// Language name (case-insensitive).
         language: String,
@@ -7601,6 +7697,7 @@ impl Cli {
                 dry_run,
                 anachronism,
                 deep,
+                anachronism_language,
                 check,
                 probe,
                 aging_days,
@@ -7661,6 +7758,7 @@ impl Cli {
                     dry_run,
                     anachronism,
                     deep,
+                    language_stage: anachronism_language,
                     check,
                     probe,
                     aging_days,

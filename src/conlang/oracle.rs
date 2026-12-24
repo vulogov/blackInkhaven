@@ -187,45 +187,152 @@ pub fn check_agreement(
     }
 }
 
-/// One conlang word found in prose that the Oracle judged phonotactically
-/// ill-formed.
-#[derive(Debug, Clone, PartialEq)]
+/// LP-C — a word whose root is listed but whose form no paradigm cell (and no
+/// `inflection` entry) produces: an impossible inflection.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FormFinding {
+    /// The listed root the parser reached (rendered headword).
+    pub root: String,
+    /// The root's gloss.
+    pub gloss: String,
+    /// What the word parses as, innermost first (`PL.DAT`, `REDUP`, …).
+    pub parsed: String,
+    /// The nearest valid form of the root, by edit distance over its surfaces.
+    pub nearest: Option<String>,
+    /// The nearest form's cell; empty for the bare root.
+    pub nearest_cell: String,
+}
+
+impl FormFinding {
+    /// `not a form of \`kata\` (parsed as PL.PL) — nearest: \`katan\` (PL)`.
+    pub fn message(&self) -> String {
+        let mut s = format!("not a form of `{}`", self.root);
+        if !self.parsed.is_empty() {
+            s.push_str(&format!(" (parsed as {})", self.parsed));
+        }
+        if let Some(n) = &self.nearest {
+            let cell = if self.nearest_cell.is_empty() { "the bare root".to_string() } else { self.nearest_cell.clone() };
+            s.push_str(&format!(" — nearest: `{n}` ({cell})"));
+        }
+        s
+    }
+}
+
+/// LP-C (D3) — judge `word` (lowercased) at the morphology level: flag it only
+/// when every affixed parse reaches a listed root that declares its forms (a
+/// paradigm or an `inflection` map) and none of those forms is the word. A word
+/// with no resolvable root — or whose root lists no forms to judge against —
+/// is left to the phonotactic level.
+pub fn check_form(
+    phon: &Phonology,
+    analyzer: &Analyzer,
+    forms: &crate::conlang::hover::FormIndex,
+    word: &str,
+) -> Option<FormFinding> {
+    if forms.contains(word) || analyzer.is_known_surface(word) || analyzer.is_listed(word) {
+        return None;
+    }
+    let parses: Vec<_> = analyzer.analyze(phon, word).parses.into_iter().filter(|p| !p.affixes.is_empty()).collect();
+    if parses.is_empty() {
+        return None;
+    }
+    // Every reading must be judgeable; one unjudgeable root keeps it quiet.
+    let mut judged = Vec::new();
+    for p in &parses {
+        let entry = forms.headword_entry(&p.root)?;
+        if forms.forms_of(entry).is_empty() {
+            return None;
+        }
+        judged.push((p, entry));
+    }
+    let (p, entry) = judged[0];
+    let root = p.root.to_lowercase();
+    let mut best: Option<(usize, String, String)> = None;
+    let candidates = std::iter::once((root.clone(), String::new())).chain(forms.forms_of(entry).iter().cloned());
+    for (form, cell) in candidates {
+        let d = crate::cli::doctor_scan::levenshtein(word, &form);
+        if best.as_ref().is_none_or(|(bd, _, _)| d < *bd) {
+            best = Some((d, form, cell));
+        }
+    }
+    let parsed = p.affixes.iter().rev().cloned().collect::<Vec<_>>().join(".");
+    let (nearest, nearest_cell) = match best {
+        Some((_, f, c)) => (Some(f), c),
+        None => (None, String::new()),
+    };
+    Some(FormFinding { root: p.root.clone(), gloss: p.gloss.clone(), parsed, nearest, nearest_cell })
+}
+
+/// One conlang word found in prose that the Oracle judged ill-formed: it breaks
+/// the phonotactics, or (LP-C) it is no form of the listed root it parses to.
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ProseFinding {
     pub word: String,
     /// The phonotactic findings against it.
     pub findings: Vec<Finding>,
+    /// LP-C — the impossible-inflection verdict, when the root is listed.
+    pub form: Option<FormFinding>,
 }
 
 /// Scan a prose paragraph — already tokenised into `words` — for conlang words
-/// that break the language's *phonotactics*.
+/// that break the language's *phonotactics* or (LP-C) its *morphology*.
 ///
 /// Precision guard (the same one `scan-manuscript` uses): the scan only runs when
-/// the paragraph is a *conlang context* — it contains at least one listed word —
-/// so prose written in the working language is skipped. A word is a candidate
-/// when it is not listed and segments (≥ 2 segments) *entirely* into the
-/// inventory, i.e. it is unmistakably a word of this language rather than natural
-/// prose. Each candidate is judged by [`check_word`], and only phonotactic
-/// findings are surfaced: an undefined word legitimately has no morphological
-/// analysis, so level-2 is `scan-manuscript`'s job, not an on-save warning. This
-/// is the complement of `scan-manuscript`, which lists *well-formed* undefined
-/// words; here we flag the *ill-formed* ones.
+/// the paragraph is a *conlang context* — it contains at least one listed word or
+/// produced form — so prose written in the working language is skipped. A word
+/// is a candidate when it is no known form and segments (≥ 2 segments)
+/// *entirely* into the inventory, i.e. it is unmistakably a word of this
+/// language rather than natural prose. Each candidate is judged by
+/// [`check_word`] (phonotactic findings only: an undefined word legitimately has
+/// no analysis, and listing *well-formed* undefined words is `scan-manuscript`'s
+/// job) and by [`check_form`] (D3: only a listed root is judged).
+#[cfg(test)]
 pub fn scan_prose(
     phon: &Phonology,
     morph: &Morphology,
     entries: &[DictionaryEntry],
     words: &[String],
 ) -> Vec<ProseFinding> {
-    scan_prose_with(phon, &Analyzer::new(phon, morph, entries), words)
+    let forms = crate::conlang::hover::FormIndex::build(phon, morph, entries);
+    scan_prose_with(phon, &Analyzer::new(phon, morph, entries), &forms, words)
 }
 
-/// [`scan_prose`] with a prebuilt analyzer (3.18 LI-2): the root map and the
-/// known-surface set are built once per lexicon state, not once per
-/// paragraph — and, before this, once per *word*.
-pub fn scan_prose_with(phon: &Phonology, analyzer: &Analyzer, words: &[String]) -> Vec<ProseFinding> {
+/// [`scan_prose`] with a prebuilt analyzer and form index (3.18 LI-2 / LP-C):
+/// both are built once per lexicon state — the `LanguageModel`'s — not once
+/// per paragraph.
+pub fn scan_prose_with(
+    phon: &Phonology,
+    analyzer: &Analyzer,
+    forms: &crate::conlang::hover::FormIndex,
+    words: &[String],
+) -> Vec<ProseFinding> {
+    scan(phon, analyzer, forms, words, false)
+}
+
+/// LP-D — [`scan_prose_with`] over the words of a `#lang` span of this
+/// language: the span says what language it is in, so the conlang-context
+/// guard does not apply.
+pub fn scan_span_with(
+    phon: &Phonology,
+    analyzer: &Analyzer,
+    forms: &crate::conlang::hover::FormIndex,
+    words: &[String],
+) -> Vec<ProseFinding> {
+    scan(phon, analyzer, forms, words, true)
+}
+
+fn scan(
+    phon: &Phonology,
+    analyzer: &Analyzer,
+    forms: &crate::conlang::hover::FormIndex,
+    words: &[String],
+    in_span: bool,
+) -> Vec<ProseFinding> {
     use std::collections::HashSet;
 
+    let known = |lc: &str| analyzer.is_known_surface(lc) || forms.contains(lc);
     // Conlang-context guard: skip prose with no anchoring listed word.
-    if !words.iter().any(|w| analyzer.is_known_surface(&w.to_lowercase())) {
+    if !in_span && !words.iter().any(|w| known(&w.to_lowercase())) {
         return Vec::new();
     }
 
@@ -233,7 +340,7 @@ pub fn scan_prose_with(phon: &Phonology, analyzer: &Analyzer, words: &[String]) 
     let mut seen: HashSet<String> = HashSet::new();
     for w in words {
         let lc = w.to_lowercase();
-        if analyzer.is_known_surface(&lc) || !seen.insert(lc.clone()) {
+        if known(&lc) || !seen.insert(lc.clone()) {
             continue;
         }
         // Unmistakably a word of this language: ≥ 2 segments, all in the inventory.
@@ -246,8 +353,128 @@ pub fn scan_prose_with(phon: &Phonology, analyzer: &Analyzer, words: &[String]) 
             .into_iter()
             .filter(|f| f.level == "phonotactics")
             .collect();
-        if !findings.is_empty() {
-            out.push(ProseFinding { word: w.clone(), findings });
+        let form = check_form(phon, analyzer, forms, &lc);
+        if !findings.is_empty() || form.is_some() {
+            out.push(ProseFinding { word: w.clone(), findings, form });
+        }
+    }
+    out
+}
+
+/// LP-D — an agreement finding over two adjacent words of a span.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AgreementFinding {
+    /// The dependent word as written.
+    pub word: String,
+    /// The head it was checked against.
+    pub head: String,
+    pub finding: Finding,
+}
+
+/// LP-D (opt-in, `oracle.prose_agreement`) — the agreement rules over the
+/// adjacent pairs of a span's `words`. A pair is checked only when both words
+/// have exactly one reading (one entry, one cell), the dependent's part of
+/// speech has a rule, and the other word's part of speech is the rule's head
+/// and carries paradigm features. Either order counts: prose word order is
+/// free, which is why this is off by default.
+pub fn scan_agreement(
+    phon: &Phonology,
+    morph: &Morphology,
+    entries: &[DictionaryEntry],
+    forms: &crate::conlang::hover::FormIndex,
+    words: &[String],
+) -> Vec<AgreementFinding> {
+    if morph.agreement.is_empty() {
+        return Vec::new();
+    }
+    // (pos, root, features) for a word with a single reading.
+    let label = |w: &str| {
+        let hits = forms.lookup(w);
+        let first = hits.first()?;
+        if hits.iter().any(|h| h.entry != first.entry || h.cell != first.cell) {
+            return None;
+        }
+        let e = entries.get(first.entry)?;
+        Some((e.pos.trim().to_lowercase(), e.word.trim().to_string(), first.features.clone()))
+    };
+    let labels: Vec<_> = words.iter().map(|w| label(w)).collect();
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for i in 0..words.len() {
+        let Some((pos, root, _)) = &labels[i] else { continue };
+        let Some(rule) = morph.agreement_for(pos) else { continue };
+        let head_pos = rule.head.trim().to_lowercase();
+        for j in [i.wrapping_sub(1), i + 1] {
+            let Some(Some((hpos, _, hfeat))) = labels.get(j) else { continue };
+            if *hpos != head_pos || hfeat.is_empty() {
+                continue;
+            }
+            let feats: BTreeMap<String, String> = if rule.features.is_empty() {
+                hfeat.clone()
+            } else {
+                hfeat.iter().filter(|(k, _)| rule.features.iter().any(|f| f.eq_ignore_ascii_case(k))).map(|(k, v)| (k.clone(), v.clone())).collect()
+            };
+            if let Some(f) = check_agreement(phon, morph, pos, root, &words[i], &feats) {
+                if f.message.starts_with("cannot check") || !seen.insert((i, j)) {
+                    continue;
+                }
+                out.push(AgreementFinding { word: words[i].clone(), head: words[j].clone(), finding: f });
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// LP-D — what the prose checks find in one paragraph body for one language.
+#[derive(Debug, Default)]
+pub struct ParagraphFindings {
+    pub words: Vec<ProseFinding>,
+    pub agreement: Vec<AgreementFinding>,
+}
+
+/// LP-D — run the prose checks of `language` (its book title; `model` is its
+/// cached model) over a raw paragraph `body`. Prose outside any `#lang` span
+/// gets [`scan_prose_with`] (the conlang-context guard applies); the words of
+/// every span keyed to this language — by title or `iso_code` — get
+/// [`scan_span_with`] (no guard) and, when `agreement` is on,
+/// [`scan_agreement`]. Spans keyed to another language are left to it.
+pub fn scan_paragraph(
+    language: &str,
+    model: &crate::conlang::model::LanguageModel,
+    body: &str,
+    agreement: bool,
+) -> ParagraphFindings {
+    use unicode_segmentation::UnicodeSegmentation;
+    let words_of = |text: &str| -> Vec<String> {
+        crate::audiobook::typst_to_plain(text).unicode_words().map(String::from).collect()
+    };
+    let mut out = ParagraphFindings::default();
+    if model.phonology.is_none() {
+        return out;
+    }
+    let (phon, analyzer, forms) = (model.phon(), model.analyzer(), model.forms());
+    let outside = words_of(&crate::conlang::span::outside(body));
+    if !outside.is_empty() {
+        out.words = scan_prose_with(phon, analyzer, forms, &outside);
+    }
+    let iso = model.overview.as_ref().map(|o| o.iso_code.trim().to_string()).unwrap_or_default();
+    let ours = |key: &str| {
+        let k = crate::conlang::span::split_key(key).0;
+        k.eq_ignore_ascii_case(language) || (!iso.is_empty() && k.eq_ignore_ascii_case(&iso))
+    };
+    for (key, inner) in crate::conlang::span::texts(body) {
+        if !ours(&key) {
+            continue;
+        }
+        let words = words_of(&inner);
+        for f in scan_span_with(phon, analyzer, forms, &words) {
+            if !out.words.iter().any(|g| g.word.eq_ignore_ascii_case(&f.word)) {
+                out.words.push(f);
+            }
+        }
+        if agreement {
+            out.agreement.extend(scan_agreement(phon, model.morph(), &model.entries, forms, &words));
         }
     }
     out
@@ -486,5 +713,92 @@ mod tests {
         // "sun" has segments outside the inventory → not a word of this language.
         let out = scan_prose(&phon(), &morph(), &[entry("kata")], &words(&["kata", "sun"]));
         assert!(out.is_empty());
+    }
+
+    // LP-C — a noun paradigm with two cells, PL (-n) and DAT (-ki).
+    fn form_morph() -> Morphology {
+        let body = r#"{
+            morphemes: [
+                { id: "pl", gloss: "PL", form: "n", position: "suffix" }
+                { id: "dat", gloss: "DAT", form: "ki", position: "suffix" }
+            ]
+            paradigms: [ { name: "noun", cells: [
+                { features: { number: "pl" }, morphemes: ["pl"] }
+                { features: { case: "dat" }, morphemes: ["dat"] }
+            ] } ]
+        }"#;
+        Morphology::from_hjson(body).unwrap().unwrap()
+    }
+
+    fn noun(w: &str) -> DictionaryEntry {
+        DictionaryEntry { paradigm: Some("noun".into()), ..entry(w) }
+    }
+
+    #[test]
+    fn a_paradigm_form_is_not_flagged_and_anchors_the_context() {
+        // "katan" is the PL cell; alone it is enough of a conlang context.
+        let out = scan_prose(&phon(), &form_morph(), &[noun("kata")], &words(&["katan", "nika"]));
+        assert!(out.is_empty(), "{out:?}");
+    }
+
+    #[test]
+    fn a_form_no_cell_produces_is_flagged_with_the_nearest_valid_form() {
+        let out = scan_prose(&phon(), &form_morph(), &[noun("kata")], &words(&["kata", "katanki"]));
+        assert_eq!(out.len(), 1, "{out:?}");
+        let f = out[0].form.as_ref().expect("form finding");
+        assert_eq!(f.root, "kata");
+        assert_eq!(f.parsed, "PL.DAT");
+        assert_eq!(f.nearest.as_deref(), Some("kataki"));
+        assert_eq!(f.nearest_cell, "DAT");
+        assert!(f.message().contains("not a form of `kata`"), "{}", f.message());
+        assert!(out[0].findings.is_empty(), "phonotactically fine");
+    }
+
+    #[test]
+    fn d3_an_unlisted_root_or_a_root_without_forms_stays_quiet() {
+        // "tinan" parses to no listed root; "nikan" reaches "nika", which has
+        // no paradigm to judge against.
+        let entries = [noun("kata"), entry("nika")];
+        let out = scan_prose(&phon(), &form_morph(), &entries, &words(&["kata", "tinan", "nikan"]));
+        assert!(out.is_empty(), "{out:?}");
+    }
+
+    #[test]
+    fn lp_d_a_span_needs_no_anchoring_word() {
+        let m = form_morph();
+        let entries = [noun("kata")];
+        let a = Analyzer::new(&phon(), &m, &entries);
+        let f = crate::conlang::hover::FormIndex::build(&phon(), &m, &entries);
+        // No listed word in the run: the prose scan stays quiet, the span scan does not.
+        assert!(scan_prose_with(&phon(), &a, &f, &words(&["katanki"])).is_empty());
+        let out = scan_span_with(&phon(), &a, &f, &words(&["katanki"]));
+        assert_eq!(out.len(), 1, "{out:?}");
+    }
+
+    #[test]
+    fn lp_d_agreement_over_adjacent_pairs_in_a_span() {
+        // Adjectives agree with their noun in number; nouns and adjectives
+        // both inflect for it.
+        let body = r#"{
+            morphemes: [ { id: "pl", gloss: "PL", form: "n", position: "suffix" } ]
+            paradigms: [
+                { name: "noun", cells: [ { features: { number: "sg" }, morphemes: [] }, { features: { number: "pl" }, morphemes: ["pl"] } ] }
+                { name: "adj", cells: [ { features: { number: "sg" }, morphemes: [] }, { features: { number: "pl" }, morphemes: ["pl"] } ] }
+            ]
+            agreement: [ { dependent: "adjective", head: "noun", features: ["number"], paradigm: "adj" } ]
+        }"#;
+        let m = Morphology::from_hjson(body).unwrap().unwrap();
+        let entries = [
+            noun("kata"),
+            DictionaryEntry { pos: "adjective".into(), paradigm: Some("adj".into()), ..entry("tika") },
+        ];
+        let f = crate::conlang::hover::FormIndex::build(&phon(), &m, &entries);
+        // Plural noun, singular adjective → flagged, naming the expected form.
+        let bad = scan_agreement(&phon(), &m, &entries, &f, &words(&["katan", "tika"]));
+        assert_eq!(bad.len(), 1, "{bad:?}");
+        assert_eq!(bad[0].word, "tika");
+        assert!(bad[0].finding.message.contains("expected `tikan`"), "{}", bad[0].finding.message);
+        // Both plural → fine.
+        assert!(scan_agreement(&phon(), &m, &entries, &f, &words(&["katan", "tikan"])).is_empty());
     }
 }

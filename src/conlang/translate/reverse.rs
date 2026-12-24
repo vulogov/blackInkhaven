@@ -43,6 +43,27 @@ struct RevForm {
 /// An index from every known conlang surface form to its English gloss.
 pub struct ReverseIndex {
     forms: HashMap<String, RevForm>,
+    /// LP-G — the negator's headword, so an `affix`-strategy negated verb
+    /// (`na` + `nami`) un-fuses.
+    negator: Option<String>,
+}
+
+/// LP-G — what a function-word gloss marks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Polarity {
+    Negation,
+    Question,
+}
+
+fn polarity_of(gloss: &str) -> Option<Polarity> {
+    let g = gloss.trim().to_lowercase();
+    if super::lexmap::NEGATOR_GLOSSES.contains(&g.as_str()) {
+        Some(Polarity::Negation)
+    } else if super::lexmap::QUESTION_GLOSSES.contains(&g.as_str()) {
+        Some(Polarity::Question)
+    } else {
+        None
+    }
 }
 
 /// The broad class a part-of-speech names, for picking a paradigm.
@@ -68,8 +89,11 @@ impl ReverseIndex {
             }
             // Generated paradigm forms first (lowest priority), tagging the
             // plural cells so number survives the round trip.
-            if let Some(name) = broad_paradigm(&e.pos) {
-                if let Some(tmpl) = morph.paradigm(name) {
+            // LP-H — the entry's own paradigm or its word class's default
+            // first, then the broad `noun` / `verb` one.
+            let declared = morph.paradigm_for(e.paradigm.as_deref(), &e.pos);
+            if let Some(tmpl) = declared.or_else(|| broad_paradigm(&e.pos).and_then(|n| morph.paradigm(n))) {
+                {
                     for row in paradigm::generate(phon, morph, tmpl, &e.word, &e.translation) {
                         let plural = row
                             .features
@@ -95,7 +119,11 @@ impl ReverseIndex {
                 RevForm { gloss: e.translation.clone(), plural: false },
             );
         }
-        ReverseIndex { forms }
+        let negator = entries
+            .iter()
+            .find(|e| !e.word.trim().is_empty() && polarity_of(&e.translation) == Some(Polarity::Negation))
+            .map(|e| e.word.to_lowercase());
+        ReverseIndex { forms, negator }
     }
 
     fn lookup(&self, surface: &str) -> Option<&RevForm> {
@@ -181,6 +209,7 @@ fn reverse_clause(
     idx: &ReverseIndex,
     typology: &BTreeMap<String, String>,
     clause: &str,
+    terminator: &str,
     words: &mut Vec<(String, String)>,
     unresolved: &mut Vec<String>,
 ) -> Option<(String, f32)> {
@@ -194,28 +223,54 @@ fn reverse_clause(
     }
     let mut confs: Vec<f32> = Vec::new();
 
-    // Reverse-gloss every token to its English meaning and number (or `«token»`).
-    let glossed: Vec<(String, bool)> = tokens
-        .iter()
-        .map(|t| match idx.lookup(t) {
+    // Reverse-gloss every token to its English meaning and number (or
+    // `«token»`). LP-G — a negator or question particle sets the polarity and
+    // takes no role; a verb with the negator fused on (`affix` strategy) is
+    // un-fused.
+    let mut negated = false;
+    let mut question = terminator.contains('?');
+    let mut glossed: Vec<(String, bool)> = Vec::new();
+    for t in &tokens {
+        match idx.lookup(t) {
             Some(f) => {
                 words.push((t.clone(), f.gloss.clone()));
                 confs.push(0.9);
-                (f.gloss.clone(), f.plural)
+                match polarity_of(&f.gloss) {
+                    Some(Polarity::Negation) => negated = true,
+                    Some(Polarity::Question) => question = true,
+                    None => glossed.push((f.gloss.clone(), f.plural)),
+                }
             }
             None => {
+                let fused = idx.negator.as_deref().and_then(|neg| {
+                    let rest = t.to_lowercase().strip_prefix(neg)?.to_string();
+                    idx.lookup(&rest).filter(|f| polarity_of(&f.gloss).is_none())
+                });
+                if let Some(f) = fused {
+                    words.push((t.clone(), format!("NEG-{}", f.gloss)));
+                    confs.push(0.9);
+                    negated = true;
+                    glossed.push((f.gloss.clone(), f.plural));
+                    continue;
+                }
                 let marked = format!("«{t}»");
                 words.push((t.clone(), marked.clone()));
                 unresolved.push(t.clone());
                 confs.push(0.2);
-                (marked, false)
+                glossed.push((marked, false));
             }
-        })
-        .collect();
+        }
+    }
 
     let word_order = typology.get("word_order").map(String::as_str).unwrap_or("svo");
     let transitive = glossed.len() >= 3;
-    let roles = role_sequence(word_order, transitive);
+    let mut roles = role_sequence(word_order, transitive);
+    // An inversion-strategy question was rendered verb-first.
+    let q_strategy = typology.get("question").map(String::as_str).unwrap_or("particle");
+    if question && q_strategy == "word_order" {
+        roles.retain(|r| *r != 'v');
+        roles.insert(0, 'v');
+    }
 
     // Assign roles positionally per the declared order.
     let mut subject: Option<&(String, bool)> = None;
@@ -236,13 +291,26 @@ fn reverse_clause(
         if *plural { pluralize_en(finite(gloss)) } else { finite(gloss).to_string() }
     };
     let subject_singular = subject.map(|(_, p)| !*p).unwrap_or(true);
+    // LP-G — a negated or interrogative clause takes do-support:
+    // "the bird does not see …", "does the bird see …".
+    let aux = if subject_singular { "does" } else { "do" };
     let mut english = String::new();
+    if question && verb.is_some() {
+        english.push_str(aux);
+        english.push(' ');
+    }
     if let Some(s) = subject {
         english.push_str(&format!("the {} ", noun_en(s)));
     }
     if let Some((vg, _)) = verb {
         let v = finite(vg);
-        english.push_str(&if subject_singular { verb_3sg(v) } else { v.to_string() });
+        if question {
+            english.push_str(&if negated { format!("not {v}") } else { v.to_string() });
+        } else if negated {
+            english.push_str(&format!("{aux} not {v}"));
+        } else {
+            english.push_str(&if subject_singular { verb_3sg(v) } else { v.to_string() });
+        }
     }
     if let Some(o) = object {
         english.push_str(&format!(" the {}", noun_en(o)));
@@ -284,7 +352,7 @@ pub fn reverse_with(
     let mut englishes: Vec<String> = Vec::new();
     let mut confidence: Option<f32> = None;
     for span in &spans {
-        let (en, conf) = reverse_clause(idx, typology, &span.text, &mut words, &mut unresolved)
+        let (en, conf) = reverse_clause(idx, typology, &span.text, &span.terminator, &mut words, &mut unresolved)
             .unwrap_or_default();
         englishes.push(en);
         if conf > 0.0 {

@@ -1408,7 +1408,7 @@ mod tests {
             .find(|s| s.system_tag == "threads")
             .expect("russian-lore seeds Threads system book");
         let (_, body) = threads.paragraphs[0];
-        let _: serde_hjson::Value = serde_hjson::from_str(body)
+        let _: serde_hjson::Value = crate::hjson_guard::from_str(body)
             .expect("russian-lore threads seed must be valid HJSON");
     }
 
@@ -1424,7 +1424,7 @@ mod tests {
             .find(|s| s.system_tag == "threads")
             .expect("russian-utopia seeds Threads system book");
         let (_, body) = threads.paragraphs[0];
-        let _: serde_hjson::Value = serde_hjson::from_str(body)
+        let _: serde_hjson::Value = crate::hjson_guard::from_str(body)
             .expect("russian-utopia threads seed must be valid HJSON");
     }
 
@@ -1490,7 +1490,7 @@ mod tests {
             .find(|s| s.system_tag == "threads")
             .unwrap();
         for (name, body) in threads.paragraphs {
-            let _: serde_hjson::Value = serde_hjson::from_str(body)
+            let _: serde_hjson::Value = crate::hjson_guard::from_str(body)
                 .unwrap_or_else(|e| {
                     panic!("mystery thread seed `{name}` invalid HJSON: {e}")
                 });
@@ -1581,7 +1581,7 @@ mod tests {
             .find(|s| s.system_tag == "threads")
             .unwrap();
         let (_, body) = threads.paragraphs[0];
-        let _: serde_hjson::Value = serde_hjson::from_str(body)
+        let _: serde_hjson::Value = crate::hjson_guard::from_str(body)
             .expect("rpg-sourcebook threads seed must be valid HJSON");
     }
 }

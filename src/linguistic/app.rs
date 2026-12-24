@@ -115,7 +115,10 @@ pub struct LinguisticApp {
     /// Corpus cache for the `/frequency` `/kwic` `/coll` commands, keyed by the
     /// language book — rebuilt only when the selection changes, so a session of
     /// corpus queries doesn't rescan the whole manuscript every time.
-    corpus_cache: Option<(Uuid, crate::conlang::corpus::Corpus)>,
+    corpus_cache: Option<(Uuid, crate::conlang::model::ModelStamp, crate::conlang::corpus::Corpus)>,
+    /// LP-F — the turn index of the one automatic repair turn in flight, so a
+    /// repair is never itself repaired (D4).
+    repair_turn: Option<usize>,
     should_quit: bool,
 }
 
@@ -179,6 +182,7 @@ impl LinguisticApp {
             status,
             session,
             corpus_cache: None,
+            repair_turn: None,
             should_quit: false,
         };
         app.refresh_preview();
@@ -240,12 +244,8 @@ impl LinguisticApp {
             self.metrics_text = "Select a language to see its metrics.".to_string();
             return;
         };
-        let phon = crate::cli::language::load_phonology(&self.store, &self.hierarchy, &book)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        let entries = crate::cli::language::load_dictionary(&self.store, &self.hierarchy, &book)
-            .unwrap_or_default();
+        let phon = self.lang_model(&book).phonology.clone().unwrap_or_default();
+        let entries = self.lang_model(&book).entries.clone();
         let m = crate::conlang::metrics::metrics(&phon, &entries);
         let nat = crate::conlang::naturalness::naturalness(&phon);
         self.metrics_text = format!("{}\n\n{}", format_metrics(&book.title, &m), format_naturalness(&nat));
@@ -261,9 +261,7 @@ impl LinguisticApp {
             self.universals_text = "Select a language to see its typology.".to_string();
             return;
         };
-        let spec = crate::cli::language::load_grammar_spec(&self.store, &self.hierarchy, &book)
-            .map(|(s, _)| s)
-            .unwrap_or_default();
+        let spec = self.lang_model(&book).grammar.clone();
         let report = crate::conlang::universals::survey(&spec);
         self.universals_text = format_universals(&book.title, &report);
     }
@@ -278,18 +276,20 @@ impl LinguisticApp {
             self.pairs_text = "Select a language to see its minimal pairs.".to_string();
             return;
         };
-        let phon = crate::cli::language::load_phonology(&self.store, &self.hierarchy, &book)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        let entries = crate::cli::language::load_dictionary(&self.store, &self.hierarchy, &book)
-            .unwrap_or_default();
+        let phon = self.lang_model(&book).phonology.clone().unwrap_or_default();
+        let entries = self.lang_model(&book).entries.clone();
         let report = crate::conlang::pairs::minimal_pairs(&phon, &entries, 20);
         self.pairs_text = format_pairs(&book.title, &report);
     }
 
     /// Send `query` to the model, grounded on the current language sub-book.
     fn send_query(&mut self, query: String) {
+        self.send_query_as(query, false);
+    }
+
+    /// [`Self::send_query`]; `repair` marks the one automatic repair turn (D4),
+    /// whose reply is checked but never repaired again.
+    fn send_query_as(&mut self, query: String, repair: bool) {
         let query = query.trim().to_string();
         if query.is_empty() {
             return;
@@ -306,8 +306,8 @@ impl LinguisticApp {
                 return;
             }
         };
-        let (model, _env) = match ai.resolve_provider(&self.cfg.llm, None) {
-            Ok(m) => m,
+        let model: String = match ai.resolve_provider(&self.cfg.llm, None) {
+            Ok((m, _env)) => m.to_string(),
             Err(e) => {
                 self.push_error_turn(query, format!("[provider error: {e}]"));
                 return;
@@ -333,13 +333,39 @@ impl LinguisticApp {
             })
         });
 
-        let system = self.system_prompt(scope_title.as_deref(), rag.as_deref());
+        // LP-F — the structured grounding: the cached model, capped (D4),
+        // ahead of the RAG passages.
+        let passages = rag.as_deref().map(|r| r.matches("\n[").count().max(1)).unwrap_or(0);
+        let lang_book = self.current_language_book().and_then(|id| self.hierarchy.get(id).cloned());
+        let grounding = match lang_book {
+            Some(book) => {
+                let m = self.lang_model(&book);
+                Some(super::grounding::summary(&book.title, &m, super::grounding::GROUNDING_CAP))
+            }
+            None => None,
+        };
+        let plan = match &grounding {
+            Some((g, full)) => format!(
+                "grounding {}/{} chars{} · {passages} passage(s)",
+                g.chars().count(),
+                super::grounding::GROUNDING_CAP,
+                if *full > super::grounding::GROUNDING_CAP { format!(" (capped from {full})") } else { String::new() }
+            ),
+            None => format!("no language selected · {passages} passage(s)"),
+        };
+        let system = self.system_prompt(scope_title.as_deref(), grounding.as_ref().map(|(g, _)| g.as_str()), rag.as_deref());
         let history = self.replay_history();
 
-        self.chat.push(Turn::new(query.clone(), scope_title));
+        let shown = if repair { format!("↻ {query}") } else { query.clone() };
+        self.chat.push(Turn::new(shown, scope_title));
         self.streaming_turn = Some(self.chat.len() - 1);
+        self.repair_turn = repair.then(|| self.chat.len() - 1);
         self.chat_scroll = u16::MAX; // pin to bottom while streaming
-        self.status = "asking the Inner Linguist…".to_string();
+        self.status = if repair {
+            format!("the Oracle rejected a form — one repair turn… · {plan}")
+        } else {
+            format!("asking the Inner Linguist… · {plan}")
+        };
 
         let rx = spawn_chat_stream(
             ai.client.clone(),
@@ -365,12 +391,8 @@ impl LinguisticApp {
             self.push_error_turn(prompt, "select a language first".into());
             return;
         };
-        let phon = crate::cli::language::load_phonology(&self.store, &self.hierarchy, &book)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        let entries = crate::cli::language::load_dictionary(&self.store, &self.hierarchy, &book)
-            .unwrap_or_default();
+        let phon = self.lang_model(&book).phonology.clone().unwrap_or_default();
+        let entries = self.lang_model(&book).entries.clone();
         let report = crate::conlang::trace::trace_sound_change(&phon, &entries, &rule, 12);
         self.chat.push(Turn {
             prompt,
@@ -378,6 +400,25 @@ impl LinguisticApp {
             streaming: false,
             scope: Some(book.title.clone()),
         });
+        self.chat_scroll = u16::MAX;
+        self.right = RightPane::Chat;
+    }
+
+    /// `/rules [allophony | diachronics | <variety>]` — the LP-A rule
+    /// interaction report for the current language (no AI call).
+    fn run_rules(&mut self, chain: String) {
+        let chain = if chain.is_empty() { "allophony".to_string() } else { chain };
+        let prompt = format!("/rules {chain}");
+        let Some(book) = self.current_language_book().and_then(|id| self.hierarchy.get(id).cloned())
+        else {
+            self.push_error_turn(prompt, "select a language first".into());
+            return;
+        };
+        let response = match crate::cli::language::rules_report_for(&self.store, &self.hierarchy, &book, &book.title, &chain) {
+            Ok(report) => crate::conlang::rules::render_text(&report, &book.title),
+            Err(e) => format!("{e}"),
+        };
+        self.chat.push(Turn { prompt, response, streaming: false, scope: Some(book.title.clone()) });
         self.chat_scroll = u16::MAX;
         self.right = RightPane::Chat;
     }
@@ -390,19 +431,18 @@ impl LinguisticApp {
             self.push_error_turn(prompt, "select a language first".into());
             return;
         };
-        let phon = crate::cli::language::load_phonology(&self.store, &self.hierarchy, &book)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        let morph = crate::cli::language::load_morphology(&self.store, &self.hierarchy, &book)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        let entries = crate::cli::language::load_dictionary(&self.store, &self.hierarchy, &book)
-            .unwrap_or_default();
+        let phon = self.lang_model(&book).phonology.clone().unwrap_or_default();
+        let morph = self.lang_model(&book).morphology.clone().unwrap_or_default();
+        let entries = self.lang_model(&book).entries.clone();
         let report = crate::conlang::parse::parse(&phon, &morph, &entries, &word);
         let response = if report.parses.is_empty() {
-            "no analysis — no root + affix combination reaches a dictionary word.".to_string()
+            let mut s = "no analysis — no root + affix combination reaches a dictionary word.".to_string();
+            // LP-H — the cells the word's edges match, around an unknown root.
+            for g in &report.guesses {
+                let tags = g.affixes.iter().rev().cloned().collect::<Vec<_>>().join("-");
+                s.push_str(&format!("\nguess: ?ROOT-{tags} (root `{}`)", g.root));
+            }
+            s
         } else {
             report
                 .parses
@@ -430,16 +470,9 @@ impl LinguisticApp {
             self.push_error_turn(prompt, "select a language first".into());
             return;
         };
-        let phon = crate::cli::language::load_phonology(&self.store, &self.hierarchy, &book)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        let morph = crate::cli::language::load_morphology(&self.store, &self.hierarchy, &book)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        let entries = crate::cli::language::load_dictionary(&self.store, &self.hierarchy, &book)
-            .unwrap_or_default();
+        let phon = self.lang_model(&book).phonology.clone().unwrap_or_default();
+        let morph = self.lang_model(&book).morphology.clone().unwrap_or_default();
+        let entries = self.lang_model(&book).entries.clone();
         let report = crate::conlang::oracle::check_word(&phon, &morph, &entries, &word);
         let response = if report.ok() {
             "✓ a well-formed word of the language.".to_string()
@@ -465,9 +498,7 @@ impl LinguisticApp {
             self.push_error_turn(prompt, "select a language first".into());
             return;
         };
-        let order = crate::cli::language::load_grammar_spec(&self.store, &self.hierarchy, &book)
-            .ok()
-            .and_then(|(spec, _)| spec.grammar.get("word_order").cloned())
+        let order = Some(self.lang_model(&book).grammar.clone()).and_then(|spec| spec.grammar.get("word_order").cloned())
             .unwrap_or_else(|| "svo".to_string());
         let tree =
             crate::conlang::xbar::build(&order, words[0], words[1], words.get(2).copied(), words.get(3).copied());
@@ -492,18 +523,10 @@ impl LinguisticApp {
             self.push_error_turn(prompt, "select a language first".into());
             return;
         };
-        let phon = crate::cli::language::load_phonology(&self.store, &self.hierarchy, &book)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        let morph = crate::cli::language::load_morphology(&self.store, &self.hierarchy, &book)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
+        let phon = self.lang_model(&book).phonology.clone().unwrap_or_default();
+        let morph = self.lang_model(&book).morphology.clone().unwrap_or_default();
         let verb = &words[0];
-        let valence = crate::cli::language::load_grammar_spec(&self.store, &self.hierarchy, &book)
-            .ok()
-            .and_then(|(spec, _)| {
+        let valence = Some(self.lang_model(&book).grammar.clone()).and_then(|spec| {
                 spec.verb_classes.iter().find(|vc| vc.name.eq_ignore_ascii_case(verb)).map(|vc| vc.valence.clone())
             })
             .unwrap_or_default();
@@ -540,15 +563,9 @@ impl LinguisticApp {
             self.push_error_turn(prompt, "select a language first".into());
             return;
         };
-        let phon = crate::cli::language::load_phonology(&self.store, &self.hierarchy, &book)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        let morph = crate::cli::language::load_morphology(&self.store, &self.hierarchy, &book)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        let entries = crate::cli::language::load_dictionary(&self.store, &self.hierarchy, &book).unwrap_or_default();
+        let phon = self.lang_model(&book).phonology.clone().unwrap_or_default();
+        let morph = self.lang_model(&book).morphology.clone().unwrap_or_default();
+        let entries = self.lang_model(&book).entries.clone();
         let igt = crate::conlang::igt::build(&phon, &morph, &entries, &text);
         let response = if igt.words.is_empty() {
             "nothing to gloss.".to_string()
@@ -568,7 +585,7 @@ impl LinguisticApp {
             self.push_error_turn(prompt, "select a language first".into());
             return;
         };
-        let texts = crate::cli::language::load_texts(&self.store, &self.hierarchy, &book);
+        let texts = self.lang_model(&book).texts.clone();
         let response = if texts.is_empty() {
             "no stored texts yet — save one with `/igt` on the command line (`language igt … --save`).".to_string()
         } else {
@@ -616,12 +633,38 @@ impl LinguisticApp {
     /// companion session, so the expensive manuscript scan + gloss-index build run
     /// only when the selected language changes.
     fn cached_corpus(&mut self, book: &crate::store::node::Node) -> crate::conlang::corpus::Corpus {
-        if self.corpus_cache.as_ref().map(|(id, _)| *id) != Some(book.id) {
+        // LP-F — keyed by the language book's stamp too, so an edit to the
+        // book during the session rebuilds it.
+        self.reload_hierarchy();
+        let stamp = crate::conlang::model::ModelStamp::of(&self.hierarchy, book.id);
+        if self.corpus_cache.as_ref().map(|(id, st, _)| (*id, *st)) != Some((book.id, stamp)) {
             let corpus = crate::cli::language::build_corpus(&self.store, &self.hierarchy, book, "all")
                 .unwrap_or_default();
-            self.corpus_cache = Some((book.id, corpus));
+            self.corpus_cache = Some((book.id, stamp, corpus));
         }
-        self.corpus_cache.as_ref().map(|(_, c)| c.clone()).unwrap_or_default()
+        self.corpus_cache.as_ref().map(|(_, _, c)| c.clone()).unwrap_or_default()
+    }
+
+    /// LP-F — reload the hierarchy (cheap: one metadata listing), so the
+    /// cached model's stamp sees edits made while the companion is open.
+    fn reload_hierarchy(&mut self) {
+        if let Ok(h) = Hierarchy::load(&self.store) {
+            self.hierarchy = h;
+        }
+    }
+
+    /// LP-F — the cached model of a language book (`model::cached`):
+    /// rebuilt only when the book changed.
+    fn lang_model(&mut self, book: &crate::store::node::Node) -> std::sync::Arc<crate::conlang::model::LanguageModel> {
+        self.reload_hierarchy();
+        match crate::conlang::model::cached(&self.store, &self.hierarchy, book) {
+            Ok((m, _)) => m,
+            Err(_) => std::sync::Arc::new(crate::conlang::model::LanguageModel::build(
+                &self.hierarchy,
+                book,
+                &std::collections::HashMap::new(),
+            )),
+        }
     }
 
     fn run_frequency(&mut self) {
@@ -720,7 +763,7 @@ impl LinguisticApp {
             self.push_error_turn(prompt, "select a language first".into());
             return;
         };
-        let hyps = crate::cli::language::load_hypotheses(&self.store, &self.hierarchy, &book);
+        let hyps = self.lang_model(&book).hypotheses.clone();
         let response = if hyps.is_empty() {
             "no hypotheses yet — record one with `language hypothesize …` on the command line.".to_string()
         } else {
@@ -744,7 +787,7 @@ impl LinguisticApp {
             self.push_error_turn(prompt, "select a language first".into());
             return;
         };
-        let hyps = crate::cli::language::load_hypotheses(&self.store, &self.hierarchy, &book);
+        let hyps = self.lang_model(&book).hypotheses.clone();
         let Some(h) = hyps.iter().find(|h| h.id.eq_ignore_ascii_case(&id)) else {
             self.push_error_turn(prompt, format!("no hypothesis `{id}`"));
             return;
@@ -756,11 +799,8 @@ impl LinguisticApp {
             );
             return;
         }
-        let phon = crate::cli::language::load_phonology(&self.store, &self.hierarchy, &book)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        let entries = crate::cli::language::load_dictionary(&self.store, &self.hierarchy, &book).unwrap_or_default();
+        let phon = self.lang_model(&book).phonology.clone().unwrap_or_default();
+        let entries = self.lang_model(&book).entries.clone();
         let report = crate::conlang::trace::trace_sound_change(&phon, &entries, &h.claim, 12);
         let response = format!("claim: {}\n{}", h.claim, format_trace(&report));
         self.chat.push(Turn { prompt, response, streaming: false, scope: Some(book.title.clone()) });
@@ -778,9 +818,101 @@ impl LinguisticApp {
         self.chat_scroll = u16::MAX;
     }
 
+    /// LP-F — verify the forms of a finished turn against its language: mark
+    /// the failures in place; `Some((language, failures))` when there are any.
+    fn verify_turn(&mut self, idx: usize) -> Option<(String, Vec<super::grounding::Failure>)> {
+        let (scope, response) = {
+            let t = self.chat.get(idx)?;
+            if t.response.trim().is_empty() || t.response.trim_start().starts_with('[') {
+                return None;
+            }
+            (t.scope.clone()?, t.response.clone())
+        };
+        let book_id = find_language_node(&self.hierarchy, &scope)?;
+        let book = self.hierarchy.get(book_id).cloned()?;
+        let model = self.lang_model(&book);
+        let failures = super::grounding::verify(&model, &response);
+        if failures.is_empty() {
+            return None;
+        }
+        if let Some(t) = self.chat.get_mut(idx) {
+            t.response = super::grounding::mark(&response, &failures);
+        }
+        Some((book.title.clone(), failures))
+    }
+
+    /// LP-F — the `language` commands the companion mirrors, each a call into
+    /// the CLI handler itself (its output captured), shown in the Preview pane.
+    /// `false` when `q` is not one of them.
+    fn run_parity(&mut self, q: &str) -> bool {
+        use crate::cli::language as cli;
+        let q = q.trim();
+        let (cmd, rest) = q.split_once(' ').map(|(c, r)| (c, r.trim())).unwrap_or((q, ""));
+        let args: Vec<String> = rest.split_whitespace().map(str::to_string).collect();
+        let usage = match cmd {
+            "/paradigm" if args.len() < 2 => Some("/paradigm <root> <template> [gloss]"),
+            "/gloss" | "/romanize" if rest.is_empty() => Some("/gloss <text> · /romanize <text>"),
+            "/syllabify" if args.len() != 1 => Some("/syllabify <word>"),
+            "/sentence" if args.len() < 2 => Some("/sentence <subject> <verb> [object]"),
+            "/at" if args.len() < 2 => Some("/at <year | era> <text>"),
+            "/paradigm" | "/gloss" | "/romanize" | "/syllabify" | "/sentence" | "/at" | "/harmony" | "/distribution"
+            | "/sketch" => None,
+            _ => return false,
+        };
+        if let Some(u) = usage {
+            self.status = format!("usage: {u}");
+            return true;
+        }
+        let Some(book) = self.current_language_book().and_then(|id| self.hierarchy.get(id).cloned()) else {
+            self.status = "select a language first".into();
+            return true;
+        };
+        let root = self.layout.root.clone();
+        let lang = book.title.clone();
+        let (text, result) = cli::capture(&self.store, || match cmd {
+            "/paradigm" => cli::paradigm(&root, &lang, &args[0], &args[1], args.get(2).map(String::as_str), false),
+            "/gloss" => cli::gloss_text(&root, &lang, rest, false),
+            "/romanize" => cli::romanize_text(&root, &lang, rest, None, false, false),
+            "/syllabify" => cli::syllabify_word(&root, &lang, &args[0], false),
+            "/sentence" => cli::sentence(
+                &root,
+                &lang,
+                Some(&args[0]),
+                "sg",
+                "3",
+                None,
+                Some(&args[1]),
+                args.get(2).map(String::as_str),
+                "sg",
+                None,
+                "noun",
+                "verb",
+                false,
+                None,
+                false,
+                None,
+                &cli::SentenceMore::default(),
+                false,
+            ),
+            "/at" => cli::language_at(&root, &lang, &args[0], &args[1..].join(" "), None, false),
+            "/harmony" => cli::harmony(&root, &lang, false),
+            "/distribution" => cli::distribution(&root, &lang, false),
+            _ => cli::sketch(&root, &lang, None),
+        });
+        let body = match result {
+            Ok(()) if text.trim().is_empty() => "(nothing to show)".to_string(),
+            Ok(()) => text,
+            Err(e) => format!("{text}✗ {e}"),
+        };
+        self.preview = format!("{q}   · {lang}\n\n{body}");
+        self.right = RightPane::Preview;
+        self.status = format!("{cmd} — in the Preview pane (Tab cycles back to the chat)");
+        true
+    }
+
     /// The multilingual, grounded system prompt. Answers follow the project
     /// language; the RAG block (when present) is the sole source of fact.
-    fn system_prompt(&self, scope: Option<&str>, rag: Option<&str>) -> String {
+    fn system_prompt(&self, scope: Option<&str>, grounding: Option<&str>, rag: Option<&str>) -> String {
         let (plang, _) = crate::prose::resolve_prose_language(None, &self.cfg.language);
         let answer_lang = language_name(&plang);
         let subject = match scope {
@@ -795,6 +927,10 @@ impl LinguisticApp {
              do not invent forms, glosses or rules that it does not support. If you are \
              unsure, say so. Write in {answer_lang}."
         );
+        if let Some(g) = grounding.filter(|g| !g.trim().is_empty()) {
+            s.push_str("\n\n");
+            s.push_str(g.trim_end());
+        }
         if let Some(ctx) = rag {
             if !ctx.trim().is_empty() {
                 s.push_str("\n\n--- Material from the language book ---\n");
@@ -1070,6 +1206,10 @@ impl TuiHost for LinguisticApp {
         if done {
             self.stream_rx = None;
             self.streaming_turn = None;
+            // LP-F — check every form the reply proposes; mark the failures
+            // and send one repair turn (D4), never a repair of a repair.
+            let was_repair = self.repair_turn.take() == Some(idx);
+            let repair = self.verify_turn(idx);
             let mut to_record = None;
             if let Some(turn) = self.chat.get_mut(idx) {
                 turn.streaming = false;
@@ -1095,8 +1235,16 @@ impl TuiHost for LinguisticApp {
             } else {
                 NAV_HINT.to_string()
             };
+            if let Some((language, failures)) = repair {
+                if was_repair {
+                    self.status = format!("{} form(s) still rejected after the repair turn — see ⚠", failures.len());
+                } else {
+                    self.send_query_as(super::grounding::repair_prompt(&language, &failures), true);
+                }
+            }
         }
     }
+
 
     fn render(&self, frame: &mut Frame) {
         let area = frame.area();
@@ -1161,6 +1309,10 @@ impl TuiHost for LinguisticApp {
                         self.run_hypotheses();
                     } else if let Some(hid) = q.strip_prefix("/hcheck ") {
                         self.run_hcheck(hid.trim().to_string());
+                    } else if q.trim_end() == "/rules" || q.starts_with("/rules ") {
+                        self.run_rules(q.trim_end().trim_start_matches("/rules").trim().to_string());
+                    } else if self.run_parity(&q) {
+                        // LP-F — a `language` command, rendered in the Preview pane.
                     } else {
                         self.send_query(q);
                     }
@@ -1366,7 +1518,7 @@ impl LinguisticApp {
         let mut lines: Vec<Line> = Vec::new();
         if self.chat.is_empty() {
             lines.push(Line::from(Span::styled(
-                "Press i to ask; slash: /trace /parse /check /tree /clause /igt · /texts /settrans · /frequency /kwic /coll <word> · /hypotheses /hcheck <id>.",
+                "Press i to ask; slash: /trace /rules /parse /check /tree /clause /igt · /texts /settrans · /frequency /kwic /coll <word> · /hypotheses /hcheck <id>.",
                 Style::default().add_modifier(Modifier::DIM),
             )));
         }
@@ -1429,9 +1581,11 @@ impl LinguisticApp {
             Line::from(""),
             Line::from(Span::styled("  Prompt", Style::default().add_modifier(Modifier::BOLD))),
             Line::from("    i or /            open (Chat pane)   Enter send   Esc leave (text kept)"),
-            Line::from("    /trace <rule>  /parse <w>  /check <w>  /tree …  /clause …  /igt <sentence>"),
+            Line::from("    /trace <rule>  /rules [chain]  /parse <w>  /check <w>  /tree …  /clause …  /igt <s>"),
             Line::from("    /texts  /settrans <name> = <t>  /frequency  /kwic <w>  /coll <w>"),
             Line::from("    /hypotheses  /hcheck <id>     anything else asks the Inner Linguist"),
+            Line::from("    → Preview: /paradigm <root> <tmpl> [gloss]  /gloss <t>  /syllabify <w>  /romanize <t>"),
+            Line::from("      /sentence <subj> <verb> [obj]  /harmony  /distribution  /sketch  /at <year> <text>"),
             Line::from(""),
             Line::from(Span::styled("  Quit", Style::default().add_modifier(Modifier::BOLD))),
             Line::from("    q · Ctrl+Q · Ctrl+C          (Esc never quits)      any key closes this"),

@@ -166,6 +166,59 @@ fn save_probe() {
         check!(on_disk.contains("Dirty across the rename."), "the pending edit reached the renamed file");
         check!(!root.join(&moved_rel).exists(), "the previous path was not recreated ({moved_rel})");
 
+        // ---- 6. a failed Ctrl+S keeps the editor running (3.26 C1) ----------
+        out.push("--- failed Ctrl+S".into());
+        let good_rel = rel(&app);
+        edit(&mut app, "Typed before a failing Ctrl+S.\n");
+        if let Some(d) = app.opened.as_mut() {
+            d.rel_path = "inkhaven.hjson/para.typ".to_string();
+        }
+        let ctrl_s = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
+        let r = app.handle_key(ctrl_s).map_err(|e| e.to_string());
+        check!(matches!(r, Ok(false)), "a failed Ctrl+S does not end the main loop ({r:?})");
+        check!(dirty(&app), "…and the buffer is still dirty");
+        if let Some(d) = app.opened.as_mut() {
+            d.rel_path = good_rel.clone();
+        }
+        check!(app.save_current().is_ok(), "the retry saves");
+
+        // ---- 7. the right pane is never dropped unsaved (3.26 C2–C5) ---------
+        out.push("--- right pane".into());
+        let r = app.load_secondary_paragraph(pid);
+        check!(r.is_err(), "the left pane's paragraph is not pinned again on the right ({r:?})");
+        let r = app.load_secondary_paragraph(other);
+        check!(r.is_ok(), "a second paragraph pins to the right pane ({r:?})");
+        let other_rel = app.secondary.as_ref().map(|d| d.rel_path.clone()).unwrap_or_default();
+        app.split_view = true;
+        app.secondary_focused = true;
+        app.focus = Focus::Editor;
+        app.handle_paste("Pasted on the right.".to_string());
+        check!(
+            app.secondary.as_ref().is_some_and(|d| d.dirty && d.textarea.lines().join("\n").contains("Pasted on the right.")),
+            "a paste with the right pane focused lands in the right pane"
+        );
+        check!(
+            !app.opened.as_ref().is_some_and(|d| d.textarea.lines().join("\n").contains("Pasted on the right.")),
+            "…not in the left one"
+        );
+        app.secondary_focused = false;
+        if let Some(d) = app.secondary.as_mut() {
+            d.rel_path = "inkhaven.hjson/right.typ".to_string();
+        }
+        check!(!app.request_quit(), "quit is refused while the right pane cannot be saved");
+        let r = app.load_secondary_paragraph(other);
+        check!(r.is_err(), "re-pinning over the unsaveable right pane is refused ({r:?})");
+        check!(app.secondary.as_ref().is_some_and(|d| d.dirty), "…and the right pane keeps its edit");
+        app.toggle_split_view();
+        check!(app.secondary.is_some() && app.split_view, "leaving split view keeps the unsaveable right pane open");
+        if let Some(d) = app.secondary.as_mut() {
+            d.rel_path = other_rel.clone();
+        }
+        app.toggle_split_view();
+        check!(app.secondary.is_none() && !app.split_view, "once it can be saved, leaving split view closes it");
+        let on_disk = std::fs::read_to_string(root.join(&other_rel)).unwrap_or_default();
+        check!(on_disk.contains("Pasted on the right."), "the right pane's edit reached its file");
+
         out.push(String::new());
         out.push(format!("PROBLEMS ({})", problems.len()));
         for p in &problems {

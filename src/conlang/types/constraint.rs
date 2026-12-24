@@ -94,3 +94,50 @@ impl<'de> Deserialize<'de> for PhonotacticConstraint {
         PhonotacticConstraint::try_from(raw).map_err(serde::de::Error::custom)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn c(body: &str) -> Result<PhonotacticConstraint, String> {
+        crate::hjson_guard::from_str(body).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn every_kind_deserializes() {
+        assert_eq!(c(r#"{ kind: "max_cluster_size", value: 2 }"#).unwrap(), PhonotacticConstraint::MaxClusterSize(2));
+        assert_eq!(c(r#"{ kind: "max_cluster", value: 3 }"#).unwrap(), PhonotacticConstraint::MaxClusterSize(3));
+        assert_eq!(c(r#"{ kind: "No_Geminates" }"#).unwrap(), PhonotacticConstraint::NoGeminate);
+        assert_eq!(
+            c(r#"{ kind: "forbid_bigram", a: "s", b: "r" }"#).unwrap(),
+            PhonotacticConstraint::ForbidBigram("s".into(), "r".into())
+        );
+        assert_eq!(
+            c(r#"{ kind: "forbid_in_onset", classes: ["N"] }"#).unwrap(),
+            PhonotacticConstraint::ForbidInOnset(vec!["N".into()])
+        );
+        assert_eq!(
+            c(r#"{ kind: "forbid_in_coda", classes: ["S", "F"] }"#).unwrap(),
+            PhonotacticConstraint::ForbidInCoda(vec!["S".into(), "F".into()])
+        );
+        assert_eq!(c(r#"{ kind: "sonority" }"#).unwrap(), PhonotacticConstraint::SonoritySequencing);
+    }
+
+    #[test]
+    fn a_missing_field_fails_and_an_unknown_kind_is_kept() {
+        assert!(c(r#"{ kind: "max_cluster_size" }"#).unwrap_err().contains("needs `value`"));
+        assert!(c(r#"{ kind: "forbid_bigram", a: "s" }"#).unwrap_err().contains("needs `b`"));
+        assert!(c(r#"{ kind: "forbid_in_coda" }"#).unwrap_err().contains("needs `classes`"));
+        assert_eq!(c(r#"{ kind: "vowel_harmony" }"#).unwrap(), PhonotacticConstraint::Unknown("vowel_harmony".into()));
+    }
+
+    #[test]
+    fn only_the_syllable_constraints_need_syllables() {
+        assert!(PhonotacticConstraint::SonoritySequencing.needs_syllables());
+        assert!(PhonotacticConstraint::ForbidInOnset(vec![]).needs_syllables());
+        assert!(PhonotacticConstraint::ForbidInCoda(vec![]).needs_syllables());
+        assert!(!PhonotacticConstraint::NoGeminate.needs_syllables());
+        assert!(!PhonotacticConstraint::MaxClusterSize(2).needs_syllables());
+        assert!(!PhonotacticConstraint::ForbidBigram("a".into(), "b".into()).needs_syllables());
+    }
+}

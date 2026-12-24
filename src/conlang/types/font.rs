@@ -68,7 +68,7 @@ impl FontConfig {
             font: Option<FontConfig>,
         }
         let block = crate::language_entry::extract_hjson_block(body).unwrap_or(body);
-        match serde_hjson::from_str::<Wrapper>(block) {
+        match crate::hjson_guard::from_str::<Wrapper>(block) {
             Ok(Wrapper { font: Some(font) }) => Ok(Some(font)),
             Ok(_) => Ok(None),
             Err(e) => Err(format!("font HJSON parse failed: {e}")),

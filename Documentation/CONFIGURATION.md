@@ -108,12 +108,24 @@ preference. A few keys change what Inkhaven will *do* on your machine, and an
 | `llm.providers.<name>.api_key_env` | choose which environment secret is sent as the API key |
 | `docs.verify.runners` | shell commands run by `inkhaven docs verify` |
 | `editor.tts.binary_path`, `editor.tts.play_command` | the executables spawned for speech |
-| `artefacts_directory`, `backup.out_dir` (absolute values only) | a directory outside the project that builds recreate or backups fill |
+| `docs.verify.extensions` | temp-file extensions pasted into the docs-verify shell command |
+| `research.web.api_key_env` | choose which environment secret is sent to the web-search API |
+| `artefacts_directory`, `backup.out_dir` (any non-default value) | a directory that builds wipe and recreate, or that backups fill and prune |
 
-A project is **trusted** when `<project>/.inkhaven/trust` exists and contains
-the line `trust` — the same marker the Bund script gate has read since 1.2.15.
-`inkhaven trust --grant` writes it, `inkhaven trust --revoke` removes it, and
-`inkhaven trust` alone reports the state and lists what is being ignored.
+A project is **trusted** when you have granted it with `inkhaven trust --grant`.
+The grant is recorded in your own `~/.config/inkhaven/trusted-projects.json`
+(keyed by the project's real path), never inside the project: since 3.26 a
+`<project>/.inkhaven/trust` file is ignored, because a cloned repository, a zip
+or a restored backup could ship it already set — `inkhaven trust` tells you
+when it finds one. The same answer gates Bund script auto-load.
+`inkhaven trust --revoke` removes the grant, and `inkhaven trust` alone reports
+the state and lists what is being ignored.
+
+Whatever the trust, a build directory is never one that holds the project, the
+project root itself, or a path inside its `books/`, `vectors/`, `.inkhaven/`,
+`.git/` or database files, and a relative one may not lead outside the project
+through a symlink; such a value falls back to the default directory, and
+`assemble` refuses to clear a directory that fails the same check.
 
 Until then the loader **drops** those keys from the project layer before the
 merge, logs them under `inkhaven::security`, shows them in the Output pane at
@@ -1329,9 +1341,10 @@ paragraphs at project open.  Default `"ask"`.
 Three values:
 
 * **`"ask"`** (default) — scripts run only when
-  `<project>/.inkhaven/trust` exists and contains
-  the marker line `trust`.  Without that file the
-  scripts are skipped and a warning lands in
+  the project was granted with `inkhaven trust
+  --grant` (recorded in your own config dir, not
+  in the project).  Otherwise the scripts are
+  skipped and a warning lands in
   `.inkhaven.log`.
 * **`"trust"`** — scripts run unconditionally.
   Use only on projects you authored or audited.
@@ -1602,7 +1615,7 @@ to string) becomes the expansion.
 * 3.23 — a `bund:` snippet is a program that
   arrives through the project's
   `inkhaven.hjson`, so in a project without
-  `.inkhaven/trust` (and no
+  a trust grant (and no
   `scripting.trust_decision: "trust"`) it is
   not evaluated at all: the trigger text stays
   in the buffer and the status line says
@@ -3202,7 +3215,7 @@ docs: {
 | ----- | ---- | ------- | ----------- |
 | `verify.enabled` | bool | `false` | Master switch — nothing runs unless `true`. |
 | `verify.timeout_seconds` | u64 | `30` | Per-block wall-clock cap in seconds. |
-| `verify.runners` | map<lang, string> | `{}` | language → shell command. `{file}` is the temp file holding the block's code, `{dir}` its parent; run via `sh -c`. A language runs only if named here AND the fence carries the `verify` flag. |
+| `verify.runners` | map<lang, string> | `{}` | language → shell command. `{file}` is the temp file holding the block's code, `{dir}` its parent, both inserted single-quoted (don't quote them again); run via `sh -c`. A language runs only if named here AND the fence carries the `verify` flag. |
 | `verify.extensions` | map<lang, string> | seeded (`rust`→`rs`, `python`→`py`, `bash`/`sh`→`sh`, `go`, `javascript`, `typescript`, `c`, `cpp`/`c++`, `java`, `ruby`, `toml`, `json`, `yaml`, `html`) | language → temp-file extension; overridable. Unknown languages fall back to `.txt`. |
 | `variables` | map<string, string> | `{}` | TDOC-3 `{{key}}` substitutions applied at assembly across every export. |
 | `index.from_glossary` | bool | `true` | Include every Glossary canonical term (synonyms become `see`-refs). |
@@ -3516,20 +3529,24 @@ rigor: {
 ORACLE (1.7.9+) — the conlang well-formedness Oracle (`oracle:` block). On
 save, the phonotactic guardian checks the conlang words in the saved
 paragraph — words that segment fully into a language's inventory but aren't
-listed — and flags any that break that language's phonotactics. Zero-AI,
+listed — and flags any that break that language's phonotactics. Since 3.26
+(LP-C) it also flags a word whose listed root no paradigm cell inflects that
+way (a `conlang_form` row, with the nearest valid form). Zero-AI,
 deterministic, never edits prose.
 
 ```hjson
 oracle: {
   enabled: true
   on_save: true
+  prose_agreement: false
 }
 ```
 
 | Field | Type | Default | Description |
 | ----- | ---- | ------- | ----------- |
 | `enabled` | bool | `true` | Master switch — `false` gates the on-save scan entirely. |
-| `on_save` | bool | `true` | Run the phonotactic guardian when a paragraph is saved. |
+| `on_save` | bool | `true` | Run the phonotactic and form checks when a paragraph is saved. |
+| `prose_agreement` | bool | `false` | 3.26 LP-D — inside a `#lang("…")[…]` span, check adjacent head–dependent pairs against the language's agreement rules. Off by default because prose word order is free. |
 
 ### `sound`
 

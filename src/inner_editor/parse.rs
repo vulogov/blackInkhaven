@@ -7,6 +7,14 @@
 
 use super::types::{EditorCategory, EditorFinding, EditorSeverity};
 
+/// 3.26 (audit C7) — does `raw` hold a JSON array at all?  An empty array
+/// is a real "no findings"; prose or a truncated array is not, and must not
+/// replace the stored findings with nothing.
+pub fn is_findings_array(raw: &str) -> bool {
+    extract_json_array(raw)
+        .is_some_and(|j| serde_json::from_str::<Vec<serde_json::Value>>(&j).is_ok())
+}
+
 /// Parse the raw LLM response, keeping only findings whose category is in
 /// `active` (the tuning's whitelist).
 pub fn parse_findings(raw: &str, active: &[EditorCategory]) -> Vec<EditorFinding> {
@@ -141,6 +149,11 @@ mod tests {
     #[test]
     fn empty_or_garbage_yields_nothing() {
         assert!(parse_findings("[]", &ALL).is_empty());
+        // 3.26 (audit C7): an empty array is an answer; prose or a cut-off array is not.
+        assert!(is_findings_array("[]"));
+        assert!(is_findings_array("Here you go:\n```json\n[{\"a\":1}]\n```"));
+        assert!(!is_findings_array("The paragraph reads well."));
+        assert!(!is_findings_array("[{\"category\": \"pacing\", \"note\": \"cut of"));
         assert!(parse_findings("no json here", &ALL).is_empty());
         assert!(parse_findings("[ broken", &ALL).is_empty());
     }
