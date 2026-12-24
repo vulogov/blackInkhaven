@@ -442,7 +442,17 @@ impl SourcesIndex {
         ix
     }
 
-    fn insert(&mut self, e: &BibEntry) {
+    /// 3.26 (audit C16) — is a work with this DOI already in the Sources book?
+    pub(super) fn has_doi(&self, doi: &str) -> bool {
+        self.by_doi.contains_key(&doi.trim().to_lowercase())
+    }
+
+    /// The (lowercased) title of the entry holding this cite key, if any.
+    pub(super) fn title_of_key(&self, key: &str) -> Option<&str> {
+        self.by_key.get(&key.trim().to_lowercase()).map(String::as_str)
+    }
+
+    pub(super) fn insert(&mut self, e: &BibEntry) {
         if let Some(d) = e.doi.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
             self.by_doi.insert(d.to_lowercase(), e.key.clone());
         }

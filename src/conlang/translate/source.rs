@@ -422,6 +422,11 @@ impl SourceAnalyzer for English {
     fn nouns(&self, tok: &str) -> Vec<NounForm> {
         let (lemma, plural) = english::depluralize(tok);
         let mut out = vec![NounForm { lemma: lemma.clone(), plural, case: None }];
+        // 3.26 (audit C12) — `-ses` / `-zes` is also `-se` / `-ze` + `s`:
+        // `houses` → `house` (not only `hous`), `sizes` → `size`.
+        if let Some(stem) = tok.strip_suffix('s').filter(|st| st.ends_with('e') && *st != lemma && st.chars().count() >= 3) {
+            out.push(NounForm { lemma: stem.to_string(), plural: true, case: None });
+        }
         if lemma != tok {
             out.push(NounForm { lemma: tok.to_string(), plural: false, case: None });
         }
@@ -464,6 +469,10 @@ impl SourceAnalyzer for English {
         let lemma = english::delemmatize_verb(tok);
         if lemma != tok {
             add(lemma, Some("prs"), Some("3"), false, &mut out);
+        }
+        // 3.26 (audit C12) — `rises` / `uses` are `rise` / `use` + `s`.
+        if let Some(stem) = tok.strip_suffix("es") {
+            add(format!("{stem}e"), Some("prs"), Some("3"), false, &mut out);
         }
         add(tok.to_string(), Some("prs"), None, false, &mut out);
         out
@@ -1589,6 +1598,17 @@ pub fn analyze(lang: SourceLang, idx: &GlossIndex, text: &str) -> SrcSentence {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn se_and_ze_plurals_and_verbs_reach_their_lemma() {
+        // 3.26 (audit C12)
+        let n: Vec<String> = English.nouns("houses").into_iter().map(|f| f.lemma).collect();
+        assert!(n.contains(&"house".to_string()), "{n:?}");
+        let n: Vec<String> = English.nouns("boxes").into_iter().map(|f| f.lemma).collect();
+        assert!(n.contains(&"box".to_string()), "{n:?}");
+        let v: Vec<String> = English.verbs("rises").into_iter().map(|f| f.lemma).collect();
+        assert!(v.contains(&"rise".to_string()), "{v:?}");
+    }
     use crate::language_entry::DictionaryEntry;
 
     fn idx(entries: &[(&str, &str, &str)]) -> GlossIndex {

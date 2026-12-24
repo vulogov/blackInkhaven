@@ -45,20 +45,11 @@ pub enum Mapping {
 /// across the supported working languages — the same reduction the gap finder
 /// uses, so the two agree on what "covers" a concept.
 fn content_tokens(s: &str) -> Vec<String> {
-    s.split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .map(|w| w.to_lowercase())
-        .filter(|w| !is_stopword(w))
-        .collect()
-}
-
-fn is_stopword(t: &str) -> bool {
-    matches!(
-        t,
-        "to" | "the" | "a" | "an"                       // english
-            | "le" | "la" | "les" | "un" | "une" | "des" | "du" | "de" // french
-            | "der" | "die" | "das" | "ein" | "eine"    // german
-            | "el" | "los" | "las" | "una" | "unos" | "unas" // spanish
+    crate::conlang::gaps::content_reduce(
+        s.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(|w| w.to_lowercase())
+            .collect(),
     )
 }
 
@@ -165,6 +156,14 @@ pub const QUESTION_GLOSSES: &[&str] = &["q", "interrogative", "question", "wheth
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_gloss_made_only_of_foreign_stopwords_is_still_indexed() {
+        // 3.26 (audit C13) — "to die": `die` is a German article.
+        let e = DictionaryEntry { word: "mor".into(), pos: "v".into(), translation: "to die".into(), ..Default::default() };
+        let idx = GlossIndex::build(&[e]);
+        assert_eq!(idx.map("die", PosHint::Verb), Mapping::Found { word: "mor".into(), pos: "v".into() });
+    }
 
     fn entry(word: &str, pos: &str, translation: &str) -> DictionaryEntry {
         DictionaryEntry {

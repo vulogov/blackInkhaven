@@ -7554,8 +7554,9 @@ pub(crate) fn import_bibtex(cfg: &Config, store: &Store, p: &std::path::Path) ->
     let entries = crate::sources::parse_bibtex(&text);
     let total = entries.len();
     let mut added = 0usize;
+    let mut ix = super::zotero::SourcesIndex::load(store);
     for entry in &entries {
-        if add_bibentry(store, cfg, entry).unwrap_or(false) {
+        if add_bibentry_in(store, cfg, entry, &mut ix).unwrap_or(false) {
             added += 1;
         }
     }
@@ -7569,8 +7570,9 @@ pub(crate) fn import_csl_json(cfg: &Config, store: &Store, p: &std::path::Path) 
     let entries = parse_csl_json(&text)?;
     let total = entries.len();
     let mut added = 0usize;
+    let mut ix = super::zotero::SourcesIndex::load(store);
     for entry in &entries {
-        if add_bibentry(store, cfg, entry).unwrap_or(false) {
+        if add_bibentry_in(store, cfg, entry, &mut ix).unwrap_or(false) {
             added += 1;
         }
     }
@@ -7661,10 +7663,43 @@ pub(crate) fn add_bibentry(
     cfg: &Config,
     entry: &crate::sources::BibEntry,
 ) -> anyhow::Result<bool> {
+    let mut ix = super::zotero::SourcesIndex::load(store);
+    add_bibentry_in(store, cfg, entry, &mut ix)
+}
+
+/// [`add_bibentry`] against an index the caller holds — a batch import loads
+/// it once (audit P4) instead of once per entry.
+///
+/// 3.26 (audit C16) — dedup across the **whole** Sources book: a work whose
+/// DOI is already there is not added again (whatever its key or chapter);
+/// a key already taken by a *different* work gets a letter suffix
+/// (`smith2020b`) instead of being reported as present.
+pub(crate) fn add_bibentry_in(
+    store: &Store,
+    cfg: &Config,
+    entry: &crate::sources::BibEntry,
+    ix: &mut super::zotero::SourcesIndex,
+) -> anyhow::Result<bool> {
     use crate::store::{InsertPosition, NodeKind};
     if !entry.is_valid() {
         return Ok(false);
     }
+    if entry.doi.as_deref().is_some_and(|d| !d.trim().is_empty() && ix.has_doi(d)) {
+        return Ok(false);
+    }
+    let title_lc = entry.title.trim().to_lowercase();
+    let mut entry = entry.clone();
+    if let Some(existing) = ix.title_of_key(&entry.key) {
+        if existing == title_lc {
+            return Ok(false); // the same work under the same key
+        }
+        let base = entry.key.clone();
+        let Some(free) = ('b'..='z').map(|c| format!("{base}{c}")).find(|k| ix.title_of_key(k).is_none()) else {
+            return Ok(false);
+        };
+        entry.key = free;
+    }
+    let entry = &entry;
     let hier = crate::store::hierarchy::Hierarchy::load(store)?;
     let book = hier
         .iter()
@@ -7673,21 +7708,23 @@ pub(crate) fn add_bibentry(
         })
         .ok_or_else(|| anyhow::anyhow!("Sources book missing"))?
         .clone();
-    let chapter = match hier
+    let (chapter, created) = match hier
         .children_of(Some(book.id))
         .into_iter()
         .find(|n| n.kind == NodeKind::Chapter && n.title.eq_ignore_ascii_case("Research"))
         .cloned()
     {
-        Some(c) => c,
-        None => store.create_node(cfg, &hier, NodeKind::Chapter, "Research", Some(&book), None, InsertPosition::End)?,
+        Some(c) => (c, false),
+        None => (store.create_node(cfg, &hier, NodeKind::Chapter, "Research", Some(&book), None, InsertPosition::End)?, true),
     };
-    // Dedup by cite key (case-insensitive) within the chapter.
+    // A paragraph titled with the key (an entry whose body did not parse) is
+    // still a collision in this chapter.
     let key_lc = entry.key.to_lowercase();
     if hier.children_of(Some(chapter.id)).into_iter().any(|n| n.title.to_lowercase() == key_lc) {
         return Ok(false);
     }
-    let hier = crate::store::hierarchy::Hierarchy::load(store)?;
+    // Reload only when the chapter was just created (audit P4).
+    let hier = if created { crate::store::hierarchy::Hierarchy::load(store)? } else { hier };
     let mut node =
         store.create_node(cfg, &hier, NodeKind::Paragraph, &entry.key, Some(&chapter), None, InsertPosition::End)?;
     node.content_type = Some("hjson".to_string());
@@ -7699,6 +7736,7 @@ pub(crate) fn add_bibentry(
             .with_context(|| format!("write citation {}", entry.key))?;
     }
     store.update_paragraph_content(&mut node, body.as_bytes())?;
+    ix.insert(entry);
     Ok(true)
 }
 

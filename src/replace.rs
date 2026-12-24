@@ -333,18 +333,40 @@ pub fn apply_project(
         let Some(rel) = node.file.clone() else {
             continue;
         };
+        // 3.26 (audit C10) — a failure part-way says how much was already
+        // applied, and a store failure puts the file back, so file and store
+        // never disagree about a paragraph.
+        let partial = |report: &ApplyReport, what: String| {
+            if report.paragraphs == 0 {
+                format!("{what} — nothing applied")
+            } else {
+                format!(
+                    "{what} — stopped after {} paragraph(s) / {} occurrence(s) were already replaced \
+                     (each has a pre-replace snapshot)",
+                    report.paragraphs, report.occurrences
+                )
+            }
+        };
         let new_body = apply(&pm.body, &pm.hits);
         store
             .create_snapshot_annotated(node, pm.body.as_bytes(), annotation)
-            .map_err(|e| format!("snapshot `{}`: {e}", pm.title))?;
+            .map_err(|e| partial(&report, format!("snapshot `{}`: {e}", pm.title)))?;
         report.snapshots += 1;
         let abs = store.project_root().join(&rel);
         crate::io_atomic::write(&abs, new_body.as_bytes())
-            .map_err(|e| format!("write `{}`: {e}", abs.display()))?;
+            .map_err(|e| partial(&report, format!("write `{}`: {e}", abs.display())))?;
         let mut node_mut = node.clone();
-        store
-            .update_paragraph_content(&mut node_mut, new_body.as_bytes())
-            .map_err(|e| format!("update `{}`: {e}", pm.title))?;
+        if let Err(e) = store.update_paragraph_content(&mut node_mut, new_body.as_bytes()) {
+            let restored = crate::io_atomic::write(&abs, pm.body.as_bytes()).is_ok();
+            return Err(partial(
+                &report,
+                format!(
+                    "update `{}`: {e}{}",
+                    pm.title,
+                    if restored { " (its file was put back)" } else { " (its file could not be put back)" }
+                ),
+            ));
+        }
         report.paragraphs += 1;
         report.occurrences += pm.hits.len();
     }
@@ -399,8 +421,22 @@ fn build_regex(pattern: &str, opts: ReplaceOpts) -> Result<regex::Regex, Replace
     } else {
         regex::escape(pattern)
     };
+    // 3.26 (audit C9) — `\b` only on a side whose edge character is a word
+    // character: `\b` next to `.` / `(` / `—` demands a word on the far side,
+    // so `Mr.` or `(aside)` never matched in whole-word mode (the default).
+    // A regex's edges are unknown, so it keeps both.
     let body = if opts.word_boundary {
-        format!(r"\b(?:{body})\b")
+        let is_word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+        let (lead, trail) = if opts.regex {
+            (true, true)
+        } else {
+            (is_word(pattern.chars().next()), is_word(pattern.chars().next_back()))
+        };
+        format!(
+            "{}(?:{body}){}",
+            if lead { r"\b" } else { "" },
+            if trail { r"\b" } else { "" }
+        )
     } else {
         body
     };
@@ -445,6 +481,17 @@ mod tests {
         assert_eq!(hits[0].replacement, "Anna");
         assert_eq!((hits[0].start, hits[0].end), (0, 4));
         assert_eq!((hits[0].line, hits[0].col), (1, 1));
+    }
+
+    #[test]
+    fn whole_word_matches_patterns_with_punctuation_edges() {
+        // 3.26 (audit C9)
+        let o = opts(false, true, false);
+        assert_eq!(find_matches("Mr. Smith and Mr. Jones", "Mr.", "Mister", o).unwrap().len(), 2);
+        assert_eq!(find_matches("he said (aside) twice", "(aside)", "", o).unwrap().len(), 1);
+        assert_eq!(find_matches("O'Brien", "O'", "", o).unwrap().len(), 1);
+        // A word edge still needs its boundary: no match inside "Mrs."
+        assert!(find_matches("aMr. x", "Mr.", "", o).unwrap().is_empty());
     }
 
     #[test]

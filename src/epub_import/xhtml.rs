@@ -50,6 +50,7 @@ pub fn xhtml_to_typst(xhtml: &str) -> String {
     let mut table_rows: Vec<Vec<String>> = Vec::new();
     let mut cur_row: Vec<String> = Vec::new();
     let mut cell: Option<String> = None;
+    let mut emph = Emphasis::default();
 
     loop {
         match reader.read_event_into(&mut buf) {
@@ -88,8 +89,8 @@ pub fn xhtml_to_typst(xhtml: &str) -> String {
                         flush_block(&mut blocks, &mut quote_buf, quote_depth, &mut line);
                         quote_depth += 1;
                     }
-                    "em" | "i" => push_inline(&mut cell, table_depth, &mut line, '_'),
-                    "strong" | "" => push_inline(&mut cell, table_depth, &mut line, '*'),
+                    "em" | "i" => emph.open(&mut cell, table_depth, &mut line, '_'),
+                    "strong" | "b" | "" => emph.open(&mut cell, table_depth, &mut line, '*'),
                     // Inline footnote reference → rebuild the note here.
                     "a" if is_noteref(&e) => {
                         if let Some(body) = attr(&e, "href")
@@ -98,7 +99,11 @@ pub fn xhtml_to_typst(xhtml: &str) -> String {
                         {
                             // Guard the content brackets so a `]` in the body
                             // can't close the `#footnote[…]` early.
-                            let safe = body.replace('[', "\\[").replace(']', "\\]");
+                            // 3.26 (audit C17) — the body's text is already
+                            // escaped (`escape_typst` covers `[` / `]`); a
+                            // second pass made `\\[`, a literal backslash
+                            // plus a live bracket.
+                            let safe = body.clone();
                             push_inline_str(
                                 &mut cell,
                                 table_depth,
@@ -173,8 +178,7 @@ pub fn xhtml_to_typst(xhtml: &str) -> String {
                             }
                         }
                     }
-                    "em" | "i" => push_inline(&mut cell, table_depth, &mut line, '_'),
-                    "strong" | "" => push_inline(&mut cell, table_depth, &mut line, '*'),
+                    "em" | "i" | "strong" | "b" | "" => emph.close(&mut cell, table_depth, &mut line),
                     "a" if in_noteref => in_noteref = false,
                     "ul" | "ol" => {
                         list_stack.pop();
@@ -210,13 +214,17 @@ pub fn xhtml_to_typst(xhtml: &str) -> String {
             Ok(Event::Text(t)) => {
                 // Suppress footnote-section text and the noteref's marker digit.
                 if !in_head && fn_suppress == 0 && !in_noteref {
-                    push_text(&mut cell, table_depth, &mut line, &escape_typst(&crate::xml_text::text(&t)));
+                    let esc = escape_typst(&crate::xml_text::text(&t));
+                    emph.before_text(&mut cell, table_depth, &mut line, &esc);
+                    push_text(&mut cell, table_depth, &mut line, &esc);
                 }
             }
             // quick-xml 0.42 reports `&amp;` and friends as their own events.
             Ok(Event::GeneralRef(r)) => {
                 if !in_head && fn_suppress == 0 && !in_noteref {
-                    push_text(&mut cell, table_depth, &mut line, &escape_typst(&crate::xml_text::general_ref(&r)));
+                    let esc = escape_typst(&crate::xml_text::general_ref(&r));
+                    emph.before_text(&mut cell, table_depth, &mut line, &esc);
+                    push_text(&mut cell, table_depth, &mut line, &esc);
                 }
             }
             Ok(Event::Eof) => break,
@@ -238,6 +246,90 @@ pub fn xhtml_to_typst(xhtml: &str) -> String {
         blocks.push(tbl);
     }
     blocks.join("\n\n")
+}
+
+/// 3.26 (audit C17) — emphasis that touches a letter.  Typst reads a bare
+/// `_` / `*` between two letters as text, so `<b>T</b>he` (a drop cap) or
+/// `un<em>believ</em>able` left an unclosed delimiter and the build failed.
+/// An opener right after a letter is written as `#emph[` / `#strong[`; a
+/// delimiter pair whose closer turns out to be followed by a letter is
+/// rewritten into that form when the next text arrives.
+#[derive(Default)]
+struct Emphasis {
+    /// Open runs: (delimiter, written as a function?, byte index of the opener).
+    open: Vec<(char, bool, usize)>,
+    /// The last delimiter pair closed: (delimiter, opener index, closer index).
+    last_closed: Option<(char, usize, usize)>,
+}
+
+/// `- x`, `+ x`, `= x`, `/ x` or `12. x` at a block start.
+fn starts_with_block_marker(t: &str) -> bool {
+    let mut c = t.chars();
+    match c.next() {
+        Some('-' | '+' | '=' | '/') => c.next().is_some_and(char::is_whitespace),
+        Some(d) if d.is_ascii_digit() => {
+            let rest = t.trim_start_matches(|x: char| x.is_ascii_digit());
+            rest.starts_with(". ") || rest == "."
+        }
+        _ => false,
+    }
+}
+
+fn emph_fn(ch: char) -> &'static str {
+    if ch == '*' { "#strong[" } else { "#emph[" }
+}
+
+fn sink<'a>(cell: &'a mut Option<String>, table_depth: usize, line: &'a mut String) -> Option<&'a mut String> {
+    match cell.as_mut() {
+        Some(c) => Some(c),
+        None if table_depth == 0 => Some(line),
+        None => None,
+    }
+}
+
+impl Emphasis {
+    fn open(&mut self, cell: &mut Option<String>, table_depth: usize, line: &mut String, ch: char) {
+        let Some(b) = sink(cell, table_depth, line) else { return };
+        if b.chars().next_back().is_some_and(char::is_alphanumeric) {
+            b.push_str(emph_fn(ch));
+            self.open.push((ch, true, 0));
+        } else {
+            b.push(ch);
+            self.open.push((ch, false, b.len() - 1));
+        }
+    }
+
+    fn close(&mut self, cell: &mut Option<String>, table_depth: usize, line: &mut String) {
+        let Some((ch, func, at)) = self.open.pop() else { return };
+        let Some(b) = sink(cell, table_depth, line) else { return };
+        if func {
+            b.push(']');
+        } else {
+            b.push(ch);
+            self.last_closed = Some((ch, at, b.len() - 1));
+        }
+    }
+
+    fn before_text(&mut self, cell: &mut Option<String>, table_depth: usize, line: &mut String, next: &str) {
+        // 3.26 (audit C17) — text that opens a block with `- `, `+ `, `= `,
+        // `/ ` or `12. ` would become a list, heading or term: escape it.
+        if let Some(b) = sink(cell, table_depth, line) {
+            if b.trim().is_empty() && starts_with_block_marker(next.trim_start()) {
+                b.push('\\');
+            }
+        }
+        let Some((ch, open, close)) = self.last_closed.take() else { return };
+        if !next.chars().next().is_some_and(char::is_alphanumeric) {
+            return;
+        }
+        let Some(b) = sink(cell, table_depth, line) else { return };
+        let bytes = b.as_bytes();
+        // Only if nothing was written since, and both delimiters are still ours.
+        if close + 1 == b.len() && open < close && bytes[open] == ch as u8 && bytes[close] == ch as u8 {
+            b.replace_range(close..=close, "]");
+            b.replace_range(open..=open, emph_fn(ch));
+        }
+    }
 }
 
 /// Append inline `ch` to the active sink: the open table cell if any, else the
@@ -402,9 +494,10 @@ fn collect_footnotes(xhtml: &str) -> std::collections::BTreeMap<String, String> 
                     {
                         skip_inline += 1;
                     } else if name == "em" || name == "i" {
-                        body.push('_');
-                    } else if name == "strong" || name == "" {
-                        body.push('*');
+                        // 3.26 (audit C17) — function form: safe inside a word.
+                        body.push_str("#emph[");
+                    } else if name == "strong" || name == "b" || name == "" {
+                        body.push_str("#strong[");
                     }
                 }
             }
@@ -423,8 +516,7 @@ fn collect_footnotes(xhtml: &str) -> std::collections::BTreeMap<String, String> 
                         }
                     }
                     "sup" | "a" => skip_inline = skip_inline.saturating_sub(1),
-                    "em" | "i" => body.push('_'),
-                    "strong" | "" => body.push('*'),
+                    "em" | "i" | "strong" | "b" | "" => body.push(']'),
                     _ => {}
                 }
             }
@@ -450,6 +542,23 @@ fn collect_footnotes(xhtml: &str) -> std::collections::BTreeMap<String, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn emphasis_touching_a_letter_becomes_a_function() {
+        // 3.26 (audit C17)
+        let typ = xhtml_to_typst("<body><p><strong>T</strong>he road, un<em>believ</em>able, was <em>long</em>.</p></body>");
+        assert!(typ.contains("#strong[T]he road"), "{typ}");
+        assert!(typ.contains("un#emph[believ]able"), "{typ}");
+        assert!(typ.contains("was _long_."), "{typ}");
+    }
+
+    #[test]
+    fn footnote_brackets_are_escaped_once() {
+        // 3.26 (audit C17)
+        let x = "<body><p>Bell<a epub:type=\"noteref\" href=\"#fn-1\"><sup>1</sup></a>.</p><section epub:type=\"footnotes\"><aside epub:type=\"footnote\" id=\"fn-1\"><p>see [1]</p></aside></section></body>";
+        let typ = xhtml_to_typst(x);
+        assert!(typ.contains("#footnote[see \\[1\\]]"), "{typ}");
+    }
 
     #[test]
     fn urls_and_brackets_are_escaped_for_typst() {

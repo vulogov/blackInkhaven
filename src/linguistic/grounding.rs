@@ -193,21 +193,42 @@ pub(crate) fn verify(model: &LanguageModel, reply: &str) -> Vec<Failure> {
 
 /// `reply` with `⚠ not a valid form: …` after the first occurrence of each
 /// failing form (past any closing marker).
+/// Byte length of the prefix of `hay` whose lowercase is exactly
+/// `needle_lower`, or `None`.
+fn ci_prefix_len(hay: &str, needle_lower: &str) -> Option<usize> {
+    let mut lowered = String::new();
+    for (i, c) in hay.char_indices() {
+        lowered.extend(c.to_lowercase());
+        if lowered.len() >= needle_lower.len() {
+            return (lowered == needle_lower).then_some(i + c.len_utf8());
+        }
+        if !needle_lower.starts_with(lowered.as_str()) {
+            return None;
+        }
+    }
+    None
+}
+
 pub(crate) fn mark(reply: &str, failures: &[Failure]) -> String {
     let mut s = reply.to_string();
     for f in failures {
-        let lower = s.to_lowercase();
+        // 3.26 (audit C11) — match case-insensitively on the ORIGINAL string's
+        // char boundaries: offsets found in `s.to_lowercase()` were used on
+        // `s`, and lowercasing changes byte length (`İ`, `ẞ`, `K`), so
+        // `s[end..]` could split a character and panic.
         let w = f.word.to_lowercase();
-        let mut from = 0;
+        if w.is_empty() {
+            continue;
+        }
         let mut at = None;
-        while let Some(i) = lower[from..].find(&w).map(|i| i + from) {
-            let before = lower[..i].chars().next_back();
-            let after = lower[i + w.len()..].chars().next();
+        for (i, _) in s.char_indices() {
+            let Some(len) = ci_prefix_len(&s[i..], &w) else { continue };
+            let before = s[..i].chars().next_back();
+            let after = s[i + len..].chars().next();
             if !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric) {
-                at = Some(i + w.len());
+                at = Some(i + len);
                 break;
             }
-            from = i + w.len();
         }
         let Some(mut end) = at else { continue };
         while let Some(c) = s[end..].chars().next().filter(|c| matches!(c, '*' | '_' | '`')) {
@@ -239,6 +260,16 @@ mod tests {
             assert!(t.contains(w), "{w}: {t:?}");
         }
         assert!(!t.contains("plural"));
+    }
+
+    #[test]
+    fn mark_survives_case_folds_that_change_byte_length() {
+        // 3.26 (audit C11) — `İ` lowercases to 3 bytes, `K` (Kelvin) to 1.
+        let f = vec![Failure { word: "kata".into(), finding: "x".into() }];
+        let out = mark("İİ *kata*— and KATA", &f);
+        assert!(out.starts_with("İİ *kata* ⚠ not a valid form: x—"), "{out}");
+        let out = mark("\u{212A}ata", &f);
+        assert!(out.contains("⚠"), "{out}");
     }
 
     #[test]

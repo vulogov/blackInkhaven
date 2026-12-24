@@ -167,6 +167,40 @@ pub(crate) struct Span {
     pub emphasis: Emphasis,
 }
 
+/// 3.26 (audit C18) — Typst source escapes a literal with `\` (`\$5`,
+/// `\*not bold\*`). Exporters that read the source as prose must neither
+/// show the backslash nor take `\*` for an emphasis delimiter: each escaped
+/// ASCII punctuation mark is swapped for a Private Use placeholder before
+/// parsing ([`protect_escapes`]) and restored as the bare mark afterwards
+/// ([`restore_escapes`]).
+pub(crate) fn protect_escapes(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if let Some(&n) = chars.peek() {
+                if n.is_ascii_punctuation() {
+                    chars.next();
+                    out.push(char::from_u32(0xE000 + n as u32).unwrap_or(n));
+                    continue;
+                }
+            }
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The inverse of [`protect_escapes`]: placeholders back to the bare mark.
+pub(crate) fn restore_escapes(s: &str) -> String {
+    s.chars()
+        .map(|c| match c as u32 {
+            v @ 0xE021..=0xE07E => char::from_u32(v - 0xE000).unwrap_or(c),
+            _ => c,
+        })
+        .collect()
+}
+
 /// Split prose into emphasis spans on balanced `*bold*` / `_italic_` runs (flat,
 /// non-nested — the common fiction case). An unbalanced or empty delimiter is
 /// kept as literal text. Shared by the docx exporter (→ `<w:b>`/`<w:i>` runs) and
@@ -247,8 +281,8 @@ fn escape_typst_prose(s: &str) -> String {
 /// The emphasis-only half of [`escape_typst_prose`] (no footnote handling).
 fn escape_prose_span(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 8);
-    for span in parse_emphasis(s) {
-        let inner = escape_typst(&span.text);
+    for span in parse_emphasis(&protect_escapes(s)) {
+        let inner = escape_typst(&restore_escapes(&span.text));
         match span.emphasis {
             Emphasis::Bold => {
                 out.push('*');
@@ -370,6 +404,18 @@ mod tests {
         assert_eq!(super::flatten_prose(body), "The road north.\nStill prose.");
     }
     use super::*;
+
+    #[test]
+    fn typst_escapes_are_literals_not_markup() {
+        // 3.26 (audit C18)
+        let src = "Cost \\$5, \\*not bold\\* and *bold*";
+        let spans = parse_emphasis(&protect_escapes(src));
+        let plain: String = spans.iter().filter(|s| s.emphasis == Emphasis::None).map(|s| restore_escapes(&s.text)).collect();
+        assert_eq!(plain, "Cost $5, *not bold* and ");
+        assert!(spans.iter().any(|s| s.emphasis == Emphasis::Bold && s.text == "bold"));
+        // Manuscript re-escape: one backslash, not three.
+        assert_eq!(escape_prose_span("Cost \\$5"), "Cost \\$5");
+    }
 
     // ── round_word_count ──────────────────────────────
 
