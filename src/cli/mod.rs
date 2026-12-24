@@ -5652,8 +5652,9 @@ pub enum LanguageCommand {
         json: bool,
     },
 
-    /// 1.3.23 LANG-3 P0 — **translate** English into the conlang. Tier 1 (the
-    /// deterministic rule-based spine): each English word is mapped to a
+    /// 1.3.23 LANG-3 P0 — **translate** English, Russian, German, French or
+    /// Spanish into the conlang. 3.26 LP-I adds the four non-English sources.
+    /// Tier 1 (the deterministic rule-based spine): each English word is mapped to a
     /// headword by its lexicon gloss, and the LANG-1 syntax engine orders,
     /// case-marks, inflects, and agrees the result. Pure-Rust and offline; it
     /// handles simple declarative sentences (the neural tiers, for richer

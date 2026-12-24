@@ -1688,7 +1688,7 @@ Every `inkhaven language` subcommand, one line each, generated from the CLI's ow
 - `sound-change` — Apply a language's diachronic sound-change chain to a proto-form and print the resulting daughter form · `--json`
 - `reconstruct` — AI comparative reconstruction: given cognate forms from daughter languages, propose the most plausible proto-form (with sound correspondences + reasoning)
 - `realism-check` — AI genealogical-realism check: assess whether a language's diachronic sound-change chain is typologically plausible (attested) or unnatural, rule by rule
-- `at` — 3.26 LP-E — the words as they stood in a year of the Timeline calendar (or a named era from `Meta/overview` `eras`): each word's proto form runs through only the diachronic rules whose `since` is by then (undated rules count as in effect), an inflected form is re-inflected by its cell, and words not yet attested or already out of use are noted · `--json`
+- `at` — The words as they stood in a year of the Timeline calendar (or a named era from `Meta/overview` `eras`): each word's proto form runs through only the diachronic rules whose `since` is by then (undated rules count as in effect), an inflected form is re-inflected by its cell, and words not yet attested or already out of use are noted · `--json`
 
 ### Varieties and contact
 
