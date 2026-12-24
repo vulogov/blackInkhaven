@@ -93,6 +93,91 @@ pub(super) fn source_name(path: &Path) -> String {
     if s.is_empty() { "source".to_string() } else { s }
 }
 
+/// 3.26 (audit C14) — the sidecar name for `abs`: [`source_name`] as before,
+/// unless that name already belongs to a *different* file (`ch1/notes.md` vs
+/// `ch2/notes.md`, `paper.md` vs `paper.pdf`), in which case a short hash of
+/// the path is appended.  A file imported before keeps its old name.
+pub(super) fn unique_source_name(imports: &Imports, path: &Path, abs: &str) -> String {
+    let base = source_name(path);
+    match imports.sources.get(&base) {
+        Some(rec) if rec.path != abs => {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            abs.hash(&mut h);
+            format!("{base}-{:08x}", h.finish() as u32)
+        }
+        _ => base,
+    }
+}
+
+/// What [`import_file`] did with one file.
+pub(super) struct FileImport {
+    pub name: String,
+    pub chunks: usize,
+    /// The same file, unchanged since its last import: nothing re-embedded.
+    pub unchanged: bool,
+}
+
+fn mtime_of(p: &Path) -> Option<i64> {
+    let m = std::fs::metadata(p).ok()?.modified().ok()?;
+    m.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs() as i64)
+}
+
+/// Read, chunk and embed one local file as a research source (`thread` empty =
+/// thread-global).  3.26 (audit C6) — all or nothing through
+/// [`ingest_chunks`]: a failed embed keeps the earlier copy and is an error,
+/// never a silent zero.  With `skip_unchanged` (folder sync), a file whose
+/// mtime matches its last import is not re-embedded (audit P5).
+pub(super) fn import_file(
+    layout: &ProjectLayout,
+    store: &crate::store::Store,
+    chunk_chars: usize,
+    p: &Path,
+    thread: &str,
+    skip_unchanged: bool,
+) -> Result<FileImport> {
+    let abs = std::fs::canonicalize(p)
+        .map(|c| c.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| p.to_string_lossy().into_owned());
+    let name = unique_source_name(&Imports::load(layout), p, &abs);
+    let mtime = mtime_of(p);
+    if skip_unchanged {
+        if let Some(prev) = Imports::load(layout).sources.get(&name) {
+            if prev.path == abs && prev.mtime.is_some() && prev.mtime == mtime && prev.chunks > 0 {
+                return Ok(FileImport { name, chunks: prev.chunks, unchanged: true });
+            }
+        }
+    }
+    let text = read_source(p)?;
+    let chunks = chunk_text(&text, chunk_chars.max(200));
+    if chunks.is_empty() {
+        return Err(anyhow!("no text extracted from {}", p.display()));
+    }
+    let now = chrono::Utc::now().to_rfc3339();
+    let spec = IngestSpec { name: &name, source: &abs, thread, imported_at: &now };
+    let (n, saved) = ingest_chunks(layout, store, &spec, serde_json::Value::Null, &chunks);
+    saved?;
+    set_source_stamp(layout, &name, mtime, "")?;
+    Ok(FileImport { name, chunks: n, unchanged: false })
+}
+
+/// The importable files under `folder` (md / txt / pdf), **not following
+/// symlinks** — 3.26 (audit S11): a project could ship `notes.txt ->
+/// ~/.aws/credentials` in a synced folder.
+pub(crate) fn importable_files(folder: &Path) -> Vec<std::path::PathBuf> {
+    walkdir::WalkDir::new(folder)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_file())
+        .filter(|e| {
+            let ext = e.path().extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase();
+            matches!(ext.as_str(), "md" | "markdown" | "txt" | "text" | "pdf")
+        })
+        .map(|e| e.into_path())
+        .collect()
+}
+
 /// The largest PDF `read_source` accepts (and the READ-A download cap).
 pub(super) const MAX_PDF_BYTES: u64 = 100 * 1024 * 1024; // 100 MiB
 
@@ -371,6 +456,48 @@ fn paragraphs(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_file_with_the_same_stem_gets_its_own_name() {
+        // 3.26 (audit C14)
+        let mut imports = Imports::default();
+        let a = Path::new("/v/ch1/notes.md");
+        assert_eq!(unique_source_name(&imports, a, "/v/ch1/notes.md"), "notes");
+        imports.sources.insert(
+            "notes".into(),
+            ImportedSource {
+                name: "notes".into(),
+                path: "/v/ch1/notes.md".into(),
+                doc_ids: vec![],
+                thread: String::new(),
+                imported_at: String::new(),
+                chunks: 1,
+                mtime: None,
+                identity: String::new(),
+            },
+        );
+        // The same file keeps its name; another file with that stem does not take it.
+        assert_eq!(unique_source_name(&imports, a, "/v/ch1/notes.md"), "notes");
+        let b = unique_source_name(&imports, Path::new("/v/ch2/notes.md"), "/v/ch2/notes.md");
+        assert!(b.starts_with("notes-") && b.len() == "notes-".len() + 8, "{b}");
+        assert_eq!(b, unique_source_name(&imports, Path::new("/v/ch2/notes.md"), "/v/ch2/notes.md"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folder_walk_does_not_follow_symlinks() {
+        // 3.26 (audit S11)
+        let tmp = tempfile::tempdir().unwrap();
+        let secret = tmp.path().join("secret.txt");
+        std::fs::write(&secret, "key").unwrap();
+        let folder = tmp.path().join("research");
+        std::fs::create_dir_all(folder.join("sub")).unwrap();
+        std::fs::write(folder.join("real.md"), "x").unwrap();
+        std::os::unix::fs::symlink(&secret, folder.join("notes.txt")).unwrap();
+        std::os::unix::fs::symlink(tmp.path(), folder.join("sub/up")).unwrap();
+        let files = importable_files(&folder);
+        assert_eq!(files, vec![folder.join("real.md")]);
+    }
 
     #[test]
     fn chunk_packs_and_splits() {

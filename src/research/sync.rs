@@ -80,13 +80,9 @@ pub(crate) fn canonical_folder(folder: &str) -> String {
 /// since last sync?" check.
 pub(crate) fn newest_mtime(folder: &Path) -> i64 {
     let mut newest = 0i64;
-    for entry in walkdir::WalkDir::new(folder).into_iter().filter_map(|e| e.ok()) {
-        let fp = entry.path();
-        let ext = fp.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-        if !fp.is_file() || !matches!(ext.as_str(), "md" | "markdown" | "txt" | "text" | "pdf") {
-            continue;
-        }
-        if let Ok(meta) = entry.metadata() {
+    // 3.26 (audit S11) — the same symlink-free walk the import uses.
+    for fp in super::imports::importable_files(folder) {
+        if let Ok(meta) = std::fs::symlink_metadata(&fp) {
             if let Ok(modified) = meta.modified() {
                 if let Ok(dur) = modified.duration_since(std::time::UNIX_EPOCH) {
                     newest = newest.max(dur.as_secs() as i64);

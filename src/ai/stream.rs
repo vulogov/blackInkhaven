@@ -152,6 +152,7 @@ pub fn collect_blocking(
     let quiet = crate::pane::output::active().is_some();
     let mut rx = spawn_chat_stream(client, model, system_prompt, Vec::new(), prompt, "");
     let mut raw = String::new();
+    let mut done = false;
     while let Some(msg) = rx.blocking_recv() {
         match msg {
             StreamMsg::Token(t) => {
@@ -161,9 +162,17 @@ pub fn collect_blocking(
                     let _ = std::io::stderr().flush();
                 }
             }
-            StreamMsg::Done(_) => break,
+            StreamMsg::Done(_) => {
+                done = true;
+                break;
+            }
             StreamMsg::Error(e) => return Err(e),
         }
+    }
+    // 3.26 (audit C7) — a stream that closed without `Done` (the task died,
+    // the runtime shut down) is not a complete answer.
+    if !done {
+        return Err("the model stream ended before the reply was complete".to_string());
     }
     Ok(raw)
 }

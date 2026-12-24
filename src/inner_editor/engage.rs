@@ -198,6 +198,10 @@ pub fn engage(input: EngageInput) -> Result<EngageOutcome> {
     };
 
     // Parse → consult → severity-sort → cap → persist.
+    // 3.26 (audit C7) — an unreadable reply keeps the stored findings.
+    if !super::parse::is_findings_array(&raw) {
+        return Err(anyhow!("the model's reply held no findings array — stored findings kept"));
+    }
     let parsed = parse_findings(&raw, &tuning.active_categories);
     let ctx = FindingContext {
         paragraph_id: input.paragraph_id.map(|p| p.to_string()),
