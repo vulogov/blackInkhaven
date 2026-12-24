@@ -35,6 +35,7 @@ pub(crate) fn client() -> reqwest::Result<reqwest::Client> {
         .timeout(Duration::from_secs(10))
         .user_agent("inkhaven-research (dead-source check)")
         .redirect(super::netguard::redirect_policy(5))
+        .dns_resolver(super::netguard::public_resolver())
         .build()
 }
 

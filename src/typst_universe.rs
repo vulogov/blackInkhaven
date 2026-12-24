@@ -134,7 +134,13 @@ pub fn latest_per_package(pkgs: Vec<UniversePackage>) -> Vec<UniversePackage> {
     let mut best: HashMap<String, UniversePackage> = HashMap::new();
     for p in pkgs {
         let name = p.name.trim().to_string();
-        if name.is_empty() {
+        // 3.26 (audit S20) — the manifest is third-party data and the spec is
+        // pasted into `#import "…"`: only real package names and versions.
+        let version_ok = p.version.trim().chars().all(|c| c.is_ascii_digit() || c == '.');
+        if name.is_empty()
+            || !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+            || !version_ok
+        {
             continue;
         }
         match best.get(&name) {

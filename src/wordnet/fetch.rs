@@ -103,6 +103,26 @@ const MAX_DOWNLOAD_BYTES: usize = 256 * 1024 * 1024;
 /// Largest decompressed WN-LMF document accepted.
 const MAX_XML_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
+/// A `Write` that fails once `left` bytes have been written.
+struct CappedWriter<'a> {
+    out: &'a mut Vec<u8>,
+    left: usize,
+}
+
+impl std::io::Write for CappedWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if buf.len() > self.left {
+            return Err(std::io::Error::other("decompressed archive is too large"));
+        }
+        self.left -= buf.len();
+        self.out.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 async fn read_capped(resp: reqwest::Response, max: usize) -> Result<Vec<u8>, String> {
     use futures_util::StreamExt;
     if resp.content_length().is_some_and(|len| len as usize > max) {
@@ -160,9 +180,14 @@ fn gunzip(bytes: &[u8]) -> Result<String, String> {
 fn untar_xz(bytes: &[u8]) -> Result<String, String> {
     use std::io::Read;
     // xz → raw tar bytes (pure-Rust decoder).
+    // 3.26 (audit S19) — capped like the gzip path: a small `.tar.xz` must
+    // not decompress without bound.
     let mut tar_bytes = Vec::new();
-    lzma_rs::xz_decompress(&mut std::io::Cursor::new(bytes), &mut tar_bytes)
-        .map_err(|e| format!("xz decompress: {e}"))?;
+    lzma_rs::xz_decompress(
+        &mut std::io::Cursor::new(bytes),
+        &mut CappedWriter { out: &mut tar_bytes, left: MAX_XML_BYTES as usize },
+    )
+    .map_err(|e| format!("xz decompress: {e}"))?;
     let mut archive = tar::Archive::new(std::io::Cursor::new(tar_bytes));
     for entry in archive.entries().map_err(|e| format!("read tar: {e}"))? {
         let entry = entry.map_err(|e| format!("tar entry: {e}"))?;

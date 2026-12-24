@@ -105,6 +105,10 @@ pub fn import_epub(
         ));
     }
     let mut total_xhtml_bytes: usize = 0;
+    const MAX_IMAGES: usize = 5_000;
+    const MAX_TOTAL_IMAGE_BYTES: usize = 1024 * 1024 * 1024; // 1 GiB of pictures per import
+    let mut total_image_bytes: usize = 0;
+    let mut image_cap_reported = false;
     for (i, href) in pkg.spine.iter().take(MAX_SPINE_DOCS).enumerate() {
         let xhtml = match archive.read(href) {
             Some(b) => {
@@ -162,11 +166,31 @@ pub fn import_epub(
         // Import each referenced image as an Image node under the chapter. The
         // hierarchy is reloaded per node (via `create_image`) so ordering stays
         // correct across successive inserts.
+        // 3.26 (audit S10) — one Image node per distinct picture in a chapter,
+        // and a ceiling on images and bytes per import: 40k `<img>` tags at one
+        // highly compressible 64 MiB entry otherwise wrote terabytes.
+        let mut seen_here: std::collections::HashSet<String> = std::collections::HashSet::new();
         for (res, alt) in chapter_images {
+            if !seen_here.insert(res.clone()) {
+                continue;
+            }
+            if report.images_imported >= MAX_IMAGES || total_image_bytes >= MAX_TOTAL_IMAGE_BYTES {
+                if !image_cap_reported {
+                    image_cap_reported = true;
+                    report.errors.push(format!(
+                        "stopped importing images: past {MAX_IMAGES} images or {} MiB",
+                        MAX_TOTAL_IMAGE_BYTES / (1024 * 1024)
+                    ));
+                }
+                break;
+            }
             let Some(bytes) = archive.read(&res) else { continue };
+            total_image_bytes = total_image_bytes.saturating_add(bytes.len());
             let fname = res.rsplit('/').next().unwrap_or("image");
             let (stem, ext) = match fname.rsplit_once('.') {
-                Some((s, e)) if !e.is_empty() => (s, e.to_ascii_lowercase()),
+                Some((s, e)) if !e.is_empty() && e.len() <= 8 && e.chars().all(|c| c.is_ascii_alphanumeric()) => {
+                    (s, e.to_ascii_lowercase())
+                }
                 _ => (fname, "png".to_string()),
             };
             let title = alt.filter(|a| !a.trim().is_empty()).unwrap_or_else(|| stem.to_string());

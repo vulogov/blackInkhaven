@@ -40,6 +40,18 @@ pub fn check_hjson_depth(s: &str) -> Result<(), String> {
             i += 1;
             continue;
         }
+        // 3.26 (audit S17) — a `'''` multiline string (no escapes inside):
+        // skip to its closing `'''`. Read as `''` + `'` it left the guard
+        // inside a string that never closed, blind to every bracket after it.
+        if c == b'\'' && b[i..].starts_with(b"'''") {
+            match b[i + 3..].windows(3).position(|w| w == b"'''") {
+                Some(end) => {
+                    i += 3 + end + 3;
+                    continue;
+                }
+                None => return Err("unterminated ''' string".to_string()),
+            }
+        }
         match c {
             // A quote opens a string only where a VALUE or KEY can start —
             // after `:` `,` `[` `{` or at a line start. An apostrophe inside a
@@ -111,6 +123,15 @@ pub fn check_hjson_depth(s: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_triple_quoted_string_does_not_blind_the_guard() {
+        // 3.26 (audit S17)
+        let deep = format!("a: '''\n\"open\n'''\nx: {}1{}\n", "[".repeat(500), "]".repeat(500));
+        assert!(check_hjson_depth(&deep).is_err());
+        let fine = "a: '''\n  some [ text { here\n  '''\nb: [1, 2]\n";
+        assert!(check_hjson_depth(fine).is_ok());
+    }
 
     #[test]
     fn an_apostrophe_in_a_quoteless_value_does_not_blind_the_guard() {

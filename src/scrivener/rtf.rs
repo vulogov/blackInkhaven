@@ -57,7 +57,8 @@ pub fn rtf_to_typst(rtf_bytes: &[u8]) -> Result<String> {
     });
     match structured {
         Ok(Ok(doc)) => Ok(emit_body(&doc)),
-        Ok(Err(_)) | Err(_) => Ok(strip_to_plain_text(rtf_bytes)),
+        // 3.26 (audit S20) — the fallback text is prose, not Typst: escape it.
+        Ok(Err(_)) | Err(_) => Ok(escape_plain_for_typst(&strip_to_plain_text(rtf_bytes))),
     }
 }
 
@@ -257,6 +258,23 @@ fn ensure_paragraph_break(out: &mut String) {
         out.push('\n');
     }
     out.push('\n');
+}
+
+/// Escape Typst markup characters in recovered plain text (`//` too: it
+/// would start a line comment).
+fn escape_plain_for_typst(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev = '\0';
+    for c in s.chars() {
+        if matches!(c, '\\' | '#' | '*' | '_' | '`' | '$' | '@' | '<' | '>' | '[' | ']' | '=' | '~')
+            || (c == '/' && prev == '/')
+        {
+            out.push('\\');
+        }
+        out.push(c);
+        prev = c;
+    }
+    out
 }
 
 /// Brute-force fallback: drop everything that looks like an

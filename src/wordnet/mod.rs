@@ -358,6 +358,10 @@ pub fn data_dir() -> Option<PathBuf> {
 
 /// The on-disk path of a language's built index.
 pub fn index_path(language: &str) -> Option<PathBuf> {
+    // 3.26 (audit S19) — a script-supplied language is a file name, not a path.
+    if language.is_empty() || !language.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return None;
+    }
     data_dir().map(|d| d.join(format!("{language}.wn")))
 }
 

@@ -97,7 +97,20 @@ pub(super) async fn fetch(
         (chosen, books)
     };
 
-    let resp = client
+    // 3.26 (audit S15) — `text_url` comes from the Gutendex JSON: fetch it
+    // with the public-only resolver and the guarded redirect policy.
+    let text_client = reqwest::Client::builder()
+        .user_agent("inkhaven-research/1.0 (https://crates.io/crates/inkhaven)")
+        .timeout(std::time::Duration::from_secs(60))
+        .redirect(super::netguard::redirect_policy(5))
+        .dns_resolver(super::netguard::public_resolver())
+        .build()
+        .map_err(|e| anyhow!("http client: {e}"))?;
+    super::netguard::check_url_syntax(
+        &reqwest::Url::parse(&chosen.text_url).map_err(|e| anyhow!("gutenberg text URL: {e}"))?,
+    )
+    .map_err(|e| anyhow!("gutenberg text URL refused: {e}"))?;
+    let resp = text_client
         .get(&chosen.text_url)
         .send()
         .await

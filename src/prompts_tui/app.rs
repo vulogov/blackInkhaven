@@ -1183,6 +1183,7 @@ fn open_rollback(app: &mut App) {
 /// of the pre-rollback state on the way).
 fn stage_rollback(app: &mut App, entry: &BackupEntry) -> Result<usize> {
     let raw = backup::read(entry)?;
+    crate::hjson_guard::check_hjson_depth(&raw).map_err(|e| anyhow::anyhow!("{}: {e}", entry.path.display()))?;
     let restored: PromptLibrary = serde_hjson::from_str(&raw)
         .with_context(|| format!("parse {}", entry.path.display()))?;
 

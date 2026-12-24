@@ -325,6 +325,7 @@ async fn download(url: &str, max: u64) -> Result<Vec<u8>, String> {
         .user_agent("inkhaven-research/1.0 (https://crates.io/crates/inkhaven)")
         .timeout(std::time::Duration::from_secs(120))
         .redirect(super::netguard::redirect_policy(MAX_REDIRECTS))
+        .dns_resolver(super::netguard::public_resolver())
         .build()
         .map_err(|e| format!("http client: {e}"))?;
     let resp = client.get(url).send().await.map_err(|e| format!("{url}: {e}"))?;

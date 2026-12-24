@@ -105,7 +105,13 @@ fn locate_rtf(docs_dir: &Path, item: &BinderItem) -> PathBuf {
         data_dir.join(item.uuid.to_string()).join("content.rtf"),
         docs_dir.join(format!("{}.rtf", item.uuid)),
     ];
-    if !item.raw_id.is_empty() {
+    // 3.26 (audit S13) — the binder `ID` is untrusted: only a plain segment
+    // (digits, a UUID, letters, `-`/`_`) may name a file, never `../x` or
+    // an absolute path that `join` would take instead of the project's.
+    let id_is_plain = !item.raw_id.is_empty()
+        && item.raw_id.len() <= 64
+        && item.raw_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if id_is_plain {
         candidates.push(docs_dir.join(format!("{}.rtf", item.raw_id)));
         candidates.push(data_dir.join(&item.raw_id).join("content.rtf"));
     }

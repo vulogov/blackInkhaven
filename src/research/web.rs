@@ -99,6 +99,15 @@ async fn searxng(cfg: &WebConfig, query: &str) -> Result<Vec<WebResult>> {
     let mut results = parse_results(&json, false);
     results.truncate(cfg.max_results.max(1));
     if cfg.fetch {
+        // 3.26 (audit S12) — result pages are untrusted URLs: a separate
+        // client whose resolver refuses non-public addresses on every hop.
+        // (The SearXNG endpoint itself is the author's and may be local.)
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(30))
+            .redirect(super::netguard::redirect_policy(5))
+            .dns_resolver(super::netguard::public_resolver())
+            .build()
+            .map_err(|e| anyhow!("http client: {e}"))?;
         for r in results.iter_mut() {
             if let Err(why) = super::netguard::check_public_url(&r.url).await {
                 tracing::warn!(target: "inkhaven::security", "/web: not fetching `{}`: {why}", r.url);

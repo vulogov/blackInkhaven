@@ -191,6 +191,11 @@ pub fn xhtml_to_typst(xhtml: &str) -> String {
                     "br" => push_inline(&mut cell, table_depth, &mut line, ' '),
                     "img" => {
                         if let Some(src) = attr(&e, "src") {
+                            // 3.26 (audit S9) — the attribute is untrusted: a `"`
+                            // or `\` in it closed the Typst string and left
+                            // live code after it. Only the path survives.
+                            let src: String =
+                                src.chars().filter(|c| !matches!(c, '"' | '\\' | '\n' | '\r' | ')')).collect();
                             push_inline_str(
                                 &mut cell,
                                 table_depth,

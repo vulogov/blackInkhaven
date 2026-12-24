@@ -704,7 +704,11 @@ pub(crate) fn export_translation(project: &Path, language: &str, out: Option<&Pa
 
     let out_path = match out {
         Some(p) => p.to_path_buf(),
-        None => std::path::PathBuf::from(format!("{}-translation.itm", language.to_lowercase())),
+        // 3.26 (audit S16) — the language name is project data.
+        None => std::path::PathBuf::from(format!(
+            "{}-translation.itm",
+            crate::conlang::types::norm::fs_safe_name(language)
+        )),
     };
     crate::io_atomic::write(&out_path, &bytes)
         .map_err(|e| Error::Store(format!("writing {}: {e}", out_path.display())))?;
