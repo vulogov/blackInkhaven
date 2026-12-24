@@ -3303,7 +3303,7 @@ impl Config {
         // Guard against deeply-nested HJSON that would stack-overflow the
         // recursive parser into an uncatchable SIGABRT on startup.
         crate::hjson_guard::check_hjson_depth(&raw).map_err(crate::error::Error::Config)?;
-        let mut cfg: Self = serde_hjson::from_str(&raw)
+        let mut cfg: Self = crate::hjson_guard::from_str(&raw)
             .map_err(|e| crate::error::Error::Config(e.to_string()))?;
         cfg.harden_security_floor();
         Ok(cfg)
@@ -3436,7 +3436,7 @@ impl Config {
 fn read_hjson_value(path: &Path) -> crate::error::Result<serde_json::Value> {
     let raw = std::fs::read_to_string(path).map_err(crate::error::Error::Io)?;
     crate::hjson_guard::check_hjson_depth(&raw).map_err(crate::error::Error::Config)?;
-    serde_hjson::from_str::<serde_json::Value>(&raw)
+    crate::hjson_guard::from_str::<serde_json::Value>(&raw)
         .map_err(|e| crate::error::Error::Config(e.to_string()))
 }
 
@@ -6247,7 +6247,7 @@ mod layering_tests {
                 continue;
             }
             let raw = std::fs::read_to_string(&path).unwrap();
-            let v: serde_json::Value = serde_hjson::from_str(&raw)
+            let v: serde_json::Value = crate::hjson_guard::from_str(&raw)
                 .unwrap_or_else(|e| panic!("{}: invalid HJSON: {e}", path.display()));
             let theme = v
                 .get("theme")
@@ -6299,19 +6299,19 @@ mod research_config_tests {
     #[test]
     fn chorus_block_defaults_and_overrides() {
         // Absent → the CHORUS defaults.
-        let cfg: Config = serde_hjson::from_str("{}").unwrap();
+        let cfg: Config = crate::hjson_guard::from_str("{}").unwrap();
         assert_eq!(cfg.chorus.distinct_threshold, 0.5);
         assert!(cfg.chorus.distinct_ignore_pairs.is_empty());
         assert_eq!(cfg.chorus.register_drift_threshold, 0.08);
         // A partial block overrides only the named field.
         let cfg2: Config =
-            serde_hjson::from_str("{ chorus: { distinct_ignore_pairs: [\"Mara|Joren\"] } }").unwrap();
+            crate::hjson_guard::from_str("{ chorus: { distinct_ignore_pairs: [\"Mara|Joren\"] } }").unwrap();
         assert_eq!(cfg2.chorus.distinct_ignore_pairs, vec!["Mara|Joren".to_string()]);
         assert_eq!(cfg2.chorus.distinct_threshold, 0.5); // untouched default
         // The Inner Stylist block defaults + overrides.
         assert!(cfg.stylist.enabled);
         assert_eq!(cfg.stylist.session_budget, 0.15);
-        let cfg3: Config = serde_hjson::from_str("{ stylist: { enabled: false } }").unwrap();
+        let cfg3: Config = crate::hjson_guard::from_str("{ stylist: { enabled: false } }").unwrap();
         assert!(!cfg3.stylist.enabled);
         assert_eq!(cfg3.stylist.session_budget, 0.15); // untouched default
     }
@@ -6319,7 +6319,7 @@ mod research_config_tests {
     #[test]
     fn continuity_block_defaults_and_overrides() {
         // Absent → the SENTINEL defaults: on, all detectors on, tolerance 0.
-        let cfg: Config = serde_hjson::from_str("{}").unwrap();
+        let cfg: Config = crate::hjson_guard::from_str("{}").unwrap();
         assert!(cfg.continuity.enabled);
         assert!(!cfg.continuity.ambient);
         assert_eq!(cfg.continuity.introduce_tolerance, 0);
@@ -6327,7 +6327,7 @@ mod research_config_tests {
             assert!(cfg.continuity.detector_enabled(key), "{key} on by default");
         }
         // A partial block overrides only the named fields; the rest stay default.
-        let cfg2: Config = serde_hjson::from_str(
+        let cfg2: Config = crate::hjson_guard::from_str(
             "{ continuity: { numeric: false, introduce_tolerance: 2 } }",
         )
         .unwrap();
@@ -6341,20 +6341,20 @@ mod research_config_tests {
 
     #[test]
     fn lector_block_defaults_and_overrides() {
-        let cfg: Config = serde_hjson::from_str("{}").unwrap();
+        let cfg: Config = crate::hjson_guard::from_str("{}").unwrap();
         assert!(cfg.lector.enabled, "read-through on by default");
-        let cfg2: Config = serde_hjson::from_str("{ lector: { enabled: false } }").unwrap();
+        let cfg2: Config = crate::hjson_guard::from_str("{ lector: { enabled: false } }").unwrap();
         assert!(!cfg2.lector.enabled);
     }
 
     #[test]
     fn graph_block_defaults_and_overrides() {
         // Absent → the GRAPHMIND defaults.
-        let cfg: Config = serde_hjson::from_str("{}").unwrap();
+        let cfg: Config = crate::hjson_guard::from_str("{}").unwrap();
         assert_eq!(cfg.graph.ask_max_steps, 8);
         assert_eq!(cfg.graph.ask_search_width, 6);
         // A partial block overrides only the named field.
-        let cfg2: Config = serde_hjson::from_str("{ graph: { ask_max_steps: 12 } }").unwrap();
+        let cfg2: Config = crate::hjson_guard::from_str("{ graph: { ask_max_steps: 12 } }").unwrap();
         assert_eq!(cfg2.graph.ask_max_steps, 12);
         assert_eq!(cfg2.graph.ask_search_width, 6); // untouched default
     }
@@ -6362,10 +6362,10 @@ mod research_config_tests {
     #[test]
     fn missing_block_uses_defaults_and_overrides_apply() {
         // Absent → defaults.
-        let cfg: Config = serde_hjson::from_str("{}").unwrap();
+        let cfg: Config = crate::hjson_guard::from_str("{}").unwrap();
         assert_eq!(cfg.research.split_ratio, 4);
         // A partial block overrides only the named fields.
-        let cfg2: Config = serde_hjson::from_str("{ research: { split_ratio: 5, diff_top_n: 7 } }").unwrap();
+        let cfg2: Config = crate::hjson_guard::from_str("{ research: { split_ratio: 5, diff_top_n: 7 } }").unwrap();
         assert_eq!(cfg2.research.split_ratio, 5);
         assert_eq!(cfg2.research.diff_top_n, 7);
         assert_eq!(cfg2.research.max_pinned_nodes, 3); // untouched default
@@ -6380,11 +6380,11 @@ mod prop_tests {
     proptest! {
         /// HJSON config parsing must return Ok|Err on arbitrary input — never panic.
         /// The layered loader feeds untrusted `inkhaven.hjson` / `~/.config` files
-        /// through `serde_hjson::from_str`; a panic here would crash the editor at
+        /// through `crate::hjson_guard::from_str`; a panic here would crash the editor at
         /// open. Bounded length keeps the proptest fast.
         #[test]
         fn config_hjson_parse_never_panics(s in ".{0,256}") {
-            let _ = serde_hjson::from_str::<Config>(&s);
+            let _ = crate::hjson_guard::from_str::<Config>(&s);
         }
 
         /// Even structurally-plausible HJSON (brace/quote soup) must not panic — only
@@ -6396,7 +6396,7 @@ mod prop_tests {
                 0..64,
             ).prop_map(|v| v.concat())
         ) {
-            let _ = serde_hjson::from_str::<Config>(&s);
+            let _ = crate::hjson_guard::from_str::<Config>(&s);
         }
     }
 }

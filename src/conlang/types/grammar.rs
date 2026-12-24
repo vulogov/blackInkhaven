@@ -183,7 +183,7 @@ impl GrammarSpec {
             return Ok(None);
         }
         let block = crate::language_entry::extract_hjson_block(body).unwrap_or(body);
-        match serde_hjson::from_str::<Self>(block) {
+        match crate::hjson_guard::from_str::<Self>(block) {
             Ok(s) if s.has_content() => Ok(Some(s)),
             Ok(_) => Ok(None),
             Err(e) => Err(format!("grammar HJSON parse failed: {e}")),

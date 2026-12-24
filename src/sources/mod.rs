@@ -152,7 +152,7 @@ impl BibEntry {
     /// Parse one HJSON paragraph body into an entry. Tolerant — unknown fields
     /// are ignored (forward-compatible), and a malformed body yields `None`.
     pub fn from_hjson(body: &str) -> Option<BibEntry> {
-        serde_hjson::from_str::<BibEntry>(body).ok()
+        crate::hjson_guard::from_str::<BibEntry>(body).ok()
     }
 
     /// Whether this entry is usable (has a non-empty key).

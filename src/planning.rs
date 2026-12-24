@@ -210,7 +210,7 @@ pub fn beat_body(b: &Beat) -> String {
 // + the round-trip test.
 #[allow(dead_code)]
 pub fn parse_beat(body: &str) -> Option<Beat> {
-    serde_hjson::from_str(body).ok()
+    crate::hjson_guard::from_str(body).ok()
 }
 
 fn esc(s: &str) -> String {
@@ -678,7 +678,7 @@ pub fn scene_body(s: &Scene) -> String {
 
 /// Parse a Planning-book card paragraph back into a [`Scene`].
 pub fn parse_scene(body: &str) -> Option<Scene> {
-    serde_hjson::from_str(body).ok()
+    crate::hjson_guard::from_str(body).ok()
 }
 
 /// One card's craft status: its kind, which of the three slots are filled,

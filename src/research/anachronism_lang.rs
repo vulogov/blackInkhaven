@@ -184,7 +184,7 @@ mod tests {
         layout.create_layout().unwrap();
         let mut cfg = Config::default();
         cfg.timeline.enabled = true;
-        cfg.timeline.calendar = serde_hjson::from_str(
+        cfg.timeline.calendar = crate::hjson_guard::from_str(
             "{ preset: \"shire\", units: [ { name: \"day\", per_parent: 0 }, { name: \"month\", per_parent: 30 }, { name: \"year\", per_parent: 12 } ] }",
         )
         .unwrap();

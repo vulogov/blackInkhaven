@@ -445,7 +445,7 @@ fn config_tui_probe() {
             problems.push(format!("[SAVE] no Saved overlay: {}", modal_name(&app.modal)));
         }
         let saved = std::fs::read_to_string(&app.cfg_path).unwrap();
-        let reloaded: Value = serde_hjson::from_str(&saved).unwrap();
+        let reloaded: Value = crate::hjson_guard::from_str(&saved).unwrap();
         let key = int_path.rsplit('.').next().unwrap();
         let mut cur = &reloaded;
         for seg in int_path.split('.') {

@@ -31,7 +31,7 @@ impl PromptLibrary {
         // 3.26 (audit S17) — `prompts.hjson` travels with the project: a deep
         // nest would overflow the recursive parser (uncatchable SIGABRT).
         crate::hjson_guard::check_hjson_depth(&raw).map_err(Error::Config)?;
-        serde_hjson::from_str(&raw).map_err(|e| Error::Config(e.to_string()))
+        crate::hjson_guard::from_str(&raw).map_err(|e| Error::Config(e.to_string()))
     }
 
     /// Back-compat lookup: case-sensitive name match across every

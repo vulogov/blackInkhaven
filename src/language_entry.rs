@@ -221,14 +221,14 @@ fn parse_with<T: serde::de::DeserializeOwned>(
     // HJSON paragraphs (the new format) parse cleanly;
     // Typst-wrapped paragraphs fail this attempt and
     // we fall through to fence extraction.
-    if let Ok(v) = serde_hjson::from_str::<T>(body) {
+    if let Ok(v) = crate::hjson_guard::from_str::<T>(body) {
         return Ok(Some(v));
     }
     // Legacy fenced format — locate the ```hjson block.
     let Some(block) = extract_hjson_block(body) else {
         return Ok(None);
     };
-    let v: T = serde_hjson::from_str(block).map_err(err)?;
+    let v: T = crate::hjson_guard::from_str(block).map_err(err)?;
     Ok(Some(v))
 }
 

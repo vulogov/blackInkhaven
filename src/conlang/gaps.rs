@@ -56,7 +56,7 @@ impl ScopeFile {
     /// Parse a scope from HJSON (whole body, or a fenced ```hjson block).
     pub fn from_hjson(body: &str) -> Result<Self, String> {
         let block = crate::language_entry::extract_hjson_block(body).unwrap_or(body);
-        serde_hjson::from_str::<Self>(block)
+        crate::hjson_guard::from_str::<Self>(block)
             .map_err(|e| format!("scope HJSON parse failed: {e}"))
     }
 

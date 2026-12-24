@@ -464,7 +464,7 @@ fn build_index_page(
 fn load_site_vars(layout: &ProjectLayout, file: &str) -> serde_json::Value {
     let path = layout.root.join(file);
     match std::fs::read_to_string(&path) {
-        Ok(raw) => serde_hjson::from_str::<serde_json::Value>(&raw).unwrap_or_else(|e| {
+        Ok(raw) => crate::hjson_guard::from_str::<serde_json::Value>(&raw).unwrap_or_else(|e| {
             tracing::warn!(target: "inkhaven::html", "html: `{file}` did not parse ({e}) — ignored");
             serde_json::json!({})
         }),

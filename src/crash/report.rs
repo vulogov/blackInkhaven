@@ -237,7 +237,7 @@ mod tests {
         };
 
         let body = serde_hjson::to_string(&report).expect("serialize");
-        let parsed: CrashReport = serde_hjson::from_str(&body).expect("parse");
+        let parsed: CrashReport = crate::hjson_guard::from_str(&body).expect("parse");
         assert_eq!(parsed.version, "1.2.15");
         assert_eq!(parsed.panic.message, "called Option::unwrap() on None");
         assert_eq!(parsed.project.open_book.as_deref(), Some("manuscript"));

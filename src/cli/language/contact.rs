@@ -356,7 +356,7 @@ pub(crate) fn propose_dialect(
     let valid: Vec<(String, AllophonyRule)> = rules
         .drain(..)
         .filter_map(|r| {
-            serde_hjson::from_str::<AllophonyRule>(&format!("{{ rule: \"{r}\" }}"))
+            crate::hjson_guard::from_str::<AllophonyRule>(&format!("{{ rule: \"{r}\" }}"))
                 .ok()
                 .map(|mut ar| {
                     phon.resolve_rules(std::slice::from_mut(&mut ar));

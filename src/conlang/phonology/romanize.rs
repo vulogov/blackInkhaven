@@ -168,7 +168,7 @@ mod tests {
     }
 
     fn scheme_json(s: &str) -> RomanizationScheme {
-        serde_hjson::from_str(s).unwrap()
+        crate::hjson_guard::from_str(s).unwrap()
     }
 
     fn seq(parts: &[&str]) -> Vec<String> {

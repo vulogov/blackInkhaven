@@ -443,7 +443,7 @@ fn prompts_tui_probe() {
         }
         press(&mut app, &[k(KeyCode::Char('y'))]);
         let on_disk = std::fs::read_to_string(&app.prompts_path).unwrap();
-        let lib: PromptLibrary = serde_hjson::from_str(&on_disk).unwrap();
+        let lib: PromptLibrary = crate::hjson_guard::from_str(&on_disk).unwrap();
         let saved = lib.prompts.iter().find(|p| p.name == name).map(|p| p.template.clone()).unwrap_or_default();
         if !saved.starts_with("PROBE-EDIT ") {
             problems.push(format!("[SAVE] `{name}` on disk starts with {:?}", saved.chars().take(20).collect::<String>()));

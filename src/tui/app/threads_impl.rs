@@ -146,7 +146,7 @@ impl App {
             };
             let body_str = std::str::from_utf8(&body).unwrap_or("");
             let parsed: ThreadBody =
-                serde_hjson::from_str(body_str).unwrap_or_default();
+                crate::hjson_guard::from_str(body_str).unwrap_or_default();
             let title_field = if parsed.title.trim().is_empty() {
                 node.title.clone()
             } else {
@@ -840,7 +840,7 @@ impl App {
             };
             let body_str = std::str::from_utf8(&body).unwrap_or("");
             let parsed: ThreadBody =
-                serde_hjson::from_str(body_str).unwrap_or_default();
+                crate::hjson_guard::from_str(body_str).unwrap_or_default();
             let status_key = if parsed.status.is_empty() {
                 "(empty)".to_string()
             } else {

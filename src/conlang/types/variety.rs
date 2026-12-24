@@ -85,7 +85,7 @@ impl Varieties {
             return Ok(None);
         }
         let block = crate::language_entry::extract_hjson_block(body).unwrap_or(body);
-        match serde_hjson::from_str::<Self>(block) {
+        match crate::hjson_guard::from_str::<Self>(block) {
             Ok(v) if !v.varieties.is_empty() => Ok(Some(v)),
             Ok(_) => Ok(None),
             Err(e) => Err(format!("varieties HJSON parse failed: {e}")),

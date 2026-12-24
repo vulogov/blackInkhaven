@@ -190,6 +190,13 @@ fn is_onnx_json_path(p: &str) -> bool {
     p.ends_with(".onnx.json")
 }
 
+/// 3.26 (audit P3) — true when `voices_dir`'s cached catalog is younger than
+/// `ttl`, i.e. `Catalog::load` would not touch the network. The TUI uses it to
+/// decide whether opening the picker needs a background fetch.
+pub fn cache_is_fresh(voices_dir: &Path, ttl: Duration) -> bool {
+    is_cache_fresh(&voices_dir.join(CATALOG_FILENAME), ttl, SystemTime::now())
+}
+
 impl Catalog {
     /// See the module docs for the load policy.
     pub fn load(

@@ -810,7 +810,7 @@ mod tests {
 
     #[test]
     fn magic_rule_suppresses_with_a_note() {
-        let ledger: MagicLedger = serde_hjson::from_str(
+        let ledger: MagicLedger = crate::hjson_guard::from_str(
             r#"{ enabled: true, rules: [ { kind: "messenger_birds", covers: ["travel_time"], applicable_to: { roles: ["any"] } } ] }"#,
         )
         .unwrap();

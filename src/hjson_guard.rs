@@ -14,6 +14,19 @@
 /// legitimate use and far below the stack-overflow threshold.
 pub const MAX_HJSON_DEPTH: usize = 128;
 
+/// 3.26 (audit S17) — `serde_hjson::from_str` behind the depth check: the one
+/// entry point every HJSON parse in the crate goes through, so a deeply nested
+/// sidecar / lexicon / world file returns an error instead of overflowing the
+/// stack. Same signature and error type as `serde_hjson::from_str`, so call
+/// sites swap one path for the other.
+pub fn from_str<T>(s: &str) -> serde_hjson::Result<T>
+where
+    T: serde::de::DeserializeOwned,
+{
+    check_hjson_depth(s).map_err(<serde_hjson::Error as serde::de::Error>::custom)?;
+    serde_hjson::from_str(s)
+}
+
 /// Return an error if `s` nests objects/arrays deeper than [`MAX_HJSON_DEPTH`].
 ///
 /// A single cheap pass that skips braces inside quoted strings and `#` / `//` /
@@ -123,6 +136,15 @@ pub fn check_hjson_depth(s: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guarded_from_str_rejects_deep_nesting_and_parses_normal_input() {
+        let deep = format!("{}{}", "[".repeat(10_000), "]".repeat(10_000));
+        let e = from_str::<serde_json::Value>(&deep).unwrap_err().to_string();
+        assert!(e.contains("nest"), "{e}");
+        let v: serde_json::Value = from_str("{ a: [1, 2], b: { c: \"x\" } }").unwrap();
+        assert_eq!(v["a"][1], 2);
+    }
 
     #[test]
     fn a_triple_quoted_string_does_not_blind_the_guard() {

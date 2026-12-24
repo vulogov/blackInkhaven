@@ -418,7 +418,7 @@ mod tests {
     fn a_default_full_config_is_never_quarantined() {
         // What `inkhaven init` writes must pass clean for an untrusted project.
         let raw = crate::config::DEFAULT_PROJECT_CONFIG;
-        let mut project: Value = serde_hjson::from_str(raw).unwrap();
+        let mut project: Value = crate::hjson_guard::from_str(raw).unwrap();
         let q = quarantine(&mut project, &defaults());
         assert!(q.is_empty(), "default project config quarantined: {q:?}");
     }

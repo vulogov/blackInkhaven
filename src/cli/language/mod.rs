@@ -1664,13 +1664,13 @@ mod tests {
         assert!(body.contains("\"Atal sora-mi.\""));
         // Round-trips through the parser.
         let parsed: serde_hjson::Value =
-            serde_hjson::from_str(&body).expect("imported entry body must parse");
+            crate::hjson_guard::from_str(&body).expect("imported entry body must parse");
         let _ = parsed;
     }
 
     #[test]
     fn meta_overview_seed_parses() {
-        let _: serde_hjson::Value = serde_hjson::from_str(META_OVERVIEW_BODY)
+        let _: serde_hjson::Value = crate::hjson_guard::from_str(META_OVERVIEW_BODY)
             .expect("META_OVERVIEW_BODY must be valid HJSON");
     }
 
@@ -1679,19 +1679,19 @@ mod tests {
         let body = seed_dictionary_entry_body(
             "aiya", "interjection", "hail", Some("Aiya!"), Some(2),
         );
-        let _: serde_hjson::Value = serde_hjson::from_str(&body)
+        let _: serde_hjson::Value = crate::hjson_guard::from_str(&body)
             .expect("dictionary entry seed must be valid HJSON");
     }
 
     #[test]
     fn grammar_rule_seed_parses() {
-        let _: serde_hjson::Value = serde_hjson::from_str(GRAMMAR_RULE_SEED_BODY)
+        let _: serde_hjson::Value = crate::hjson_guard::from_str(GRAMMAR_RULE_SEED_BODY)
             .expect("GRAMMAR_RULE_SEED_BODY must be valid HJSON");
     }
 
     #[test]
     fn phonology_rule_seed_parses() {
-        let _: serde_hjson::Value = serde_hjson::from_str(PHONOLOGY_RULE_SEED_BODY)
+        let _: serde_hjson::Value = crate::hjson_guard::from_str(PHONOLOGY_RULE_SEED_BODY)
             .expect("PHONOLOGY_RULE_SEED_BODY must be valid HJSON");
     }
 

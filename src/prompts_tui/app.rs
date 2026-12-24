@@ -271,7 +271,7 @@ impl App {
             // embedded defaults when the file is
             // missing.  In-memory; first Ctrl+S
             // commits.
-            let lib: PromptLibrary = serde_hjson::from_str(DEFAULT_PROMPTS)
+            let lib: PromptLibrary = crate::hjson_guard::from_str(DEFAULT_PROMPTS)
                 .context("parse embedded DEFAULT_PROMPTS")?;
             (lib, true)
         };
@@ -1184,7 +1184,7 @@ fn open_rollback(app: &mut App) {
 fn stage_rollback(app: &mut App, entry: &BackupEntry) -> Result<usize> {
     let raw = backup::read(entry)?;
     crate::hjson_guard::check_hjson_depth(&raw).map_err(|e| anyhow::anyhow!("{}: {e}", entry.path.display()))?;
-    let restored: PromptLibrary = serde_hjson::from_str(&raw)
+    let restored: PromptLibrary = crate::hjson_guard::from_str(&raw)
         .with_context(|| format!("parse {}", entry.path.display()))?;
 
     // Compute the diff between the restored library
@@ -2741,7 +2741,7 @@ mod tests {
         // HJSON.  If the embedded file ever drifts,
         // this test catches it before the user
         // launches the TUI.
-        let lib: PromptLibrary = serde_hjson::from_str(DEFAULT_PROMPTS)
+        let lib: PromptLibrary = crate::hjson_guard::from_str(DEFAULT_PROMPTS)
             .expect("embedded DEFAULT_PROMPTS must be valid HJSON");
         assert!(
             !lib.prompts.is_empty(),

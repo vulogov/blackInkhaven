@@ -197,7 +197,7 @@ impl App {
                 let raw = std::fs::read_to_string(cfg_path)
                     .with_context(|| format!("read {}", cfg_path.display()))?;
                 let parsed_value =
-                    serde_hjson::from_str::<Value>(&raw).unwrap_or_else(|e| {
+                    crate::hjson_guard::from_str::<Value>(&raw).unwrap_or_else(|e| {
                         tracing::warn!(
                             target: "inkhaven::config_tui",
                             "{} parse failed: {e}",
@@ -842,7 +842,7 @@ fn open_annotation_editor(app: &mut App) {
 fn stage_rollback(app: &mut App, entry: &BackupEntry) -> Result<usize> {
     let raw = backup::read(entry)?;
     let backup_value =
-        serde_hjson::from_str::<Value>(&raw).context("parse backup HJSON")?;
+        crate::hjson_guard::from_str::<Value>(&raw).context("parse backup HJSON")?;
     let backup_index = hjson_index::parse(&raw).ok();
 
     // Walk every leaf in the backup and stage it into
@@ -1434,7 +1434,7 @@ fn perform_save(app: &mut App, edits: &[Edit]) -> Result<String> {
     let new_source = save::apply_edits(&working_index, &edits)?;
     // F3 safety net — never commit a config we can't parse back. A splice bug
     // would otherwise write a corrupt inkhaven.hjson with no clean recovery.
-    if let Err(e) = serde_hjson::from_str::<Value>(&new_source) {
+    if let Err(e) = crate::hjson_guard::from_str::<Value>(&new_source) {
         anyhow::bail!(
             "refusing to save: the edit produced invalid HJSON ({e}) — the file \
              was left unchanged; edit it by hand"
@@ -1449,7 +1449,7 @@ fn perform_save(app: &mut App, edits: &[Edit]) -> Result<String> {
 
     // Refresh load state so subsequent saves diff
     // against the new on-disk values.
-    let parsed_value = serde_hjson::from_str::<Value>(&new_source)
+    let parsed_value = crate::hjson_guard::from_str::<Value>(&new_source)
         .unwrap_or_else(|_| Value::Object(serde_json::Map::new()));
     let defaults_value =
         serde_json::to_value(Config::default()).unwrap_or(Value::Null);

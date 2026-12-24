@@ -341,12 +341,12 @@ mod tests {
 
     #[test]
     fn both_wire_forms_deserialize_and_a_bad_name_is_named() {
-        let short: StressRule = serde_hjson::from_str(r#""penultimate""#).unwrap();
-        let full: StressRule = serde_hjson::from_str(r#"{ primary: "penultimate" }"#).unwrap();
+        let short: StressRule = crate::hjson_guard::from_str(r#""penultimate""#).unwrap();
+        let full: StressRule = crate::hjson_guard::from_str(r#"{ primary: "penultimate" }"#).unwrap();
         assert_eq!(short, full);
         assert_eq!(short.primary, StressPlacement::Penultimate);
         assert_eq!(short.secondary, Secondary::None);
-        let e = serde_hjson::from_str::<StressRule>(r#""second""#).unwrap_err().to_string();
+        let e = crate::hjson_guard::from_str::<StressRule>(r#""second""#).unwrap_err().to_string();
         assert!(e.contains("unknown stress placement `second`"), "{e}");
     }
 
@@ -365,7 +365,7 @@ mod tests {
 
     #[test]
     fn the_lp_h_fields_deserialize() {
-        let r: StressRule = serde_hjson::from_str(
+        let r: StressRule = crate::hjson_guard::from_str(
             r#"{
                 primary: "penultimate", secondary: "alternating", direction: "left"
                 weight: { heavy: ["CVC"], attract: true }
@@ -382,7 +382,7 @@ mod tests {
         assert_eq!(r.affix("x"), None);
         assert_eq!(r.root("Kalama"), Some(1));
         assert!(r.to_string().contains("heavy syllable draws it"), "{r}");
-        let flag: StressRule = serde_hjson::from_str(r#"{ primary: "final", weight: true }"#).unwrap();
+        let flag: StressRule = crate::hjson_guard::from_str(r#"{ primary: "final", weight: true }"#).unwrap();
         assert_eq!(flag.weight, Some(Weight { closed: true, long: true, attract: true }));
         for bad in [
             r#"{ primary: "final", secondary: "every" }"#,
@@ -390,7 +390,7 @@ mod tests {
             r#"{ primary: "final", exceptions: [ { affix: "a", kind: "loud" } ] }"#,
             r#"{ primary: "final", exceptions: [ { root: "a" } ] }"#,
         ] {
-            assert!(serde_hjson::from_str::<StressRule>(bad).is_err(), "{bad}");
+            assert!(crate::hjson_guard::from_str::<StressRule>(bad).is_err(), "{bad}");
         }
     }
 }

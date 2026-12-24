@@ -47,7 +47,7 @@ mod tests {
         p.allophony = rules
             .iter()
             .map(|r| {
-                serde_hjson::from_str::<AllophonyRule>(&format!("{{ rule: \"{r}\" }}")).unwrap()
+                crate::hjson_guard::from_str::<AllophonyRule>(&format!("{{ rule: \"{r}\" }}")).unwrap()
             })
             .collect();
         // What `Phonology::from_hjson` does: NFC + split joined tokens (LI-4).

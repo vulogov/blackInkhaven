@@ -678,7 +678,7 @@ mod tests {
         // inflected form keeps the melody on its root syllables.
         let mut f = fixture();
         f.phon.tone = Some(
-            serde_hjson::from_str(r#"{ kind: "register", tones: ["H", "L"], sandhi: [ { rule: "L > H / _ L" } ] }"#).unwrap(),
+            crate::hjson_guard::from_str(r#"{ kind: "register", tones: ["H", "L"], sandhi: [ { rule: "L > H / _ L" } ] }"#).unwrap(),
         );
         f.entries[0].tone = Some("L L".into());
         f.entries[1].tone = Some("HL".into());

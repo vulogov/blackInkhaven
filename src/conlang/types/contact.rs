@@ -69,7 +69,7 @@ impl Contact {
             return Ok(None);
         }
         let block = crate::language_entry::extract_hjson_block(body).unwrap_or(body);
-        match serde_hjson::from_str::<ContactWrap>(block) {
+        match crate::hjson_guard::from_str::<ContactWrap>(block) {
             Ok(w) => Ok(w.contact.filter(|c| !c.is_empty())),
             Err(e) => Err(format!("contact HJSON parse failed: {e}")),
         }
@@ -96,7 +96,7 @@ impl LoanPhonology {
             return Ok(None);
         }
         let block = crate::language_entry::extract_hjson_block(body).unwrap_or(body);
-        match serde_hjson::from_str::<LoanWrap>(block) {
+        match crate::hjson_guard::from_str::<LoanWrap>(block) {
             Ok(w) => Ok(w.loan_phonology),
             Err(e) => Err(format!("loan_phonology HJSON parse failed: {e}")),
         }

@@ -214,7 +214,7 @@ mod tests {
     }
 
     fn parse(body: &str) -> StressRule {
-        serde_hjson::from_str(body).unwrap()
+        crate::hjson_guard::from_str(body).unwrap()
     }
 
     #[test]

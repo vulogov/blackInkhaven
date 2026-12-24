@@ -169,9 +169,10 @@ fn scaffold_chapters(project: &Path, book_name: Option<&str>) -> Result<()> {
     }
 
     let mut created = 0usize;
+    // 3.26 (audit P8) — one snapshot, kept current with `insert` so each new
+    // chapter orders after the previous one (was a reload per beat).
+    let mut h = Hierarchy::load(&store).map_err(|e| Error::Store(e.to_string()))?;
     for (beat_id, beat) in &pairs {
-        // Reload so each new chapter orders after the previous one.
-        let h = Hierarchy::load(&store).map_err(|e| Error::Store(e.to_string()))?;
         let book_node = h
             .get(book.id)
             .cloned()
@@ -186,6 +187,7 @@ fn scaffold_chapters(project: &Path, book_name: Option<&str>) -> Result<()> {
             InsertPosition::End,
         )?;
         let chapter_slug = chapter.slug.clone();
+        h.insert(chapter.clone());
 
         // A starter paragraph seeded with the beat's intention.
         let mut para = store.create_node(
@@ -209,6 +211,7 @@ fn scaffold_chapters(project: &Path, book_name: Option<&str>) -> Result<()> {
         store
             .update_paragraph_content(&mut para, body.as_bytes())
             .map_err(|e| Error::Store(format!("plan scaffold: seed paragraph: {e}")))?;
+        h.insert(para);
 
         // Back-link the beat to its new chapter.
         if let Some(mut bn) = h.get(*beat_id).cloned() {
@@ -489,7 +492,7 @@ fn thread_tension_weight(store: &Store, thread_id: uuid::Uuid) -> f32 {
         .get_content(thread_id)
         .ok()
         .flatten()
-        .and_then(|b| serde_hjson::from_str::<T>(&String::from_utf8_lossy(&b)).ok())
+        .and_then(|b| crate::hjson_guard::from_str::<T>(&String::from_utf8_lossy(&b)).ok())
         .and_then(|t| t.tension)
         .map(|t| (t as f32 / 10.0).clamp(0.0, 1.0))
         .unwrap_or(0.5)

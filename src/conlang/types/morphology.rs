@@ -249,7 +249,7 @@ impl Morphology {
             return Ok(None);
         }
         let block = crate::language_entry::extract_hjson_block(body).unwrap_or(body);
-        serde_hjson::from_str::<Self>(block)
+        crate::hjson_guard::from_str::<Self>(block)
             .map(Some)
             .map_err(|e| format!("morphology HJSON parse failed: {e}"))
     }

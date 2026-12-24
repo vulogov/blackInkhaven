@@ -258,7 +258,7 @@ fn parse_thread_summary(body: &str) -> Option<ThreadSummary> {
     if body.trim().is_empty() {
         return None;
     }
-    serde_hjson::from_str(body).ok()
+    crate::hjson_guard::from_str(body).ok()
 }
 
 fn list(
@@ -381,7 +381,7 @@ fn parse_thread_full(body: &str) -> Option<ThreadFull> {
     if body.trim().is_empty() {
         return None;
     }
-    serde_hjson::from_str(body).ok()
+    crate::hjson_guard::from_str(body).ok()
 }
 
 /// `inkhaven thread doctor`.
@@ -783,7 +783,7 @@ mod tests {
         // a future field addition can't ship a
         // template the user can't open.
         let body = seed_thread_body("test", None, "setup", "major");
-        let _: serde_hjson::Value = serde_hjson::from_str(&body)
+        let _: serde_hjson::Value = crate::hjson_guard::from_str(&body)
             .expect("seeded thread body must parse as HJSON");
     }
 

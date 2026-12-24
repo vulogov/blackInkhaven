@@ -69,7 +69,7 @@ mod tests {
     fn rules(specs: &[&str]) -> Vec<AllophonyRule> {
         specs
             .iter()
-            .map(|r| serde_hjson::from_str(&format!("{{ rule: \"{r}\" }}")).unwrap())
+            .map(|r| crate::hjson_guard::from_str(&format!("{{ rule: \"{r}\" }}")).unwrap())
             .collect()
     }
 

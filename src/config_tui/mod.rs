@@ -149,6 +149,6 @@ mod tests {
         let backup = std::fs::read_to_string(&outcome.backup).unwrap();
         assert!(backup.contains("daily_words: 0"));
         // Result re-parses as valid HJSON.
-        serde_hjson::from_str::<serde_json::Value>(&out).expect("valid HJSON");
+        crate::hjson_guard::from_str::<serde_json::Value>(&out).expect("valid HJSON");
     }
 }

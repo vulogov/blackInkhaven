@@ -40,7 +40,7 @@ use crate::crash::CrashReport;
 pub fn run(report_path: &Path, yes: bool, keep: bool) -> Result<()> {
     let body = std::fs::read_to_string(report_path)
         .with_context(|| format!("read crash report {}", report_path.display()))?;
-    let report: CrashReport = serde_hjson::from_str(&body)
+    let report: CrashReport = crate::hjson_guard::from_str(&body)
         .with_context(|| format!("parse crash report HJSON ({})", report_path.display()))?;
 
     println!(

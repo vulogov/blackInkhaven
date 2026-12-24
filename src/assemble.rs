@@ -726,7 +726,7 @@ fn jinja_context_for_node(
         let Ok(raw) = std::fs::read_to_string(layout.root.join(rel)) else {
             continue;
         };
-        match serde_hjson::from_str::<serde_json::Value>(&raw) {
+        match crate::hjson_guard::from_str::<serde_json::Value>(&raw) {
             Ok(v) => {
                 linked.insert(ln.slug.clone(), v);
             }

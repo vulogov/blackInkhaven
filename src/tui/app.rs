@@ -1489,7 +1489,7 @@ llm: {
         let raw = crate::config::DEFAULT_PROJECT_CONFIG;
         let edited = set_llm_default_in_hjson(raw, "ollama").unwrap();
         let cfg: crate::config::Config =
-            serde_hjson::from_str(&edited).expect("edited HJSON should still parse");
+            crate::hjson_guard::from_str(&edited).expect("edited HJSON should still parse");
         assert_eq!(cfg.llm.default, "ollama");
         // The two non-llm sections should round-trip unchanged.
         assert_eq!(cfg.language, "english");
@@ -1519,7 +1519,7 @@ sound: {
         let raw = crate::config::DEFAULT_PROJECT_CONFIG;
         let edited = set_sound_enabled_in_hjson(raw, true).unwrap();
         let cfg: crate::config::Config =
-            serde_hjson::from_str(&edited).expect("edited HJSON should still parse");
+            crate::hjson_guard::from_str(&edited).expect("edited HJSON should still parse");
         assert!(cfg.sound.enabled);
         // Sound-unrelated stanzas untouched.
         assert_eq!(cfg.language, "english");
@@ -1536,7 +1536,7 @@ sound: {
         assert!(out.contains("sound: {"), "got:\n{out}");
         assert!(out.contains("enabled: true"));
         let cfg: crate::config::Config =
-            serde_hjson::from_str(&out).expect("inserted HJSON should still parse");
+            crate::hjson_guard::from_str(&out).expect("inserted HJSON should still parse");
         assert!(cfg.sound.enabled);
     }
 
@@ -1553,7 +1553,7 @@ sound: {
             sound_idx < last_close,
             "sound block must be before root close — got:\n{out}"
         );
-        let _: crate::config::Config = serde_hjson::from_str(&out).expect("must parse");
+        let _: crate::config::Config = crate::hjson_guard::from_str(&out).expect("must parse");
     }
 
     #[test]
@@ -5053,6 +5053,9 @@ impl App {
     ) {
         match kind {
             BgJobKind::VoiceDownload => self.on_voice_downloaded(result),
+            BgJobKind::VoiceCatalog => self.on_voice_catalog_loaded(result),
+            BgJobKind::UniverseFetch => self.on_universe_fetched(result, false),
+            BgJobKind::UniverseRefresh => self.on_universe_fetched(result, true),
             BgJobKind::DeepRefresh => match result {
                 // The Ok payload is the outcome verb ("done" / "cancelled").
                 Ok(verb) => {
@@ -9043,6 +9046,16 @@ pub(super) enum BgJobKind {
     /// 3.26 (audit P3) — a Piper voice download (`curl`, up to 10 minutes), off
     /// the UI thread. The `Ok` payload is the voice key.
     VoiceDownload,
+    /// 3.26 (audit P3) — the Piper voice catalog refresh (`curl`, up to 30 s)
+    /// behind the voice picker. The `Ok` payload is empty: the worker writes
+    /// the cache and the completion handler opens the picker from disk.
+    VoiceCatalog,
+    /// 3.26 (audit P3) — the Typst Universe manifest fetch behind `Ctrl+V #`
+    /// (`reqwest`, up to 30 s); `UniverseRefresh` is the picker's `Ctrl+R`.
+    /// The `Ok` payload is the filter text to restore; the handler opens the
+    /// picker from the cache the worker wrote.
+    UniverseFetch,
+    UniverseRefresh,
 }
 
 /// An in-flight background job: its progress/result channel + a label + which
@@ -12457,43 +12470,85 @@ impl App {
                 "universe: open a paragraph first (Ctrl+V # inserts an #import)".into();
             return;
         }
-        self.status = "universe: fetching package list…".into();
-        let Some(entries) = self.load_universe_entries(false) else {
+        let ttl = std::time::Duration::from_secs(self.cfg.typst_universe.ttl_hours as u64 * 3600);
+        let cache_dir = self.layout.root.join(".inkhaven");
+        // 3.26 (audit P3) — a fresh cache opens at once; otherwise the fetch
+        // (up to 30 s) runs on a background job and the picker opens when it
+        // lands.
+        if crate::typst_universe::cache_is_fresh(&cache_dir, ttl) {
+            self.show_universe_picker(String::new(), false);
+            return;
+        }
+        self.start_universe_fetch(false, String::new());
+    }
+
+    /// 3.26 (audit P3) — fetch the Universe manifest off the UI thread. The
+    /// worker writes the cache (or falls back to the stale copy); the `Ok`
+    /// payload is the filter text to restore. `force` ignores the TTL (`Ctrl+R`).
+    fn start_universe_fetch(&mut self, force: bool, query: String) {
+        let cache_dir = self.layout.root.join(".inkhaven");
+        let url = self.cfg.typst_universe.url.clone();
+        let ttl = std::time::Duration::from_secs(self.cfg.typst_universe.ttl_hours as u64 * 3600);
+        let kind = if force { BgJobKind::UniverseRefresh } else { BgJobKind::UniverseFetch };
+        self.start_bg_job(kind, "typst universe", move |tx, _cancel| {
+            let loaded = if force {
+                crate::typst_universe::load_forced(&cache_dir, &url, crate::typst_universe::reqwest_fetch)
+            } else {
+                crate::typst_universe::load(&cache_dir, &url, ttl, crate::typst_universe::reqwest_fetch)
+            };
+            let _ = tx.send(BgMsg::Done(loaded.map(|_| query)));
+        });
+    }
+
+    /// 3.26 (audit P3) — the background Universe fetch finished.
+    fn on_universe_fetched(&mut self, result: std::result::Result<String, String>, refreshed: bool) {
+        match result {
+            Ok(query) => {
+                // A refresh only lands in a picker that is still open; a first
+                // open needs a paragraph to insert into.
+                if refreshed && !matches!(self.modal, Modal::UniversePicker { .. }) {
+                    return;
+                }
+                if self.opened.is_none() {
+                    self.status = "universe: package list cached · open a paragraph and press Ctrl+V # again".into();
+                    return;
+                }
+                self.show_universe_picker(query, refreshed);
+            }
+            Err(e) => self.status = format!("universe: {e}"),
+        }
+    }
+
+    /// Open (or re-open) the Universe picker from the on-disk cache, never the
+    /// network, restoring `query` as the filter.
+    fn show_universe_picker(&mut self, query: String, refreshed: bool) {
+        let Some(entries) = self.load_universe_entries() else {
             return; // loader set the status
         };
-        self.status =
-            "universe: type to filter · ↑↓ · Enter inserts #import · Ctrl+R refresh · Esc".into();
-        self.modal = Modal::UniversePicker {
-            input: TextInput::new(),
-            entries,
-            cursor: 0,
-            scroll: 0,
+        let n = entries.len();
+        let mut input = TextInput::new();
+        let qlen = query.chars().count();
+        input.set_with_cursor(query, qlen);
+        self.modal = Modal::UniversePicker { input, entries, cursor: 0, scroll: 0 };
+        self.status = if refreshed {
+            format!("universe: refreshed ({n} packages) · type to filter · Enter inserts #import · Esc")
+        } else {
+            "universe: type to filter · ↑↓ · Enter inserts #import · Ctrl+R refresh · Esc".into()
         };
     }
 
-    /// Load the Typst Universe manifest and map it to picker rows. `force`
-    /// bypasses the TTL cache (the `Ctrl+R` refresh). Returns `None` and sets a
-    /// status message on error / empty list.
-    fn load_universe_entries(&mut self, force: bool) -> Option<Vec<ScriptPickerEntry>> {
+    /// Map the cached Universe manifest to picker rows. Reads the cache only:
+    /// the fetch already happened (or the cache is fresh). Returns `None` and
+    /// sets a status message on error / empty list.
+    fn load_universe_entries(&mut self) -> Option<Vec<ScriptPickerEntry>> {
         let cache_dir = self.layout.root.join(".inkhaven");
         let url = &self.cfg.typst_universe.url;
-        let loaded = if force {
-            crate::typst_universe::load_forced(
-                &cache_dir,
-                url,
-                crate::typst_universe::reqwest_fetch,
-            )
-        } else {
-            let ttl = std::time::Duration::from_secs(
-                self.cfg.typst_universe.ttl_hours as u64 * 3600,
-            );
-            crate::typst_universe::load(
-                &cache_dir,
-                url,
-                ttl,
-                crate::typst_universe::reqwest_fetch,
-            )
-        };
+        let loaded = crate::typst_universe::load(
+            &cache_dir,
+            url,
+            std::time::Duration::MAX,
+            |_url: &str| Err("no package list cached".to_string()),
+        );
         let packages = match loaded {
             Ok(p) => p,
             Err(e) => {
@@ -12542,18 +12597,8 @@ impl App {
                 Modal::UniversePicker { input, .. } => input.as_str().to_string(),
                 _ => return,
             };
-            self.status = "universe: refreshing package list…".into();
-            if let Some(entries) = self.load_universe_entries(true) {
-                let n = entries.len();
-                let mut input = TextInput::new();
-                let qlen = query.chars().count();
-                input.set_with_cursor(query, qlen);
-                self.modal = Modal::UniversePicker { input, entries, cursor: 0, scroll: 0 };
-                self.status = format!(
-                    "universe: refreshed ({n} packages) · type to filter · Enter inserts #import · Esc"
-                );
-            }
-            // On error the loader set the status; leave the modal as-is.
+            self.start_universe_fetch(true, query);
+            // The picker stays open on the old list until the fetch lands.
             return;
         }
 
@@ -24532,7 +24577,6 @@ impl App {
     fn open_tts_voice_picker(&mut self) {
         use super::piper::catalog::Catalog;
         use super::piper::download::curl_get_json;
-        use super::voice_picker::TtsVoicePickerState;
         let cfg = &self.cfg.editor.tts;
         let voices_dir = match crate::path_safety::resolve_within_str(
             &self.layout.root,
@@ -24550,11 +24594,68 @@ impl App {
         let ttl = std::time::Duration::from_secs(
             cfg.catalog_ttl_hours as u64 * 3600,
         );
+        // 3.26 (audit P3) — a fresh cache opens at once; a stale or missing one
+        // is refreshed on a background job (curl, up to 30 s) so the editor keeps
+        // drawing, autosaving and mirroring meanwhile.
+        if super::piper::catalog::cache_is_fresh(&voices_dir, ttl) {
+            self.show_tts_voice_picker(&voices_dir, ttl, None);
+            return;
+        }
+        let url = cfg.catalog_url.clone();
+        let dir = voices_dir.clone();
+        let started = self.start_bg_job(BgJobKind::VoiceCatalog, "voice catalog", move |tx, _cancel| {
+            let r = Catalog::load(&dir, &url, ttl, curl_get_json)
+                .map(|_| String::new())
+                .map_err(|e| e.to_user_message());
+            let _ = tx.send(BgMsg::Done(r));
+        });
+        if !started {
+            // Another job holds the slot: open from whatever is on disk.
+            self.show_tts_voice_picker(&voices_dir, ttl, Some("catalog refresh deferred: a background job is running".into()));
+        }
+    }
+
+    /// 3.26 (audit P3) — the background catalog refresh finished. On success the
+    /// cache was just written, so it is read as fresh; on failure the picker
+    /// falls back to the stale cache or the downloaded voices, offline.
+    fn on_voice_catalog_loaded(&mut self, result: std::result::Result<String, String>) {
+        let Ok(voices_dir) = crate::path_safety::resolve_within_str(
+            &self.layout.root,
+            self.cfg.editor.tts.voices_dir.trim(),
+        ) else {
+            return;
+        };
+        match result {
+            Ok(_) => self.show_tts_voice_picker(&voices_dir, std::time::Duration::MAX, None),
+            Err(reason) => {
+                let ttl = std::time::Duration::from_secs(self.cfg.editor.tts.catalog_ttl_hours as u64 * 3600);
+                self.show_tts_voice_picker(&voices_dir, ttl, Some(reason))
+            }
+        }
+    }
+
+    /// Build + show the voice picker from disk only (never the network):
+    /// `offline` is the reason a refresh did not happen, if any.
+    fn show_tts_voice_picker(
+        &mut self,
+        voices_dir: &std::path::Path,
+        ttl: std::time::Duration,
+        offline: Option<String>,
+    ) {
+        use super::piper::catalog::Catalog;
+        use super::piper::PiperUnavailable;
+        use super::voice_picker::TtsVoicePickerState;
+        let voices_dir = voices_dir.to_path_buf();
+        let cfg = &self.cfg.editor.tts;
+        let reason = offline.unwrap_or_else(|| "catalog cache expired".into());
+        let no_network = |_url: &str| -> std::result::Result<Vec<u8>, PiperUnavailable> {
+            Err(PiperUnavailable::DownloadFailed(reason.clone()))
+        };
         let state = match Catalog::load(
             &voices_dir,
             &cfg.catalog_url,
             ttl,
-            curl_get_json,
+            no_network,
         ) {
             Ok(catalog) => TtsVoicePickerState::from_catalog(&catalog, &voices_dir),
             Err(e) => TtsVoicePickerState::from_dir_only(

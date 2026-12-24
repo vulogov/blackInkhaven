@@ -77,7 +77,7 @@ mod tests {
     use super::*;
 
     fn system(body: &str) -> Result<ToneSystem, String> {
-        serde_hjson::from_str(body).map_err(|e| e.to_string())
+        crate::hjson_guard::from_str(body).map_err(|e| e.to_string())
     }
 
     #[test]

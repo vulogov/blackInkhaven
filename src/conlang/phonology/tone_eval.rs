@@ -146,7 +146,7 @@ mod tests {
         let rules = sandhi
             .iter()
             .map(|r| {
-                serde_hjson::from_str(&format!("{{ rule: \"{r}\" }}")).unwrap()
+                crate::hjson_guard::from_str(&format!("{{ rule: \"{r}\" }}")).unwrap()
             })
             .collect();
         ToneSystem {

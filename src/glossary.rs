@@ -58,7 +58,7 @@ impl GlossaryEntry {
     /// Parse one HJSON paragraph body into an entry. Tolerant — a malformed body
     /// yields `None`; unknown fields are ignored.
     pub fn from_hjson(body: &str) -> Option<GlossaryEntry> {
-        serde_hjson::from_str::<GlossaryEntry>(body).ok()
+        crate::hjson_guard::from_str::<GlossaryEntry>(body).ok()
     }
 
     /// Whether this entry is usable (has a non-empty canonical term).

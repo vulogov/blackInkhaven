@@ -273,7 +273,7 @@ fn render_world(layout: &ProjectLayout, h: &Hierarchy, book_id: uuid::Uuid) -> S
 /// normal renderer.
 fn render_entry(title: &str, content_type: Option<&str>, body: &str) -> String {
     if content_type == Some("hjson") {
-        match serde_hjson::from_str::<serde_json::Value>(body) {
+        match crate::hjson_guard::from_str::<serde_json::Value>(body) {
             Ok(value) => format!(
                 "<section class=\"entry\"><h3 id=\"{}\">{}</h3>\n{}</section>\n",
                 slugify(title),

@@ -156,7 +156,7 @@ impl AllowList {
     pub(crate) fn load(layout: &ProjectLayout) -> std::result::Result<AllowList, String> {
         let path = Self::path(layout);
         let Ok(raw) = std::fs::read_to_string(&path) else { return Ok(AllowList::default()) };
-        serde_hjson::from_str::<AllowList>(&raw).map_err(|e| format!("{}: {e}", path.display()))
+        crate::hjson_guard::from_str::<AllowList>(&raw).map_err(|e| format!("{}: {e}", path.display()))
     }
 
     pub(crate) fn allows(&self, key: &str) -> bool {
@@ -1244,10 +1244,10 @@ mod tests {
 
     #[test]
     fn allowlist_parses_hjson() {
-        let a: AllowList = serde_hjson::from_str("{\n  allow: [\n    \"telephone\"\n    \"Royal Navy\"\n  ]\n  terms: [\n    { term: \"steam tram\", year: 1873 }\n  ]\n}").unwrap();
+        let a: AllowList = crate::hjson_guard::from_str("{\n  allow: [\n    \"telephone\"\n    \"Royal Navy\"\n  ]\n  terms: [\n    { term: \"steam tram\", year: 1873 }\n  ]\n}").unwrap();
         assert!(a.allows("Telephone"));
         assert!(!a.allows("railway"));
-        let u: AllowList = serde_hjson::from_str("{ allow: [ \"Łódź\" ] }").unwrap();
+        let u: AllowList = crate::hjson_guard::from_str("{ allow: [ \"Łódź\" ] }").unwrap();
         assert!(u.allows("łódź"), "allowlist case folding must be Unicode, not ASCII");
         assert_eq!(a.terms[0].year, 1873);
     }

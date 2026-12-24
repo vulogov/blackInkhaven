@@ -767,7 +767,7 @@ mod tests {
     #[test]
     fn interview_answers_fold_onto_the_starter_base_into_a_valid_world() {
         let base: Value =
-            serde_hjson::from_str(&crate::world::starter_template("Thalor")).expect("starter parses");
+            crate::hjson_guard::from_str(&crate::world::starter_template("Thalor")).expect("starter parses");
         let mut ops = Vec::new();
         for line in [
             "/star M",
@@ -852,7 +852,7 @@ mod tests {
     #[test]
     fn validate_ops_retries_scalars_as_strings_and_names_the_bad_op() {
         let base: Value =
-            serde_hjson::from_str(&crate::world::starter_template("Thalor")).expect("starter parses");
+            crate::hjson_guard::from_str(&crate::world::starter_template("Thalor")).expect("starter parses");
         // A name that parsed as a number lands as text.
         let Command::Shape { ops, .. } = parse("/set name 1984") else { panic!() };
         let ops = validate_ops(&base, ops).expect("retried as a string");
@@ -877,7 +877,7 @@ mod tests {
     #[test]
     fn a_name_that_reads_as_yes_or_a_number_stays_the_text_typed() {
         let base: Value =
-            serde_hjson::from_str(&crate::world::starter_template("Thalor")).expect("starter parses");
+            crate::hjson_guard::from_str(&crate::world::starter_template("Thalor")).expect("starter parses");
         for name in ["Ja", "Si", "Non", "Да", "on", "007", "1,5", "+5", "True"] {
             let Command::Shape { ops, .. } = parse(&format!("/set name {name}")) else { panic!() };
             let ops = validate_ops(&base, ops).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -924,7 +924,7 @@ mod tests {
     #[test]
     fn fold_ops_refuses_a_delta_that_breaks_the_schema() {
         let base: Value =
-            serde_hjson::from_str(&crate::world::starter_template("Thalor")).expect("starter parses");
+            crate::hjson_guard::from_str(&crate::world::starter_template("Thalor")).expect("starter parses");
         let ops = vec![Op::Set {
             path: vec!["astronomy".into(), "star".into(), "luminosity_solar".into()],
             value: json!("bright"),

@@ -219,7 +219,7 @@ mod tests {
         .collect();
         p.templates = [(
             "root".to_string(),
-            vec![serde_hjson::from_str(r#"{ "pattern": "C V (C) V" }"#).unwrap()],
+            vec![crate::hjson_guard::from_str(r#"{ "pattern": "C V (C) V" }"#).unwrap()],
         )]
         .into_iter()
         .collect();

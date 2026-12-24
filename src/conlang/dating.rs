@@ -142,9 +142,9 @@ mod tests {
             #[serde(default, deserialize_with = "de_opt_when")]
             since: Option<String>,
         }
-        let a: R = serde_hjson::from_str("{ since: 1200 }").unwrap();
-        let b: R = serde_hjson::from_str("{ since: \"third_age\" }").unwrap();
-        let c: R = serde_hjson::from_str("{ }").unwrap();
+        let a: R = crate::hjson_guard::from_str("{ since: 1200 }").unwrap();
+        let b: R = crate::hjson_guard::from_str("{ since: \"third_age\" }").unwrap();
+        let c: R = crate::hjson_guard::from_str("{ }").unwrap();
         assert_eq!((a.since.as_deref(), b.since.as_deref(), c.since), (Some("1200"), Some("third_age"), None));
     }
 }

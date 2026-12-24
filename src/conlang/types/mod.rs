@@ -101,7 +101,7 @@ impl Phonology {
         // exists, else parse the whole body — and propagate the real error
         // either way.
         let block = crate::language_entry::extract_hjson_block(body).unwrap_or(body);
-        serde_hjson::from_str::<Self>(block)
+        crate::hjson_guard::from_str::<Self>(block)
             .map(|mut p| {
                 p.normalize();
                 Some(p)
@@ -349,7 +349,7 @@ mod tests {
     #[test]
     fn resolve_rules_covers_rule_sets_declared_outside_the_block() {
         let p = phon(BASIC);
-        let mut rules = vec![serde_hjson::from_str::<AllophonyRule>("{ rule: \"pa > t / _ #\" }").unwrap()];
+        let mut rules = vec![crate::hjson_guard::from_str::<AllophonyRule>("{ rule: \"pa > t / _ #\" }").unwrap()];
         p.resolve_rules(&mut rules);
         assert_eq!(rules[0].lhs, vec![PatternAtom::Symbol("p".into()), PatternAtom::Symbol("a".into())]);
     }

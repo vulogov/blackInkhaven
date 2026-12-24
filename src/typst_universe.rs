@@ -172,6 +172,12 @@ fn is_cache_fresh(path: &Path, ttl: Duration, now: SystemTime) -> bool {
         .unwrap_or(false)
 }
 
+/// 3.26 (audit P3) — true when `cache_dir`'s package list is younger than `ttl`,
+/// i.e. [`load`] would not touch the network.
+pub fn cache_is_fresh(cache_dir: &Path, ttl: Duration) -> bool {
+    is_cache_fresh(&cache_dir.join(CACHE_FILENAME), ttl, SystemTime::now())
+}
+
 /// Load the package list: fresh cache → refetch → stale fallback. `fetch` is
 /// injected so tests can drive it without a network. `cache_dir` is the
 /// project's `.inkhaven/` directory.

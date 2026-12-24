@@ -87,7 +87,7 @@ mod tests {
 
     #[test]
     fn a_scheme_deserializes_with_its_contextual_rules() {
-        let s: RomanizationScheme = serde_hjson::from_str(
+        let s: RomanizationScheme = crate::hjson_guard::from_str(
             r##"{
               name: "latin"
               mappings: [ { ipa: "k", roman: "c" }, { ipa: "s", roman: "c" } ]
@@ -110,8 +110,8 @@ mod tests {
 
     #[test]
     fn mappings_and_contextual_default_to_empty() {
-        let s: RomanizationScheme = serde_hjson::from_str(r#"{ name: "bare" }"#).unwrap();
+        let s: RomanizationScheme = crate::hjson_guard::from_str(r#"{ name: "bare" }"#).unwrap();
         assert!(s.mappings.is_empty() && s.contextual.is_empty());
-        assert!(serde_hjson::from_str::<RomanizationScheme>(r#"{ mappings: [] }"#).is_err(), "name is required");
+        assert!(crate::hjson_guard::from_str::<RomanizationScheme>(r#"{ mappings: [] }"#).is_err(), "name is required");
     }
 }
