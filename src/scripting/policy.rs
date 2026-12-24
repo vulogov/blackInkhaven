@@ -784,6 +784,27 @@ pub struct Policy {
     /// and any custom user words. Empty = no bootstrap.
     #[serde(default)]
     pub bootstrap: String,
+
+    /// 3.27 (audit P11) — wall-clock budget, in milliseconds, for an
+    /// interactive eval (`Ctrl+Z E`, `inkhaven bund`), the bootstrap and the
+    /// Script nodes run at open. A loop or registered word past it stops with
+    /// an error. `0` = no limit.
+    #[serde(default = "default_eval_timeout_ms")]
+    pub eval_timeout_ms: u64,
+
+    /// 3.27 (audit P11) — the same budget for one hook fire (`hook.on_save`,
+    /// …). Hooks run on the editor's thread, so this is kept short. `0` = no
+    /// limit.
+    #[serde(default = "default_hook_timeout_ms")]
+    pub hook_timeout_ms: u64,
+}
+
+fn default_eval_timeout_ms() -> u64 {
+    super::DEFAULT_EVAL_TIMEOUT_MS
+}
+
+fn default_hook_timeout_ms() -> u64 {
+    super::DEFAULT_HOOK_TIMEOUT_MS
 }
 
 fn default_trust_decision() -> String {
@@ -801,6 +822,8 @@ impl Default for Policy {
             fs_unsandboxed: false,
             trust_decision: default_trust_decision(),
             bootstrap: String::new(),
+            eval_timeout_ms: default_eval_timeout_ms(),
+            hook_timeout_ms: default_hook_timeout_ms(),
         }
     }
 }

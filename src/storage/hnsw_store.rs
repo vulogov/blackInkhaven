@@ -93,8 +93,34 @@ const EF_CONSTRUCTION: usize = 200;
 
 /// `hnsw_rs` `file_dump` basename → `graph.hnsw.graph` / `graph.hnsw.data`.
 const GRAPH_BASENAME: &str = "graph";
-/// Temp basename used while re-dumping, renamed over `GRAPH_BASENAME` on save.
+/// 3.27 — the temp basename builds before 3.27 dumped to; swept on save.
 const GRAPH_TMP_BASENAME: &str = "graph.next";
+
+/// A graph dump basename this store wrote: the legacy `graph`, the pre-3.27
+/// `graph.next`, or a generation `graph-<hex>`. Anything else in a map is not
+/// trusted as a path component.
+fn is_graph_basename(name: &str) -> bool {
+    name == GRAPH_BASENAME
+        || name == GRAPH_TMP_BASENAME
+        || name
+            .strip_prefix(GRAPH_BASENAME)
+            .and_then(|r| r.strip_prefix('-'))
+            .is_some_and(|r| !r.is_empty() && r.chars().all(|c| c.is_ascii_alphanumeric()))
+}
+
+/// Remove every graph dump in `dir` except `keep` (best effort).
+fn remove_graph_dumps(dir: &Path, keep: Option<&str>) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let base = name.strip_suffix(".hnsw.graph").or_else(|| name.strip_suffix(".hnsw.data"));
+        if let Some(base) = base {
+            if is_graph_basename(base) && Some(base) != keep {
+                let _ = fs::remove_file(e.path());
+            }
+        }
+    }
+}
 const MAP_FILE: &str = "vecmap.json";
 const RECORDS_FILE: &str = "records.bin";
 
@@ -120,6 +146,13 @@ const MAX_OVERSEARCH: usize = 4096;
 #[derive(Serialize, Deserialize)]
 struct VecMap {
     next_idx: usize,
+    /// 3.27 (audit C25) — the basename of the graph dump this map describes.
+    /// Each save dumps under a fresh `graph-<id>` and only then writes this
+    /// map, so the map names the one dump it was written with: a crash before
+    /// it leaves the previous map pointing at the previous (still present)
+    /// dump. Absent in maps written before 3.27 = the fixed `graph`.
+    #[serde(default)]
+    graph: Option<String>,
     /// `(document id, internal hnsw DataId)` pairs — the live (non-tombstoned)
     /// mappings only.
     entries: Vec<(String, usize)>,
@@ -225,16 +258,22 @@ impl VecStore {
         dir: &Path,
         record_map: &HashMap<String, Vec<f32>>,
     ) -> Result<Option<Self>> {
-        let graph = dir.join(format!("{GRAPH_BASENAME}.hnsw.graph"));
-        let data = dir.join(format!("{GRAPH_BASENAME}.hnsw.data"));
         let mapf = dir.join(MAP_FILE);
-        if !(graph.is_file() && data.is_file() && mapf.is_file()) {
+        if !mapf.is_file() {
             return Ok(None);
         }
-
         let raw = fs::read(&mapf).map_err(|e| anyhow!("read {mapf:?}: {e}"))?;
         let map: VecMap =
             serde_json::from_slice(&raw).map_err(|e| anyhow!("parse {mapf:?}: {e}"))?;
+        let basename = map.graph.clone().unwrap_or_else(|| GRAPH_BASENAME.to_string());
+        if !is_graph_basename(&basename) {
+            return Ok(None);
+        }
+        let graph = dir.join(format!("{basename}.hnsw.graph"));
+        let data = dir.join(format!("{basename}.hnsw.data"));
+        if !(graph.is_file() && data.is_file()) {
+            return Ok(None);
+        }
 
         // The live map must describe exactly the records we hold; otherwise the
         // dump is stale relative to records.bin and we can't trust it.
@@ -250,7 +289,7 @@ impl VecStore {
         // whole session (CLI process or TUI), so this is a bounded, one-time
         // cost — not a growing leak. The default (non-mmap) reload copies the
         // point data into memory, so re-dumping over the files on `save` is safe.
-        let io: &'static mut HnswIo = Box::leak(Box::new(HnswIo::new(dir, GRAPH_BASENAME)));
+        let io: &'static mut HnswIo = Box::leak(Box::new(HnswIo::new(dir, &basename)));
         let hnsw: Hnsw<'static, f32, DistCosine> = io
             .load_hnsw::<f32, DistCosine>()
             .map_err(|e| anyhow!("reload hnsw graph: {e}"))?;
@@ -373,19 +412,13 @@ impl VecStore {
     /// the project had never been embedded. `reindex` uses this when the
     /// embedding model's width no longer matches the stored vectors.
     pub fn reset(&mut self) -> Result<()> {
-        for name in [
-            RECORDS_FILE.to_string(),
-            MAP_FILE.to_string(),
-            format!("{GRAPH_BASENAME}.hnsw.graph"),
-            format!("{GRAPH_BASENAME}.hnsw.data"),
-            format!("{GRAPH_TMP_BASENAME}.hnsw.graph"),
-            format!("{GRAPH_TMP_BASENAME}.hnsw.data"),
-        ] {
+        for name in [RECORDS_FILE, MAP_FILE] {
             let p = self.dir.join(name);
             if p.exists() {
                 fs::remove_file(&p).map_err(|e| anyhow!("remove {p:?}: {e}"))?;
             }
         }
+        remove_graph_dumps(&self.dir, None);
         *self = Self::empty(self.dir.clone());
         Ok(())
     }
@@ -513,9 +546,10 @@ impl VecStore {
     /// Compacts first when the graph is more than [`ORPHAN_COMPACT_THRESHOLD`]
     /// dead points, so a long editing session's re-`upsert` orphans can't
     /// accumulate without bound. Writes `records.bin` first (durable), then the
-    /// graph dump, then `vecmap.json` last as the accelerator's commit marker —
-    /// so a crash mid-save leaves `open` to rebuild the graph from records
-    /// rather than trust a half-written dump.
+    /// graph dump under a fresh generation name, then `vecmap.json` last as the
+    /// commit marker naming that dump, and only then removes older dumps — so a
+    /// crash at any point leaves a map and the one dump it was written with
+    /// (or nothing to trust, and `open` rebuilds from records).
     pub fn save(&mut self) -> Result<()> {
         if self.orphan_fraction() > ORPHAN_COMPACT_THRESHOLD && !self.records.is_empty() {
             self.compact();
@@ -534,24 +568,21 @@ impl VecStore {
         crate::io_atomic::write(&self.dir.join(RECORDS_FILE), &bytes)
             .map_err(|e| anyhow!("write records: {e}"))?;
 
-        // 2. graph dump — temp basename, then rename into place.
-        let tmp_graph = self.dir.join(format!("{GRAPH_TMP_BASENAME}.hnsw.graph"));
-        let tmp_data = self.dir.join(format!("{GRAPH_TMP_BASENAME}.hnsw.data"));
-        let _ = fs::remove_file(&tmp_graph);
-        let _ = fs::remove_file(&tmp_data);
-        self.hnsw
-            .file_dump(&self.dir, GRAPH_TMP_BASENAME)
+        // 2. graph dump — under a fresh basename, never over the dump the
+        //    current map names (3.27, audit C25: renaming over it opened a
+        //    window where a new graph met the old map, or a new `.graph` the
+        //    old `.data`).
+        let fresh = format!("{GRAPH_BASENAME}-{}", uuid::Uuid::new_v4().simple());
+        let dumped = self
+            .hnsw
+            .file_dump(&self.dir, &fresh)
             .map_err(|e| anyhow!("dump hnsw graph: {e}"))?;
-        let final_graph = self.dir.join(format!("{GRAPH_BASENAME}.hnsw.graph"));
-        let final_data = self.dir.join(format!("{GRAPH_BASENAME}.hnsw.data"));
-        fs::rename(&tmp_graph, &final_graph)
-            .map_err(|e| anyhow!("commit graph file {final_graph:?}: {e}"))?;
-        fs::rename(&tmp_data, &final_data)
-            .map_err(|e| anyhow!("commit graph data {final_data:?}: {e}"))?;
 
-        // 3. vecmap.json — the commit marker, written last (atomically).
+        // 3. vecmap.json — the commit marker, written last (atomically), naming
+        //    the dump it belongs to.
         let map = VecMap {
             next_idx: self.next_idx,
+            graph: Some(dumped.clone()),
             entries: self
                 .id_to_idx
                 .iter()
@@ -561,6 +592,10 @@ impl VecStore {
         let map_bytes = serde_json::to_vec(&map).map_err(|e| anyhow!("serialize vecmap: {e}"))?;
         crate::io_atomic::write(&self.dir.join(MAP_FILE), &map_bytes)
             .map_err(|e| anyhow!("write vecmap: {e}"))?;
+
+        // 4. Only now drop every other dump (the previous generation, a legacy
+        //    `graph`, a `graph.next` left by an older build, a crashed save's).
+        remove_graph_dumps(&self.dir, Some(&dumped));
         Ok(())
     }
 
@@ -583,6 +618,97 @@ impl VecStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn dumps_in(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".hnsw.graph"))
+            .collect();
+        v.sort();
+        v
+    }
+
+    fn seeded(path: &str, n: usize, dim: usize) -> VecStore {
+        let mut s = VecStore::open(path).unwrap();
+        for i in 0..n {
+            s.upsert(format!("id{i}"), vec_for(i, dim), Metadata::default()).unwrap();
+        }
+        // One re-upsert leaves an orphan, so a fast-path reload is visible
+        // (a rebuild resets next_idx to the live count).
+        s.upsert("id0".into(), vec_for(0, dim), Metadata::default()).unwrap();
+        s
+    }
+
+    #[test]
+    fn a_crashed_save_s_dump_never_meets_the_old_map() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap().to_string();
+        let dim = 16;
+        let mut s = seeded(&path, 40, dim);
+        s.save().unwrap();
+        let committed = dumps_in(dir.path());
+        assert_eq!(committed.len(), 1, "one generation on disk: {committed:?}");
+        assert!(committed[0].starts_with("graph-"));
+
+        // A later save crashed after dumping a *different* graph (renumbered,
+        // as compaction does) but before writing vecmap.json.
+        let other = VecStore::from_records(dir.path().to_path_buf(), s.records.clone(), dim);
+        other.hnsw.file_dump(dir.path(), "graph-crashed").unwrap();
+        drop(s);
+
+        let mut s = VecStore::open(&path).unwrap();
+        assert_eq!(s.next_idx, 41, "the committed generation loaded on the fast path");
+        let hits = s.query(Query::new(vec_for(7, dim)).with_limit(1)).unwrap();
+        assert_eq!(hits[0].id, "id7", "ids map through the dump the map names");
+
+        // The next save sweeps the crashed dump and the old generation.
+        s.save().unwrap();
+        let after = dumps_in(dir.path());
+        assert_eq!(after.len(), 1, "{after:?}");
+        assert_ne!(after[0], committed[0]);
+        assert!(!after.iter().any(|n| n.contains("crashed")));
+    }
+
+    #[test]
+    fn a_pre_3_27_index_opens_on_the_fast_path_and_is_migrated_on_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap().to_string();
+        let dim = 16;
+        let mut s = seeded(&path, 30, dim);
+        s.save().unwrap();
+        drop(s);
+        // Rewrite it the way 3.26 left it: fixed `graph.*` files, no `graph`
+        // field in the map.
+        let gen_name = dumps_in(dir.path())[0].trim_end_matches(".hnsw.graph").to_string();
+        for ext in ["hnsw.graph", "hnsw.data"] {
+            fs::rename(dir.path().join(format!("{gen_name}.{ext}")), dir.path().join(format!("graph.{ext}"))).unwrap();
+        }
+        let mapf = dir.path().join(MAP_FILE);
+        let mut m: serde_json::Value = serde_json::from_slice(&fs::read(&mapf).unwrap()).unwrap();
+        m.as_object_mut().unwrap().remove("graph");
+        fs::write(&mapf, serde_json::to_vec(&m).unwrap()).unwrap();
+
+        let mut s = VecStore::open(&path).unwrap();
+        assert_eq!(s.next_idx, 31, "legacy dump reloaded, not rebuilt");
+        let hits = s.query(Query::new(vec_for(3, dim)).with_limit(1)).unwrap();
+        assert_eq!(hits[0].id, "id3");
+        s.save().unwrap();
+        let after = dumps_in(dir.path());
+        assert_eq!(after.len(), 1);
+        assert!(after[0].starts_with("graph-"), "migrated to a generation: {after:?}");
+    }
+
+    #[test]
+    fn a_map_naming_an_unexpected_basename_is_not_followed() {
+        assert!(is_graph_basename("graph"));
+        assert!(is_graph_basename("graph-0a1b"));
+        assert!(!is_graph_basename("graph-"));
+        assert!(!is_graph_basename("../graph-1"));
+        assert!(!is_graph_basename("graph-1/../../x"));
+        assert!(!is_graph_basename("other"));
+    }
 
     fn vec_for(seed: usize, dim: usize) -> Vec<f32> {
         (0..dim)

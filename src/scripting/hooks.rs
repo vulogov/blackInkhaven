@@ -112,6 +112,11 @@ pub fn fire(name: &str, args: Vec<Value>) {
     // the hook eval so we can attribute output that arrived
     // afterwards to this specific fire.
     let _ = super::stdlib::io::drain_print_buffer();
+    // 3.27 (audit P11) — a hook runs on the editor's thread: a runaway loop or
+    // recursion in it stops with an error instead of freezing the editor.
+    let _budget = super::budget::Budget::start_ms(
+        super::POLICY.get().map(|p| p.hook_timeout_ms).unwrap_or(super::DEFAULT_HOOK_TIMEOUT_MS),
+    );
     let outcome = super::with_adam(|bund| {
         // 3.22 — a store mutation inside the lambda must not re-enter the
         // write lock we hold: nested hooks are skipped, like from a script.
@@ -139,7 +144,10 @@ pub fn fire(name: &str, args: Vec<Value>) {
         super::drain_current_stack(&mut bund.vm);
         match evaluated {
             Ok(Ok(_)) => Ok(()),
-            Ok(Err(e)) => Err(anyhow::anyhow!("eval: {e}")),
+            Ok(Err(e)) => Err(anyhow::anyhow!(
+                "eval: {}",
+                super::budget::take_stop_reason().map(str::to_string).unwrap_or(e)
+            )),
             Err(_) => Err(anyhow::anyhow!("hook panicked (isolated)")),
         }
     });

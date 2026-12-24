@@ -136,19 +136,62 @@ pub fn flatten_prose(raw: &str) -> String {
 
 /// Index of the `]` that closes the bracket group opened just before `s` (i.e.
 /// `s` is the text *after* a `[`), accounting for nested `[`…`]`. `None` if the
-/// group is never closed. Shared by the typst + docx footnote extractors.
+/// group is never closed. Shared by the typst / docx / epub footnote
+/// extractors and the `#lang` span parser.
+///
+/// 3.27 (audit C22) — Typst-aware: a backslash escapes the next character
+/// (`\]` is a literal bracket), and a raw run (`` `…` ``, ```` ```…``` ````,
+/// closed by the same number of backticks) is skipped whole, so a bracket
+/// inside code does not close the group. An unclosed backtick run is literal.
+/// Comments are not interpreted: `//` is far more often a URL than a comment
+/// inside a footnote.
 pub(crate) fn matching_bracket(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
     let mut depth = 0usize;
-    for (i, c) in s.char_indices() {
-        match c {
-            '[' => depth += 1,
-            ']' => {
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'\\' => i += 1,
+            b'`' => {
+                let run = b[i..].iter().take_while(|&&c| c == b'`').count();
+                if let Some(close) = raw_close(b, i + run, run) {
+                    i = close + run;
+                    continue;
+                }
+                i += run;
+                continue;
+            }
+            b'[' => depth += 1,
+            b']' => {
                 if depth == 0 {
                     return Some(i);
                 }
                 depth -= 1;
             }
             _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The start of the backtick run of exactly `run` that closes a raw block whose
+/// body starts at `from`. Two backticks are an empty raw (`` `` ``): it closes
+/// at once.
+fn raw_close(b: &[u8], from: usize, run: usize) -> Option<usize> {
+    if run == 2 {
+        return Some(from - 2);
+    }
+    let mut i = from;
+    while i < b.len() {
+        if b[i] == b'`' {
+            let n = b[i..].iter().take_while(|&&c| c == b'`').count();
+            if n == run {
+                return Some(i);
+            }
+            i += n;
+        } else {
+            i += 1;
         }
     }
     None
@@ -313,8 +356,11 @@ fn escape_typst(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
+            // 3.27 — `[` / `]` too: every `#` is escaped, so a bracket here is
+            // always literal prose (`[sic]`, an escaped `\]`), and a bare one
+            // opened or closed content in the generated Typst.
             '\\' | '#' | '$' | '*' | '_' | '`' | '<' | '>' | '@'
-            | '=' | '-' | '+' | '/' | '"' => {
+            | '=' | '-' | '+' | '/' | '"' | '[' | ']' => {
                 out.push('\\');
                 out.push(c);
             }
@@ -397,6 +443,26 @@ pub fn build_typst(meta: &ManuscriptMeta, chapters: &[ManuscriptChapter]) -> Str
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn matching_bracket_skips_escapes_and_raw_text() {
+        use super::matching_bracket as m;
+        assert_eq!(m("a [b] c] d"), Some(7), "nesting");
+        assert_eq!(m("a \\] b] c"), Some(6), "an escaped bracket is literal");
+        assert_eq!(m("see `x]` here] c"), Some(13), "a bracket in inline raw");
+        assert_eq!(m("```\nv[0]]\n``` ok] z"), Some(16), "a bracket in a raw block");
+        assert_eq!(m("``] x"), Some(2), "an empty raw closes at once");
+        assert_eq!(m("a ` b] c"), Some(5), "an unclosed backtick is literal");
+        assert_eq!(m("https://x.org/a] tail"), Some(15), "`//` is not a comment");
+        assert_eq!(m("never closed [ ]"), None);
+    }
+
+    #[test]
+    fn a_footnote_with_an_escaped_bracket_keeps_its_whole_body() {
+        let out = super::escape_typst_prose("Text#footnote[a \\] b] after.");
+        assert!(out.contains("#footnote[a \\] b]"), "{out}");
+        assert!(out.ends_with(" after."), "{out}");
+    }
 
     #[test]
     fn flatten_prose_drops_directive_blocks() {
@@ -552,9 +618,9 @@ mod tests {
         // The outer `#` of a stray hashtag is still escaped literally.
         let s = escape_typst_prose("plain #tag here");
         assert!(s.contains("\\#tag"), "{s}");
-        // Unterminated marker stays literal (# escaped), no panic.
+        // Unterminated marker stays literal (`#` and `[` escaped), no panic.
         let u = escape_typst_prose("oops #footnote[unclosed");
-        assert!(u.contains("\\#footnote[unclosed"), "{u}");
+        assert!(u.contains("\\#footnote\\[unclosed"), "{u}");
     }
 
     // ── build_typst structure ─────────────────────────

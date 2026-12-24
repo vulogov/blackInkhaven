@@ -31,6 +31,7 @@
 //! - **P5**: first-class `NodeKind::Script` + Bund-aware editor.
 //! - **P6**: ephemeral worker pool + result queue.
 
+pub mod budget;
 pub mod hooks;
 #[cfg(test)]
 mod hooks_probe;
@@ -213,7 +214,12 @@ pub fn init_adam_with(hierarchy: Option<&crate::store::hierarchy::Hierarchy>) ->
     let mut bund = Bund::new();
     stdlib::register_ink_stdlib(&mut bund.vm)
         .map_err(|e| anyhow!("register ink stdlib: {e}"))?;
+    // 3.27 (audit P11) — loops and registered words under the time budget
+    // and the recursion bound, before any project code can run.
+    budget::install(&mut bund.vm).map_err(|e| anyhow!("install script budget: {e}"))?;
     let p = POLICY.get().cloned().unwrap_or_default();
+    // The bootstrap and Script nodes below run under the eval budget.
+    let _budget = budget::Budget::start_ms(p.eval_timeout_ms);
     if !p.is_open() {
         policy::apply_policy(&mut bund.vm, &p)
             .map_err(|e| anyhow!("apply policy: {e}"))?;
@@ -679,6 +685,10 @@ pub struct EvalOutput {
     pub top: Option<Value>,
 }
 
+/// Defaults for `scripting.eval_timeout_ms` / `scripting.hook_timeout_ms`.
+pub const DEFAULT_EVAL_TIMEOUT_MS: u64 = 60_000;
+pub const DEFAULT_HOOK_TIMEOUT_MS: u64 = 5_000;
+
 /// Parse + evaluate `code` against Adam. Returns an `EvalOutput`
 /// containing the captured print buffer and the top of the
 /// workbench. Auto-initialises Adam on the first call.
@@ -691,6 +701,8 @@ pub fn eval(code: &str) -> Result<EvalOutput> {
     // `ink.tree.*`, `ink.paragraph.*`, etc.) short-circuit
     // instead of re-entering the write lock we're about to take.
     let _eval_guard = EvalGuard::enter();
+    // 3.27 (audit P11) — a runaway loop or recursion stops with an error.
+    let _budget = budget::Budget::start_ms(POLICY.get().map(|p| p.eval_timeout_ms).unwrap_or(DEFAULT_EVAL_TIMEOUT_MS));
     let mut guard = adam.write();
     // `map(|_| ())` drops the VM borrow the Ok value carries.
     // 3.26 (audit P11) — isolate a panic in a word, as hooks do: an
@@ -700,7 +712,8 @@ pub fn eval(code: &str) -> Result<EvalOutput> {
         crate::crash::suppress_panic_report(|| bund_ref.eval(code).map(|_| ()).map_err(|e| e.to_string()))
     })) {
         Ok(Ok(())) => Ok(()),
-        Ok(Err(e)) => Err(anyhow!("bund eval failed: {e}")),
+        // A budget stop: its one line, not the VM's per-level error chain.
+        Ok(Err(e)) => Err(anyhow!("bund eval failed: {}", budget::take_stop_reason().map(str::to_string).unwrap_or(e))),
         Err(_) => Err(anyhow!("bund eval panicked (isolated; the editor keeps running)")),
     };
     let top = guard.vm.stack.pull();

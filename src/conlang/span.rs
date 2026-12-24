@@ -113,23 +113,11 @@ fn parse_key(body: &str, at: usize) -> Option<(String, usize)> {
     Some((key, at + consumed))
 }
 
-/// The `]` that closes the `[` just before `from`, honouring nesting and
-/// backslash escapes.
+/// The `]` that closes the `[` just before `from`: nesting, backslash escapes
+/// and raw (backtick) runs honoured — the shared Typst-aware matcher (3.27,
+/// audit C22: a `]` inside backticks used to end the span).
 fn matching_bracket(body: &str, from: usize) -> Option<usize> {
-    let bytes = body.as_bytes();
-    let mut depth = 0usize;
-    let mut i = from;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\\' => i += 1,
-            b'[' => depth += 1,
-            b']' if depth == 0 => return Some(i),
-            b']' => depth -= 1,
-            _ => {}
-        }
-        i += 1;
-    }
-    None
+    crate::manuscript::matching_bracket(&body[from..]).map(|r| from + r)
 }
 
 fn has_blank_line(s: &str) -> bool {
@@ -402,6 +390,16 @@ mod tests {
     use super::*;
 
     const BODY: &str = "He said #lang(\"kel\")[katan *sino*] and #lang( \"Qya\" ) [nai] went.";
+
+    #[test]
+    fn a_bracket_inside_raw_text_does_not_end_the_span() {
+        let body = "Say #lang(\"kel\")[katan `a]b` sino] now.";
+        let spans = find_spans(body);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].inner(body), "katan `a]b` sino");
+        let body = "Say #lang(\"kel\")[katan \\] sino] now.";
+        assert_eq!(find_spans(body)[0].inner(body), "katan \\] sino");
+    }
 
     #[test]
     fn spans_are_found_with_their_keys_and_offsets() {

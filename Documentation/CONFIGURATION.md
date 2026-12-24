@@ -1400,6 +1400,28 @@ overwrite anywhere the user could reach
 (`~/.ssh/authorized_keys`, system files with
 sudo, etc.).  Confinement is the safer default.
 
+### `scripting.eval_timeout_ms` / `scripting.hook_timeout_ms` (3.27+)
+
+A time budget for Bund code, in milliseconds. A loop (`while`, `do`, `for`,
+`loop`, `*loop`, `times`) or a registered word that is still running past it
+stops with *script exceeded its time budget*; the editor keeps running and the
+error is reported like any other script error. `0` = no limit.
+
+```hjson
+{
+  scripting: {
+    eval_timeout_ms: 60000  // default — Ctrl+Z E, `inkhaven bund`,
+                            // the bootstrap and Script nodes at open
+    hook_timeout_ms: 5000   // default — one hook fire (hook.on_save, …),
+                            // which runs on the editor's thread
+  }
+}
+```
+
+Recursion is bounded whatever the budget: a registered word that calls itself
+without end stops with *script recursion too deep* before the native stack is
+exhausted (it used to abort the whole process).
+
 ## 1.2.16 — new HJSON blocks
 
 ### `backup.amber_threshold` (1.2.16+)

@@ -204,6 +204,9 @@ bundcore = "=0.7.0"
 bund_language_parser = "=0.14.0"
 rust_multistackvm = "=0.38.0"
 rust_dynamic = "=0.49.0"
+# 3.27 (audit P11) — remaining-stack check for Bund recursion; already in the
+# tree via pest_stack_guard (bund_language_parser), so no new crate.
+stacker = "0.1"
 # bundcore / rust_multistackvm use easy_error for their function-pointer
 # `Result<_, Error>` signatures; we need a direct dep to construct that
 # error type at the FFI boundary in `scripting::stdlib::ink`.

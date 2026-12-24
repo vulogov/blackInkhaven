@@ -4141,6 +4141,7 @@ dependencies = [
  "skrifa 0.37.0",
  "slug",
  "smysl",
+ "stacker",
  "syn 2.0.119",
  "tar",
  "tempfile",
