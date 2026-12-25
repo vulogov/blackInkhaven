@@ -109,8 +109,18 @@ pub fn is_scene_break(text: &str) -> bool {
 /// Distinct from the TTS-oriented [`crate::audiobook::typst_to_plain`], which
 /// *strips* the `*` / `_` delimiters and *drops* footnotes (correct for speech,
 /// wrong for a submission manuscript where both must render).
+#[cfg(test)]
 pub fn flatten_prose(raw: &str) -> String {
-    let stripped = crate::typst_prose::strip_leading_heading(raw);
+    flatten_prose_with(raw, crate::conlang::span::ManuscriptStyle::Italic)
+}
+
+/// [`flatten_prose`] with the conlang span style chosen
+/// (`manuscript.conlang`). 3.27 RS-G — a `#lang("kel")[…]` span becomes its
+/// text (italic by default); before 3.27 the markup leaked into the
+/// manuscript as literal `#lang(…)` text.
+pub fn flatten_prose_with(raw: &str, conlang: crate::conlang::span::ManuscriptStyle) -> String {
+    let raw = crate::conlang::span::for_manuscript(raw, conlang);
+    let stripped = crate::typst_prose::strip_leading_heading(&raw);
     let mut blocks: Vec<String> = Vec::new();
     for block in crate::typst_prose::split_blocks(&stripped) {
         let trimmed = block.trim();
@@ -597,6 +607,20 @@ mod tests {
             "She was very tired now.",
             "TTS path still strips — proving the two flatteners differ",
         );
+    }
+
+    #[test]
+    fn flatten_prose_unwraps_conlang_spans_instead_of_leaking_markup() {
+        use crate::conlang::span::ManuscriptStyle;
+        let raw = "= Ford\n\nThe ferryman said #lang(\"kel\")[katan sino]\nand pointed.";
+        assert_eq!(flatten_prose(raw), "The ferryman said _katan sino_ and pointed.");
+        assert_eq!(flatten_prose_with(raw, ManuscriptStyle::Plain), "The ferryman said katan sino and pointed.");
+        let typ = build_typst(
+            &ManuscriptMeta { title: "T".into(), contact: "C".into(), byline: "B".into(), surname: "S".into(), word_count: 5 },
+            &[ManuscriptChapter { title: "One".into(), paragraphs: vec![flatten_prose(raw)] }],
+        );
+        assert!(!typ.contains("lang("), "{typ}");
+        assert!(typ.contains("katan sino"), "{typ}");
     }
 
     #[test]

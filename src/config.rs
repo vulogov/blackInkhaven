@@ -120,6 +120,9 @@ pub struct Config {
     /// the author asks.
     #[serde(default)]
     pub export: ExportConfig,
+    /// 3.27 RS-G — the submission manuscript (`inkhaven manuscript`, `docx`).
+    #[serde(default)]
+    pub manuscript: ManuscriptConfig,
     /// TYPST-UNIVERSE (1.6.15+) — the `Ctrl+V #` package import picker source.
     #[serde(default)]
     pub typst_universe: TypstUniverseConfig,
@@ -308,6 +311,7 @@ impl Default for Config {
             frontmatter: FrontmatterConfig::default(),
             tex_export: TexExportConfig::default(),
             export: ExportConfig::default(),
+            manuscript: ManuscriptConfig::default(),
             typst_universe: TypstUniverseConfig::default(),
             myth: MythConfig::default(),
             canon: CanonConfig::default(),
@@ -4227,6 +4231,21 @@ pub struct ExportConfig {
 impl Default for ExportConfig {
     fn default() -> Self {
         Self { citations: "off".into(), strict_citations: false }
+    }
+}
+
+/// 3.27 RS-G — submission-manuscript settings.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ManuscriptConfig {
+    /// How a `#lang("…")[…]` conlang span reads in the manuscript: `italic`
+    /// (default — the Shunn convention for foreign words) or `plain`.
+    pub conlang: String,
+}
+
+impl Default for ManuscriptConfig {
+    fn default() -> Self {
+        Self { conlang: "italic".into() }
     }
 }
 

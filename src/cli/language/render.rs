@@ -157,6 +157,7 @@ pub(crate) fn export(
         // project working language; the IPA chart needs the phoneme model.
         LanguageExportFormat::Xliff => crate::conlang::interchange::xliff(
             &lang_book.title,
+            meta.as_ref().map(|m| m.iso_code.as_str()).unwrap_or(""),
             &cfg.language,
             &entries,
         )

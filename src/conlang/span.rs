@@ -209,6 +209,23 @@ impl LangInfo {
         format!("x-{sub}")
     }
 
+    /// 3.27 RS-G — the Typst `lang:` / `region:` pair, when `iso_code` is a
+    /// real ISO 639 code (two or three letters, optionally a two-letter
+    /// region). A private-use language has none: Typst would treat `x-kel` as
+    /// an unknown language anyway.
+    pub fn typst_lang(&self) -> Option<(String, Option<String>)> {
+        let iso = self.iso.trim();
+        if !is_language_tag(iso) {
+            return None;
+        }
+        let mut parts = iso.split('-');
+        let lang = parts.next()?.to_ascii_lowercase();
+        let region = parts
+            .find(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_alphabetic()))
+            .map(|r| r.to_ascii_uppercase());
+        Some((lang, region))
+    }
+
     /// The font family of the writing system, when it has glyphs.
     pub fn font_family(&self) -> Option<String> {
         let f = self.font.as_ref()?;
@@ -308,13 +325,202 @@ pub fn expand_for_typst(body: &str, table: &LangTable) -> String {
         return body.to_string();
     }
     rewrite(body, true, &mut |s, inner| {
-        let font = table
-            .resolve(&s.key)
+        let info = table.resolve(&s.key);
+        let font = info
             .and_then(LangInfo::font_family)
-            .map(|f| format!("font: (\"{}\",), fallback: true, ", f.replace('\\', "\\\\").replace('"', "\\\"")))
+            .map(|f| format!("font: (\"{}\",), fallback: true, ", typst_str(&f)))
             .unwrap_or_default();
-        format!("#text({font}hyphenate: false)[{inner}]")
+        // 3.27 RS-G — a real ISO 639 code reaches Typst, so hyphenation and
+        // quotes follow the language when a reader turns hyphenation back on.
+        let lang = match info.and_then(LangInfo::typst_lang) {
+            Some((l, Some(r))) => format!("lang: \"{l}\", region: \"{r}\", "),
+            Some((l, None)) => format!("lang: \"{l}\", "),
+            None => String::new(),
+        };
+        format!("#text({font}{lang}hyphenate: false)[{inner}]")
     })
+}
+
+fn typst_str(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+/// 3.27 RS-G — how the submission manuscript (Typst and DOCX) shows a span:
+/// its text in italics (the Shunn convention for foreign words) or as plain
+/// prose. Either way the `#lang(…)` markup is gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManuscriptStyle {
+    Italic,
+    Plain,
+}
+
+impl ManuscriptStyle {
+    /// `manuscript.conlang`: `plain` (any case) is plain; anything else italic.
+    pub fn from_config(s: &str) -> Self {
+        if s.trim().eq_ignore_ascii_case("plain") {
+            Self::Plain
+        } else {
+            Self::Italic
+        }
+    }
+}
+
+/// The manuscript rewrite: every span becomes its inner text, wrapped in
+/// `_…_` for [`ManuscriptStyle::Italic`]. Emphasis already inside the span is
+/// dropped (italic inside italic would toggle back to roman).
+pub fn for_manuscript(body: &str, style: ManuscriptStyle) -> String {
+    if !body.contains(HEAD) {
+        return body.to_string();
+    }
+    rewrite_outer(body, &mut |inner| {
+        let text = unwrap(inner);
+        match style {
+            ManuscriptStyle::Plain => text,
+            ManuscriptStyle::Italic => {
+                let bare: String = text.chars().filter(|&c| c != '_').collect();
+                let t = bare.trim();
+                if t.is_empty() {
+                    bare
+                } else {
+                    // Keep surrounding spaces outside the delimiters.
+                    let lead = &bare[..bare.len() - bare.trim_start().len()];
+                    let trail = &bare[bare.trim_end().len()..];
+                    format!("{lead}_{t}_{trail}")
+                }
+            }
+        }
+    })
+}
+
+/// Replace only the outermost spans by `f(inner)` (inner spans are left for
+/// `f` to handle).
+fn rewrite_outer(body: &str, f: &mut dyn FnMut(&str) -> String) -> String {
+    let spans = find(body, false);
+    let mut out = String::with_capacity(body.len());
+    let mut last = 0;
+    for s in &spans {
+        out.push_str(&body[last..s.start]);
+        out.push_str(&f(s.inner(body)));
+        last = s.end;
+    }
+    out.push_str(&body[last..]);
+    out
+}
+
+// ── fonts that ship with an export ────────────────────────────────────────
+
+/// 3.27 RS-G — a built conlang font found on disk, ready to be copied into an
+/// HTML site or packaged into an EPUB.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShippedFont {
+    /// The language book's title (matches `data-language`).
+    pub language: String,
+    /// The font family the stylesheet names.
+    pub family: String,
+    /// The font file on disk.
+    pub path: std::path::PathBuf,
+}
+
+impl ShippedFont {
+    /// The file name the export writes (`kel-script.ttf`).
+    pub fn file_name(&self) -> String {
+        self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "font.ttf".into())
+    }
+
+    /// `truetype` / `opentype` for `@font-face`'s `format()`.
+    fn css_format(&self) -> &'static str {
+        if self.is_otf() { "opentype" } else { "truetype" }
+    }
+
+    fn is_otf(&self) -> bool {
+        self.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("otf"))
+    }
+
+    /// The OPF media type.
+    pub fn media_type(&self) -> &'static str {
+        if self.is_otf() { "font/otf" } else { "font/ttf" }
+    }
+}
+
+/// Where `inkhaven language font-build` writes fonts: `exports/<lang>/fonts/`
+/// for every language, and `exports/fonts/` for loose glyph builds. Only the
+/// directories that exist.
+pub fn font_dirs(project_root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let exports = project_root.join("exports");
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir(&exports) else { return out };
+    let mut subs: Vec<std::path::PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    subs.sort();
+    for sub in subs {
+        if sub.file_name().is_some_and(|n| n == "fonts") {
+            out.push(sub);
+        } else if sub.join("fonts").is_dir() {
+            out.push(sub.join("fonts"));
+        }
+    }
+    out
+}
+
+fn is_font_file(p: &std::path::Path) -> bool {
+    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("ttf") || e.eq_ignore_ascii_case("otf"))
+}
+
+/// The built font of `info`'s writing system: `<family-slug>.ttf|.otf` in the
+/// language's own `exports/<name|iso>/fonts/` (else in `exports/fonts/`), or
+/// the only font file in the language's own directory. `None` for a language
+/// without glyphs or without a built font.
+pub fn font_for(project_root: &std::path::Path, info: &LangInfo) -> Option<ShippedFont> {
+    let family = info.font_family()?;
+    let slug = crate::cli::language::writing::lang_slug;
+    let exports = project_root.join("exports");
+    let mut own: Vec<std::path::PathBuf> = vec![exports.join(slug(&info.name)).join("fonts")];
+    if !info.iso.trim().is_empty() {
+        own.push(exports.join(slug(info.iso.trim())).join("fonts"));
+    }
+    let stem = slug(&family);
+    let named = |dir: &std::path::Path| {
+        ["ttf", "otf"].iter().map(|e| dir.join(format!("{stem}.{e}"))).find(|p| p.is_file())
+    };
+    let found = own
+        .iter()
+        .find_map(|d| named(d))
+        .or_else(|| named(&exports.join("fonts")))
+        .or_else(|| {
+            own.iter().find_map(|d| {
+                let mut files: Vec<_> = std::fs::read_dir(d).ok()?.flatten().map(|e| e.path()).filter(|p| is_font_file(p)).collect();
+                files.sort();
+                (files.len() == 1).then(|| files.remove(0))
+            })
+        })?;
+    Some(ShippedFont { language: info.name.clone(), family, path: found })
+}
+
+/// The fonts of the named languages (as [`HtmlSpans::languages`] reports
+/// them), one per language, in name order.
+pub fn fonts_for(project_root: &std::path::Path, table: &LangTable, names: &std::collections::BTreeSet<String>) -> Vec<ShippedFont> {
+    names
+        .iter()
+        .filter_map(|n| table.resolve(n))
+        .filter_map(|l| font_for(project_root, l))
+        .collect()
+}
+
+/// `@font-face` for each font (served from `<dir>/<file>`), plus the rule
+/// that puts a language's spans in its script, for HTML and EPUB.
+pub fn font_css(fonts: &[ShippedFont], dir: &str) -> String {
+    let q = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+    let mut css = String::new();
+    for f in fonts {
+        css.push_str(&format!(
+            "@font-face {{ font-family: \"{fam}\"; src: url(\"{dir}/{file}\") format(\"{fmt}\"); }}\n\
+             span.conlang[data-language=\"{lang}\"] {{ font-family: \"{fam}\", serif; }}\n",
+            fam = q(&f.family),
+            file = q(&f.file_name()),
+            fmt = f.css_format(),
+            lang = q(&f.language),
+        ));
+    }
+    css
 }
 
 const H_OPEN: char = '\u{E010}';
@@ -329,6 +535,12 @@ pub struct HtmlSpans {
 }
 
 impl HtmlSpans {
+    /// 3.27 RS-G — the language names stashed so far (the ones whose fonts
+    /// the export ships).
+    pub fn languages(&self) -> std::collections::BTreeSet<String> {
+        self.tags.iter().map(|(_, n)| n.clone()).collect()
+    }
+
     /// Replace every span's head with an open marker and its `]` with a close
     /// marker; the inner text stays in place for the converters.
     pub fn stash(&mut self, body: &str, table: &LangTable) -> String {
@@ -468,7 +680,7 @@ mod tests {
         let t = table();
         let out = expand_for_typst(BODY, &t);
         assert!(out.contains("#text(font: (\"Kel Script\",), fallback: true, hyphenate: false)[katan *sino*]"), "{out}");
-        assert!(out.contains("#text(hyphenate: false)[nai]"), "{out}");
+        assert!(out.contains("#text(lang: \"qya\", hyphenate: false)[nai]"), "{out}");
         assert!(!out.contains("#lang("), "{out}");
         // Spans across a blank line still compile in Typst.
         let multi = expand_for_typst("#lang(\"kel\")[a\n\nb]", &t);
@@ -490,5 +702,64 @@ mod tests {
         assert!(restored.contains("<span lang=\"qya\" xml:lang=\"qya\" class=\"conlang\" data-language=\"Quenya\">nai</span>"), "{restored}");
         let md = crate::export::markdown::typst_to_markdown(&stashed);
         assert!(h.restore(&md, false).contains("<span lang=\"x-kel\" class=\"conlang\""), "{md}");
+    }
+
+    #[test]
+    fn a_real_iso_code_reaches_typst_and_a_private_one_does_not() {
+        let mut t = table();
+        t.langs.push(LangInfo { name: "Sindarin".into(), iso: "sjn-GB".into(), font: None });
+        let out = expand_for_typst("#lang(\"qya\")[nai] #lang(\"Sindarin\")[mae] #lang(\"kel\")[ka]", &t);
+        assert!(out.contains("#text(lang: \"qya\", hyphenate: false)[nai]"), "{out}");
+        assert!(out.contains("#text(lang: \"sjn\", region: \"GB\", hyphenate: false)[mae]"), "{out}");
+        assert!(out.contains("fallback: true, hyphenate: false)[ka]"), "private-use: no lang: {out}");
+        assert!(!out.contains("x-kel"), "{out}");
+    }
+
+    #[test]
+    fn the_manuscript_reads_a_span_as_italic_or_plain_text() {
+        let body = "He said #lang(\"kel\")[katan _sino_] and #lang(\"kel\")[ nai ] went.";
+        assert_eq!(for_manuscript(body, ManuscriptStyle::Italic), "He said _katan sino_ and  _nai_  went.");
+        assert_eq!(for_manuscript(body, ManuscriptStyle::Plain), "He said katan _sino_ and  nai  went.");
+        assert_eq!(for_manuscript("#lang(\"a\")[x #lang(\"b\")[y] z]", ManuscriptStyle::Italic), "_x y z_");
+        assert_eq!(ManuscriptStyle::from_config("PLAIN"), ManuscriptStyle::Plain);
+        assert_eq!(ManuscriptStyle::from_config(""), ManuscriptStyle::Italic);
+        assert_eq!(for_manuscript("no spans", ManuscriptStyle::Italic), "no spans");
+    }
+
+    #[test]
+    fn built_fonts_are_found_per_language_and_declared_in_css() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let t = table();
+        let kel = t.resolve("kel").unwrap();
+        assert!(font_for(root, kel).is_none(), "nothing built yet");
+        std::fs::create_dir_all(root.join("exports/kel/fonts")).unwrap();
+        std::fs::write(root.join("exports/kel/fonts/kel-script.ttf"), b"ttf").unwrap();
+        std::fs::create_dir_all(root.join("exports/other")).unwrap();
+        let f = font_for(root, kel).expect("found by family slug");
+        assert_eq!(f.family, "Kel Script");
+        assert_eq!(f.file_name(), "kel-script.ttf");
+        assert_eq!(f.media_type(), "font/ttf");
+        // A language without glyphs ships nothing.
+        assert!(font_for(root, t.resolve("qya").unwrap()).is_none());
+        assert_eq!(font_dirs(root), vec![root.join("exports/kel/fonts")]);
+        let used: std::collections::BTreeSet<String> = ["Kel".to_string(), "Quenya".into(), "Nope".into()].into();
+        let fonts = fonts_for(root, &t, &used);
+        assert_eq!(fonts.len(), 1);
+        let css = font_css(&fonts, "fonts");
+        assert!(css.contains("@font-face { font-family: \"Kel Script\"; src: url(\"fonts/kel-script.ttf\") format(\"truetype\"); }"), "{css}");
+        assert!(css.contains("span.conlang[data-language=\"Kel\"] { font-family: \"Kel Script\", serif; }"), "{css}");
+        // The only font in a language's own folder is found under another name.
+        std::fs::remove_file(root.join("exports/kel/fonts/kel-script.ttf")).unwrap();
+        std::fs::write(root.join("exports/kel/fonts/kelfont.otf"), b"otf").unwrap();
+        assert_eq!(font_for(root, kel).map(|f| f.file_name()), Some("kelfont.otf".into()));
+    }
+
+    #[test]
+    fn html_spans_report_the_languages_they_used() {
+        let t = table();
+        let mut h = HtmlSpans::default();
+        h.stash(BODY, &t);
+        assert_eq!(h.languages().into_iter().collect::<Vec<_>>(), vec!["Kel".to_string(), "Quenya".into()]);
     }
 }

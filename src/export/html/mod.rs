@@ -181,6 +181,17 @@ pub fn export_html(
     for p in pages.iter_mut() {
         p.content = lang_spans.restore(&linker.restore(&p.content), false);
     }
+    // 3.27 RS-G — the script fonts of the languages the prose uses ship with
+    // the site: copied to `fonts/`, declared in `theme.css`.
+    let fonts = crate::conlang::span::fonts_for(&layout.root, &lang_table, &lang_spans.languages());
+    if !fonts.is_empty() {
+        std::fs::create_dir_all(out_dir.join("fonts"))?;
+        for f in &fonts {
+            std::fs::copy(&f.path, out_dir.join("fonts").join(f.file_name()))?;
+        }
+        let css = format!("{}\n/* conlang fonts (inkhaven) */\n{}", tmpl.css, crate::conlang::span::font_css(&fonts, "fonts"));
+        std::fs::write(out_dir.join("theme.css"), css)?;
+    }
     if let Some(content) = linker.bibliography_page(labels.bibliography) {
         pages.push(Page {
             file: cites::FILE.into(),

@@ -25,26 +25,12 @@ pub fn iso_code(working_language: &str) -> String {
     }
 }
 
-/// A BCP-47 private-use tag for the invented language, derived from its name.
-/// Conlangs share the ISO 639 collective code `art` (artificial); we append a
-/// private-use subtag so distinct languages stay distinguishable in a TM.
-fn art_tag(language: &str) -> String {
-    let slug: String = language
-        .chars()
-        .filter_map(|c| {
-            if c.is_ascii_alphanumeric() {
-                Some(c.to_ascii_lowercase())
-            } else {
-                None
-            }
-        })
-        .take(8)
-        .collect();
-    if slug.is_empty() {
-        "art".into()
-    } else {
-        format!("art-x-{slug}")
-    }
+/// The BCP-47 tag of the invented language: its `iso_code` when that is a
+/// well-formed tag, else the private-use `x-<slug>`. 3.27 RS-G (D9) — the same
+/// tag the prose spans export under (`conlang::span::LangInfo::bcp47`); before
+/// 3.27 XLIFF wrote `art-x-<slug>`, which no span used.
+fn conlang_tag(language: &str, iso: &str) -> String {
+    crate::conlang::span::LangInfo { name: language.to_string(), iso: iso.to_string(), font: None }.bcp47()
 }
 
 fn xml_escape(s: &str) -> String {
@@ -69,11 +55,12 @@ fn xml_escape(s: &str) -> String {
 /// doubles as a translation memory.
 pub fn xliff(
     language: &str,
+    conlang_iso: &str,
     working_language: &str,
     entries: &[(String, DictionaryEntry)],
 ) -> String {
     let src = iso_code(working_language);
-    let tgt = art_tag(language);
+    let tgt = conlang_tag(language, conlang_iso);
     let mut out = String::new();
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     out.push_str(
@@ -747,9 +734,9 @@ mod tests {
     #[test]
     fn xliff_is_well_formed_and_escapes() {
         let entries = vec![entry("kira", "noun", "bird & friend", "")];
-        let out = xliff("Eldar", "english", &entries);
+        let out = xliff("Eldar", "", "english", &entries);
         assert!(out.contains("source-language=\"en\""));
-        assert!(out.contains("target-language=\"art-x-eldar\""));
+        assert!(out.contains("target-language=\"x-eldar\""));
         assert!(out.contains("<source>bird &amp; friend</source>"));
         assert!(out.contains("<target>kira</target>"));
         assert!(out.contains("<note>noun</note>"));
@@ -760,7 +747,7 @@ mod tests {
     #[test]
     fn xliff_uses_working_language_code() {
         let entries = vec![entry("mira", "adj", "bright", "")];
-        let out = xliff("Eldar", "russian", &entries);
+        let out = xliff("Eldar", "", "russian", &entries);
         assert!(out.contains("source-language=\"ru\""));
     }
 

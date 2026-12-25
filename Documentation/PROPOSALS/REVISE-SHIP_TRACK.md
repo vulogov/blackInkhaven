@@ -205,7 +205,7 @@
 
 ### Strand 2 — The conlang ships with the book
 
-#### RS-G — Spans correct in every format, with their fonts
+#### RS-G — Spans correct in every format, with their fonts — **built**
 - **Fix the manuscript leak.** `flatten_prose` unwraps spans, keeping the text in italics,
   the Shunn convention for foreign words (configurable `manuscript.conlang: italic|plain`).
   Covers manuscript Typst and DOCX.
@@ -216,6 +216,14 @@
   its search path. HTML copies the font and emits `@font-face` plus a `.conlang` rule. EPUB
   packages the font in the OPF manifest and references it from the stylesheet. A language
   with no glyphs is unchanged.
+- *As built:* `conlang::span::for_manuscript` does the unwrap (emphasis inside the span is
+  dropped so italic does not toggle back to roman). `lang:` takes the primary subtag and a
+  two-letter region when present. XLIFF now calls `LangInfo::bcp47`, so a language with a
+  real `iso_code` gets that code there too. Fonts are found in `exports/<name|iso>/fonts/`
+  then `exports/fonts/` (`<family-slug>.ttf|otf`, else the only font in the language's own
+  folder). The Typst world's font cache is keyed by those folders and their mtimes, so a
+  font built while the TUI runs is used by the next compile; `export pdf` passes them as
+  `--font-path`. HTML and EPUB ship only the fonts of languages the prose actually used.
 
 #### RS-H — Gloss and pronunciation travel with the span
 - **First-use notes.** `export.conlang.first_use: footnote|gloss|none` (D6). With

@@ -129,6 +129,7 @@ pub(crate) fn collect_chapters(
     // 3.22 — STRUCT-1 `jinja` paragraphs render as the assembler renders them;
     // every other paragraph is its raw source, as `book_walk` reads it.
     let renderer = crate::assemble::ExportRenderer::new(layout, h);
+    let conlang = crate::conlang::span::ManuscriptStyle::from_config(&cfg.manuscript.conlang);
     let mut out = Vec::new();
     for chapter in h.children_of(Some(book.id)) {
         if chapter.kind != NodeKind::Chapter || crate::cli::book_walk::is_timeline_chapter(chapter) {
@@ -147,7 +148,7 @@ pub(crate) fn collect_chapters(
                 Ok(None) | Err(Error::Io(_)) => continue,
                 Err(e) => return Err(e),
             };
-            let plain = crate::manuscript::flatten_prose(&text);
+            let plain = crate::manuscript::flatten_prose_with(&text, conlang);
             if !plain.trim().is_empty() {
                 paragraphs.push(plain.trim().to_string());
             }

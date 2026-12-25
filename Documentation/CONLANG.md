@@ -898,7 +898,9 @@ inkhaven language export Avesha --format ipa-chart
 - **`xliff`** — XLIFF 1.2 translation memory: each entry is a `trans-unit`
   (working-language *source* → invented-word *target*), loadable into CAT tools
   (OmegaT, memoQ, Weblate). The source language code follows the project working
-  language; the conlang gets a BCP-47 `art-x-<slug>` tag.
+  language; the conlang gets its `iso_code` when that is a valid tag, else the
+  private-use `x-<slug>` — the same tag its prose spans export under (3.27; before
+  3.27 XLIFF wrote `art-x-<slug>`).
 - **`linguex`** — LaTeX using the `linguex` package: bold headword + POS + gloss,
   with any example as a numbered `\ex.` — paste-ready for a paper or grammar sketch.
 - **`ipa-chart`** — Markdown IPA inventory: consonants and vowels grouped, each
@@ -1224,15 +1226,35 @@ case. A span is inline: it may break across lines but not across a blank line.
 
   | Format | What the span becomes |
   | ------ | --------------------- |
-  | Typst / PDF (and the assembled book) | `#text(font: ("Kel Script",), fallback: true, hyphenate: false)[…]` — the writing system's font when the language has glyphs, hyphenation off |
+  | Typst / PDF (and the assembled book) | `#text(font: ("Kel Script",), fallback: true, hyphenate: false)[…]` — the writing system's font when the language has glyphs, hyphenation off; (3.27) plus `lang: "qya"` (and `region:`) when the `iso_code` is a real ISO 639 code |
   | HTML | `<span lang="x-kel" class="conlang" data-language="Kel">…</span>` |
   | EPUB | the same, with `xml:lang` |
+  | Submission manuscript (`inkhaven manuscript`, `docx`) | (3.27) the inner text in italics, the Shunn convention for foreign words; `manuscript.conlang: "plain"` keeps it roman |
   | Markdown | the markup as written |
   | TeX, plain text, audiobook | the inner text |
 
   The `lang` value is the `iso_code` when it is a well-formed tag, else the
   private-use `x-<name>`, so screen readers switch voice and the browser does
-  not hyphenate the conlang as English.
+  not hyphenate the conlang as English. The XLIFF export uses the same tag
+  (3.27; it used to write `art-x-<name>`).
+
+  Before 3.27 the manuscript printed the span markup as literal text
+  (`#lang("kel")[…]`); it now unwraps it.
+- **The script font ships with the book (3.27).** Build the font once with
+  `inkhaven language font-build --language Kel --format ttf`; it lands in
+  `exports/kel/fonts/`. From then on:
+  - **PDF** — the in-process compiler searches every `exports/<lang>/fonts/`
+    (and `exports/fonts/`) folder, and `inkhaven export pdf` passes them to
+    `typst compile --font-path`. No system-wide install.
+  - **HTML** — the fonts of the languages the prose uses are copied into the
+    site's `fonts/`, and `theme.css` gains an `@font-face` and a
+    `span.conlang[data-language="Kel"]` rule.
+  - **EPUB** — the same fonts are packaged under `OEBPS/fonts/`, listed in the
+    OPF manifest and declared in `style.css`.
+
+  The font is found as `<family-slug>.ttf` (or `.otf`) in the language's own
+  folder, then in `exports/fonts/`, else the only font file in the language's
+  folder. A language with no glyphs, or no built font, exports as before.
 - **Who speaks what.** A span inside a line of dialogue that the dialogue
   engine attributes to a character with certainty counts toward that
   character's language mix. The ConLang hub (`Ctrl+B X`) and

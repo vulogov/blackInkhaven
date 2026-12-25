@@ -49,7 +49,7 @@ pub fn run(
         .map_err(Error::Store)?
         .clone();
 
-    let chapters = collect_chapters(&store, &h, &cfg, &book, paragraph_headings)?;
+    let (chapters, fonts) = collect_chapters(&store, &h, &cfg, &book, paragraph_headings)?;
     if chapters.is_empty() {
         return Err(Error::Store(format!(
             "epub: `{}` has no chapters to export",
@@ -73,6 +73,7 @@ pub fn run(
         language: crate::ai::prompts::iso_from_long(&cfg.language).to_string(),
         identifier: format!("urn:uuid:{}", Uuid::now_v7()),
         cover,
+        fonts,
     };
 
     let dest = output
@@ -111,7 +112,7 @@ pub fn build_bytes(
     author: Option<&str>,
     paragraph_headings: bool,
 ) -> Result<Vec<u8>> {
-    let chapters = collect_chapters(store, h, cfg, book, paragraph_headings)?;
+    let (chapters, fonts) = collect_chapters(store, h, cfg, book, paragraph_headings)?;
     if chapters.is_empty() {
         return Err(Error::Store(format!("epub: `{}` has no chapters to export", book.title)));
     }
@@ -124,6 +125,7 @@ pub fn build_bytes(
         language: crate::ai::prompts::iso_from_long(&cfg.language).to_string(),
         identifier: format!("urn:uuid:{}", Uuid::now_v7()),
         cover: detect_cover(store.project_root()),
+        fonts,
     };
     epub::build_epub_bytes(&meta, &chapters).map_err(|e| Error::Store(format!("epub: {e:#}")))
 }
@@ -139,7 +141,7 @@ fn collect_chapters(
     cfg: &Config,
     book: &Node,
     paragraph_headings: bool,
-) -> Result<Vec<EpubChapter>> {
+) -> Result<(Vec<EpubChapter>, epub::EpubFonts)> {
     // 3.22 — STRUCT-1 `jinja` paragraphs render as the assembler renders them
     // instead of shipping their template source to the reader.
     let prose = ProseCtx {
@@ -148,6 +150,7 @@ fn collect_chapters(
         cfg,
         renderer: crate::assemble::ExportRenderer::new(store.layout(), h),
         langs: crate::conlang::span::LangTable::load(store, h),
+        used_langs: Default::default(),
     };
     let mut chapters = Vec::new();
     for chapter in h.children_of(Some(book.id)) {
@@ -166,7 +169,36 @@ fn collect_chapters(
             images,
         });
     }
-    Ok(chapters)
+    let fonts = epub_fonts(store.project_root(), &prose.langs, &prose.used_langs.borrow());
+    Ok((chapters, fonts))
+}
+
+/// 3.27 RS-G — the script fonts of the languages the prose used, packaged
+/// under `OEBPS/fonts/`. A font that cannot be read is skipped with a note.
+fn epub_fonts(
+    root: &Path,
+    langs: &crate::conlang::span::LangTable,
+    used: &std::collections::BTreeSet<String>,
+) -> epub::EpubFonts {
+    let found = crate::conlang::span::fonts_for(root, langs, used);
+    let mut files = Vec::new();
+    let mut shipped = Vec::new();
+    for (i, f) in found.into_iter().enumerate() {
+        match std::fs::read(&f.path) {
+            Ok(bytes) => {
+                files.push(epub::EpubFont {
+                    id: format!("font{:02}", i + 1),
+                    href: format!("fonts/{}", f.file_name()),
+                    media_type: f.media_type().to_string(),
+                    bytes,
+                });
+                shipped.push(f);
+            }
+            Err(e) => eprintln!("  font {} not packaged: {e}", f.path.display()),
+        }
+    }
+    let css = crate::conlang::span::font_css(&shipped, "fonts");
+    epub::EpubFonts { files, css }
 }
 
 /// Walk a chapter/subchapter's children in display
@@ -185,6 +217,8 @@ struct ProseCtx<'a> {
     renderer: crate::assemble::ExportRenderer,
     /// 3.26 LP-D — the languages `#lang` spans resolve against.
     langs: crate::conlang::span::LangTable,
+    /// 3.27 RS-G — the languages the spans used (their fonts ship).
+    used_langs: std::cell::RefCell<std::collections::BTreeSet<String>>,
 }
 
 impl ProseCtx<'_> {
@@ -227,6 +261,7 @@ fn append_branch_prose(
                 let mut spans = crate::conlang::span::HtmlSpans::default();
                 let stashed = spans.stash(&raw, &ctx.langs);
                 let xhtml = spans.restore(&epub::typst_to_xhtml_pending(&stashed), true);
+                ctx.used_langs.borrow_mut().extend(spans.languages());
                 body.push_str(&xhtml);
             }
             NodeKind::Subchapter => {

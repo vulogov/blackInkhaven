@@ -846,6 +846,27 @@ Both keys are overridden per run by
   `(stale)` (not in `keys` mode, where a bare
   `@key` has nowhere to carry it).
 
+## `manuscript` (3.27+)
+
+How `inkhaven manuscript` (Typst) and `inkhaven docx` show a
+`#lang("…")[…]` conlang span.
+
+```hjson
+{
+  manuscript: {
+    // italic | plain
+    conlang: "italic"
+  }
+}
+```
+
+- `conlang` — `italic` (default: the span's text in
+  italics, the Shunn convention for foreign words;
+  emphasis inside the span is dropped so it does not
+  toggle back to roman) or `plain` (the text as
+  ordinary prose). Either way the `#lang(…)` markup
+  is removed.
+
 ## Migration and forward compatibility
 
 - Every field is `#[serde(default)]`. Old configs work with new releases

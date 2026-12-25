@@ -137,7 +137,7 @@ pub fn run(
     };
     match format {
         ExportFormat::Typst => write_typst(&typst_spans(&with_front(&combined)), output),
-        ExportFormat::Pdf => write_pdf(&typst_spans(&with_front(&combined)), output),
+        ExportFormat::Pdf => write_pdf(project, &typst_spans(&with_front(&combined)), output),
         ExportFormat::Markdown => write_artefact(
             export::build_markdown(&combined),
             output,
@@ -378,7 +378,7 @@ fn write_typst(combined: &str, output: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
-fn write_pdf(combined: &str, output: Option<&Path>) -> Result<()> {
+fn write_pdf(project: &Path, combined: &str, output: Option<&Path>) -> Result<()> {
     let output = output.ok_or_else(|| {
         Error::Store("PDF export needs --output <path.pdf>".into())
     })?;
@@ -396,8 +396,13 @@ fn write_pdf(combined: &str, output: Option<&Path>) -> Result<()> {
     std::fs::write(&typ_path, combined.as_bytes())
         .map_err(|e| Error::Store(format!("write {}: {e}", typ_path.display())))?;
 
-    let status = Command::new("typst")
-        .arg("compile")
+    // 3.27 RS-G — the project's built conlang fonts are on the font path.
+    let mut cmd = Command::new("typst");
+    cmd.arg("compile");
+    for dir in crate::conlang::span::font_dirs(project) {
+        cmd.arg("--font-path").arg(dir);
+    }
+    let status = cmd
         .arg(&typ_path)
         .arg(output)
         .status()

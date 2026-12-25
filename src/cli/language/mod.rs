@@ -61,7 +61,7 @@ mod translate;
 mod typology;
 mod varieties;
 pub(crate) mod wording;
-mod writing;
+pub(crate) mod writing;
 pub(crate) use authoring::*;
 pub(crate) use books::*;
 pub(crate) use contact::*;
