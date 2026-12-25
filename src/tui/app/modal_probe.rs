@@ -621,7 +621,7 @@ fn modal_probe() {
         ("RevisionDecision", Focus::Editor, Box::new(move |a: &mut App| a.open_revision_decision(crate::editorial::EditorialFinding {
             category: "probe".into(), severity: crate::editorial::Severity::Info,
             location: crate::editorial::Location { chapter: None, paragraph: Some(pid), char_range: None, path: None },
-            message: "probe finding".into(), hint: None, source: "doctor", autofixable: false }, pid))),
+            message: "probe finding".into(), hint: None, source: "doctor", autofixable: false, id: Default::default() }, pid))),
         ("StoryBible", Focus::Editor, Box::new(|a: &mut App| a.open_story_bible())),
         ("ConlangHub", Focus::Editor, Box::new(|a: &mut App| a.open_conlang_hub())),
         ("WorldOverview", Focus::Editor, Box::new(|a: &mut App| a.open_world_overview())),

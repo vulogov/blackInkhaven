@@ -81,8 +81,36 @@ glyph so you can see, at a glance, what acting on it will do:
 | `⏎`       | jump to the paragraph |
 | `f`       | **act** — ✎ opens the AI rewrite → diff; ⇄ asks your decision, then reconciles; ✉ writes a brief to the Thoughts pane |
 | `F`       | fix-all — walk every ✎ Rewrite in turn, each diff-reviewed (Decisions, Briefs, and finding-aware editor notes are handled one at a time, never batched) |
-| `s` / `d` | skip (this session) / defer (persist until the prose changes) |
+| `s` / `d` | skip (this session) / defer (persist until the paragraph changes) |
+| `D`       | clear every deferral and session skip |
 | `Esc`     | close |
+
+### Judged findings (3.27)
+
+Every finding has a stable **key**: which reader raised it, its kind, the
+paragraph (or chapter) it points at, and what it is about — the characters, the
+pair, the decision, the phrase. The wording of the message is not part of it, so
+a continuity break that moves from "ch. 3" to "ch. 4" in its message is still the
+same finding.
+
+A deferral (`d`) is stored against that key **and** against the text of the
+paragraph as it reads now (`.inkhaven/findings.duckdb`). It stays hidden while
+that paragraph reads the same; edit the paragraph and the finding comes back, and
+the pass says how many came back. A finding with no paragraph stays hidden until
+you reopen it. Deferrals made before 3.27 are imported once and still apply.
+
+Headless, `inkhaven edit --json` prints each finding's `key`, and:
+
+```
+inkhaven triage list [--json]            every judgement: hidden, back, or not found
+inkhaven triage dismiss <key> [--note …] hide a finding until its paragraph changes
+inkhaven triage intend  <key> [--note …] mark it deliberate (the author meant it)
+inkhaven triage reopen  <key>            forget one judgement
+inkhaven triage clear [--state dismissed|intended|all]
+```
+
+`D` in the pass clears the dismissals only; findings marked intended stay
+intended.
 
 ---
 
@@ -110,7 +138,7 @@ editorial letter and every prose rewrite are not exposed to Bund):
 
 ```
 ink.revise.findings  ( -- list )  the ranked findings as dicts
-                                   {category, severity, response, location, message, source}
+                                   {category, severity, response, location, message, source, key}
 ink.revise.check     ( -- dict )  summary counts
                                    {findings, high, med, low, clean, by_response, by_category}
 ```

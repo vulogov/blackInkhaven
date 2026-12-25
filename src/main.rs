@@ -57,6 +57,8 @@ mod sources;
 mod glossary;
 mod planning;
 mod editorial;
+mod triage;
+mod revision;
 mod drift;
 // NARR-1 — narrative-voice (`prose`) profiling (CLI / Bund / TUI).
 mod prose;

@@ -15412,6 +15412,11 @@ impl App {
     fn open_editorial_pass(&mut self) {
         match crate::cli::editorial::collect(&self.layout.root, None, None, false) {
             Ok(mut report) => {
+                // 3.27 RS-B — this pass is the next `--since last-run` baseline.
+                let now = crate::revision::current(&self.store, &self.hierarchy, None);
+                if let Err(e) = crate::revision::save_last_run(&self.layout.root, &now) {
+                    tracing::warn!("editorial pass: could not record the last run: {e}");
+                }
                 // E1 — drop the findings skipped this session (survives reopen).
                 let skipped;
                 (report.findings, skipped) = crate::editorial::drop_session_skips(
@@ -15420,6 +15425,7 @@ impl App {
                 );
                 let n = report.findings.len();
                 let deferred = report.deferred;
+                let came_back = report.returned;
                 let stale = report.stale;
                 // E3 — if we're reopening after a jump / act / batch, restore the
                 // saved filter + kind and land on the same finding (or the next, if
@@ -15447,6 +15453,9 @@ impl App {
                 };
                 if skipped > 0 {
                     note.push_str(&format!(" ({skipped} skipped)"));
+                }
+                if came_back > 0 {
+                    note.push_str(&format!(" ({came_back} back — paragraph changed)"));
                 }
                 if returned {
                     note.push_str(" · ↩ resumed");
@@ -15744,7 +15753,21 @@ impl App {
     /// changes. (1.3.6 P2)
     fn editorial_remove(&mut self, fingerprint: &str, persist: bool) {
         if persist {
-            if let Err(e) = crate::editorial::Dismissed::defer(&self.layout.root, fingerprint) {
+            // 3.27 RS-A — judged by the finding's stable key, against the text
+            // of its paragraph now: it returns once that paragraph changes.
+            let found = match &self.modal {
+                Modal::EditorialPass { findings, .. } => {
+                    findings.iter().find(|f| f.fingerprint() == fingerprint).cloned()
+                }
+                _ => None,
+            };
+            let Some(f) = found else {
+                self.status = "edit: that finding is no longer in the list".into();
+                return;
+            };
+            let judged = crate::triage::TriageStore::open(&self.layout.root)
+                .and_then(|t| t.judge(&f, crate::triage::State::Dismissed, None));
+            if let Err(e) = judged {
                 self.status = format!("edit: defer failed: {e}");
                 return;
             }
@@ -15763,14 +15786,16 @@ impl App {
             *cursor = (*cursor).min(flen.saturating_sub(1));
         }
         self.status = if persist {
-            "deferred — won't resurface until the prose changes".into()
+            "deferred — hidden until its paragraph changes".into()
         } else {
             "skipped (this session)".into()
         };
     }
 
     fn editorial_clear_deferred(&mut self) {
-        if let Err(e) = crate::editorial::Dismissed::clear(&self.layout.root) {
+        if let Err(e) = crate::triage::TriageStore::open(&self.layout.root)
+            .and_then(|t| t.clear(Some(crate::triage::State::Dismissed)))
+        {
             self.status = format!("edit: {e}");
             return;
         }
@@ -35393,6 +35418,7 @@ mod tests_editorial_return {
             hint: None,
             source: "t",
             autofixable: false,
+            id: Default::default(),
         }
     }
 

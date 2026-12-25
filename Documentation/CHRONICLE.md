@@ -35,8 +35,8 @@ inkhaven chronicle list                        # the milestones, newest first
 
 A milestone captures, from a single headless run of the unified worklist (the same
 `collect` the Editorial Pass and `inkhaven revise` use): the total finding count, the
-tallies by severity / category / response-kind / source, and the **fingerprint of
-every finding** (so the cleared/introduced diff is exact). CHRONICLE never resolves
+tallies by severity / category / response-kind / source, and the **key of every
+finding** with the hash of its paragraph (so the cleared/introduced diff is exact). CHRONICLE never resolves
 or enumerates git refs — `--ref` is a string stored for your own bookkeeping.
 
 ---
@@ -72,10 +72,45 @@ either emits the deltas plus the three finding lists.
 
 ---
 
+## What changed since a point (3.27)
+
+A milestone marked with 3.27 or later also records a hash of every
+paragraph's text, so you can ask what the manuscript itself did since then —
+not only what the readers now say about it:
+
+```
+inkhaven changes                       # since the latest milestone (else the last Editorial Pass)
+inkhaven changes --since draft-2       # a milestone label
+inkhaven changes --since 2026-12-20    # a date, or a duration: 12h, 3d, 2w
+inkhaven changes --since v3.26.0       # a git ref (the working tree included)
+inkhaven changes --since last-run      # the previous `inkhaven edit` / Ctrl+V Shift+R
+inkhaven changes --json
+```
+
+It prints the paragraphs **added**, **edited**, **removed** and **moved** to
+another chapter, and the word count of each chapter before and after. A value
+that could be read two ways is taken as a milestone first; write
+`milestone:…`, `date:…` or `git:…` to say which you mean.
+
+How exact it is depends on the point:
+
+| Since | Knows |
+|---|---|
+| a 3.27+ milestone, `last-run` | everything: added, edited, removed, moved, words before and after |
+| a date or duration | which paragraphs were edited after it (by their edit time) |
+| a git ref | which paragraph files changed, were added, removed or renamed |
+| a milestone marked before 3.27 | edits after the milestone's time, as for a date |
+
+---
+
 ## The REDLINE hook — cleared vs introduced
 
 The signature move. Because every finding carries a stable identity, CHRONICLE
-splits the change into three sets by simple set difference:
+splits the change into three sets by simple set difference. Since 3.27 that
+identity is the finding's key (see *Judged findings* in [REDLINE.md](REDLINE.md)),
+so a finding whose message was merely reworded counts as unchanged. A diff that
+involves a milestone marked before 3.27 compares message fingerprints, as
+before.
 
 - **cleared** — findings that were there last milestone and are gone now (your
   revision resolved them);
@@ -109,7 +144,11 @@ milestone and the cleared/introduced split.
 ink.chronicle.marks  ( -- list )  { label, ts, book, findings, errors, warnings, infos }
 ink.chronicle.trend  ( -- dict )  { marked, since, headline, categories, cleared, introduced, persisted }
 ink.chronicle.check  ( -- dict )  { baseline, cleared, introduced, introduced_errors, clean }
+ink.changes          ( since -- dict )  { since, basis, exact, added, edited, removed, moved, chapters }
 ```
+
+`ink.changes` takes the same values as `inkhaven changes --since`; `""` means
+the default baseline.
 
 Read-only — **marking is not exposed** (it writes a milestone; scripts read the
 history, they don't stamp it). `check.clean` is `true` when your latest edits

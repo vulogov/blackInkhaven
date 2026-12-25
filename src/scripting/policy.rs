@@ -248,6 +248,7 @@ pub const WORD_CATEGORIES: &[(&str, &str)] = &[
     // read handle, so both stay store_read.
     ("ink.revise.findings", category::STORE_READ),
     ("ink.revise.check", category::STORE_READ),
+    ("ink.changes", category::STORE_READ),
     // CHRONICLE — the draft-history intelligence; read-only. Marking (which writes
     // a milestone) is deliberately NOT exposed to Bund.
     ("ink.chronicle.marks", category::STORE_READ),

@@ -234,7 +234,7 @@ fn store_err(e: anyhow::Error) -> Error {
 /// The canonical book slug to scope a milestone by. `None` → whole project (no
 /// hierarchy load needed). When a book is named, resolve it (slug or title) so
 /// `mark` and `list` agree regardless of which form the writer typed.
-fn resolve_book_slug(project: &Path, book_name: Option<&str>) -> Result<Option<String>> {
+pub(crate) fn resolve_book_slug(project: &Path, book_name: Option<&str>) -> Result<Option<String>> {
     let Some(name) = book_name else {
         return Ok(None);
     };

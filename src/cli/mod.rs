@@ -32,6 +32,8 @@ pub mod goals;
 pub mod readthrough;
 pub mod revise;
 pub mod chronicle;
+pub mod triage;
+pub mod changes;
 pub mod knowledge;
 pub mod bonds;
 pub mod cast;
@@ -1733,6 +1735,29 @@ pub enum Command {
         /// Omit for the trend since the last milestone (the default view).
         #[command(subcommand)]
         cmd: Option<ChronicleCommand>,
+    },
+    /// 3.27 RS-B — what changed in the manuscript since a point: added,
+    /// edited, removed and moved paragraphs, and word deltas per chapter.
+    /// `--since` takes a CHRONICLE milestone label, a date (`2026-12-20`), a
+    /// duration (`12h`, `3d`, `2w`), a git ref, or `last-run` (the previous
+    /// Editorial Pass); prefix `milestone:`, `date:` or `git:` to be explicit.
+    /// Default: the latest milestone, else the last run.
+    Changes {
+        #[arg(long)]
+        since: Option<String>,
+        /// Restrict to one book (slug or title).
+        #[arg(long)]
+        book_name: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// 3.27 RS-A — the judged findings. A finding you dismiss or mark intended
+    /// stays hidden from `edit`, `read` and the readers' counts while the
+    /// paragraph it was judged against reads the same; once that paragraph
+    /// changes, it comes back. Keys come from `inkhaven edit --json`.
+    Triage {
+        #[command(subcommand)]
+        cmd: TriageCommand,
     },
     /// KEN-1 (2.6) — the knowledge check: who knows what, when. Flags a character
     /// acting on a fact before they could know it (`premature_knowledge`), a
@@ -3810,6 +3835,38 @@ pub enum WordnetCommand {
     },
     /// List the available sources and which are installed.
     List,
+}
+
+/// 3.27 RS-A — `inkhaven triage` verbs.
+#[derive(Debug, clap::Subcommand)]
+pub enum TriageCommand {
+    /// Every judged finding, and whether it is still hidden or back.
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Dismiss a finding (not now / not a problem).
+    Dismiss {
+        /// The finding's key, as `inkhaven edit --json` prints it.
+        key: String,
+        /// Why, for your own record.
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Mark a finding intended (the author meant it).
+    Intend {
+        key: String,
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Forget one judgement, so the finding shows again.
+    Reopen { key: String },
+    /// Forget judgements in bulk.
+    Clear {
+        /// Which: `dismissed`, `intended` or `all`.
+        #[arg(long, default_value = "dismissed")]
+        state: String,
+    },
 }
 
 /// CHRONICLE-1 (2.5) — `inkhaven chronicle` verbs.
@@ -7834,6 +7891,22 @@ impl Cli {
             Command::Read { book_name, json } => {
                 read::run(&project, book_name.as_deref(), json).map_err(Into::into)
             }
+            Command::Changes { since, book_name, json } => {
+                changes::run(&project, since.as_deref(), book_name.as_deref(), json).map_err(Into::into)
+            }
+            Command::Triage { cmd } => match cmd {
+                TriageCommand::List { json } => triage::list(&project, json).map_err(Into::into),
+                TriageCommand::Dismiss { key, note } => {
+                    triage::judge(&project, &key, crate::triage::State::Dismissed, note.as_deref())
+                        .map_err(Into::into)
+                }
+                TriageCommand::Intend { key, note } => {
+                    triage::judge(&project, &key, crate::triage::State::Intended, note.as_deref())
+                        .map_err(Into::into)
+                }
+                TriageCommand::Reopen { key } => triage::reopen(&project, &key).map_err(Into::into),
+                TriageCommand::Clear { state } => triage::clear_named(&project, &state).map_err(Into::into),
+            },
             Command::Chronicle { cmd } => match cmd {
                 None => chronicle::trend(&project, None, false).map_err(Into::into),
                 Some(ChronicleCommand::Mark { label, git_ref, book_name }) => {

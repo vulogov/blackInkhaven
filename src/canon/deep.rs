@@ -118,7 +118,7 @@ impl DeepSidecar {
 /// A stable fingerprint of a passage (FNV-1a over its trimmed text) — stable
 /// across runs and versions, unlike the std hasher.
 pub fn fingerprint(text: &str) -> u64 {
-    text.trim().bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3))
+    crate::editorial::text_fp(text)
 }
 
 /// Whether a decision at this commitment is worth a model's attention.

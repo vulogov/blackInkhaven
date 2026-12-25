@@ -67,7 +67,8 @@ generic recipe.
 reviewed one at a time, never batched.
 
 `s` skips a finding for the session; `d` defers it (persisted — hidden until the
-prose changes); `D` clears all deferrals; `Esc` closes.
+paragraph it points at changes); `D` clears all deferrals; `Esc` closes.
+`inkhaven triage list` shows every deferral and which ones are back.
 
 ## The one safety rule
 

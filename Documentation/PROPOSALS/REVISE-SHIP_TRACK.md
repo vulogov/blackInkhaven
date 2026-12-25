@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | **Proposed 2026-12-24 for 3.27.0** · phases RS-A … RS-M in three strands · decisions D1–D10 **confirmed 2026-12-24 as proposed** |
+| **Status** | **Proposed 2026-12-24 for 3.27.0** · phases RS-A … RS-M in three strands · decisions D1–D10 **confirmed 2026-12-24 as proposed** · RS-A, RS-B built 2026-12-24 |
 | **Builds on** | The reader family and the Editorial Pass (SENTINEL, KEN, BONDS, LECTOR, CHORUS/Inner Stylist, CANON reader; `cli::editorial::collect`), CHRONICLE (milestones), CANON (decision ledger), INTENT (`intent::consult_raw`), the Output pane, LANG-PROSE (`#lang` spans, hover card, prosody, eras), the HTML Language appendix (TDOC-4.4), Sources/`sources.bib`, RESRCH-ANSWER (fact card, endnotes, `/drift`, `/anachronism`, `--check`), RESRCH-READ (Zotero, `/claims`, open-access metadata) |
 | **Theme** | Three things Inkhaven knows stop at the edge of the tool. **The readers do not know what changed.** Every run re-reads the whole book, findings have no stable identity, a dismissed finding returns when its wording moves, and nothing can say "this revision broke these three things". **The conlang does not reach the reader.** A `#lang` span keeps its language tag but loses its font in EPUB and HTML, never carries a gloss or pronunciation, leaks as raw markup into the Shunn manuscript, and the Language appendix is HTML-only and lists the whole dictionary. **Research does not reach the reader either.** EPUB has no citations at all, citation style is a Typst-only setting, nothing checks whether a cited paper was retracted, and the editor itself shows only Typst errors in its gutter. REVISE-SHIP makes the readers revision-aware, and makes the conlang and the research ship with the book in every format. |
 | **New runtime crates** | **None downloaded.** `hayagriva` (0.9.1) is already compiled in through `typst-library`; RS-K makes it a direct, pinned dependency at the same version. Everything else reuses existing modules. Network: one new use of an API Inkhaven already calls (OpenAlex, RS-L); a second host only if D8 chooses it. |
@@ -122,7 +122,7 @@
 
 ### Strand 1 — The readers know what changed
 
-#### RS-A — Findings with a stable identity, and triage that remembers
+#### RS-A — Findings with a stable identity, and triage that remembers — **built**
 - **A structural key per finding.** `EditorialFinding` gains `key`, built by each mapper from
   what the finding is about, not how it is worded: kind, anchor paragraph (or chapter),
   sorted entities or character/topic pair (D1). SENTINEL's `dedup_key` and the Stylist's
@@ -140,7 +140,14 @@
   compares by key when both sides have one and falls back to the fingerprint for pre-3.27
   milestones.
 
-#### RS-B — The change set: what changed since a point
+- *As built:* sources with no structured subject (doctor, plan, the style detectors, the
+  Inner Editor) key on the message with its digits removed, the D1 alternative applied
+  only where there is nothing better. `fixed` is not stored: a judged key absent from a run
+  is reported by RS-D. The pass's `D` clears dismissals only; intended findings stay.
+  Headless: `inkhaven triage list|dismiss|intend|reopen|clear`, and `key` in
+  `edit --json` and `ink.revise.findings`.
+
+#### RS-B — The change set: what changed since a point — **built**
 - **Baselines.** `--since` accepts a CHRONICLE milestone label, a date
   (`2026-12-20`, `3d`), a git ref, or `last-run` (the previous Editorial Pass).
 - **Paragraph hashes at milestones.** `chronicle mark` also records
@@ -149,6 +156,10 @@
 - **`ChangeSet{added, edited, removed, moved}`** in a new `revision` module, with word deltas
   per chapter. `inkhaven changes --since <x> [--json]` prints it; Bund gets
   `ink.changes`.
+
+- *As built:* `last-run` is `.inkhaven/last-run.json`, written by `inkhaven edit` and each
+  opening of the Editorial Pass. CHRONICLE's store is v3 (`milestone_paragraphs`). Bund:
+  `ink.changes ( since -- dict )`.
 
 #### RS-C — Delta runs
 - **`--since` on the readers**: `continuity check`, `knowledge`, `bonds`, `readthrough`,

@@ -9,6 +9,9 @@
 //!   {category, severity, response, location, message, source}.
 //! - `ink.revise.check`    ( -- dict )  summary counts (by severity, by response,
 //!   by category) — a pass/fail gate for a revision-readiness script.
+//! - `ink.changes`         ( since -- dict )  3.27 RS-B: what changed since a
+//!   milestone / date / duration / git ref / `last-run` (`""` = the default
+//!   baseline) — the same dict `inkhaven changes --json` prints.
 
 use std::collections::HashMap;
 
@@ -22,7 +25,7 @@ use crate::editorial::{EditorialFinding, Severity};
 
 pub fn register(vm: &mut VM) -> Result<()> {
     let words: &[(&str, fn(&mut VM) -> std::result::Result<&mut VM, BundError>)] =
-        &[("ink.revise.findings", w_findings), ("ink.revise.check", w_check)];
+        &[("ink.revise.findings", w_findings), ("ink.revise.check", w_check), ("ink.changes", w_changes)];
     for (name, f) in words {
         vm.register_inline(name.to_string(), *f).map_err(|e| anyhow!("register {name}: {e}"))?;
     }
@@ -63,6 +66,7 @@ fn finding_to_dict(f: &EditorialFinding) -> Value {
     m.insert("location".into(), Value::from_string(&f.location.label()));
     m.insert("message".into(), Value::from_string(&f.message));
     m.insert("source".into(), Value::from_string(f.source));
+    m.insert("key".into(), Value::from_string(&if f.id.key.is_empty() { f.key() } else { f.id.key.clone() }));
     Value::from_dict(m)
 }
 
@@ -118,6 +122,20 @@ fn do_check(vm: &mut VM) -> Result<&mut VM> {
     Ok(vm)
 }
 
+/// `ink.changes ( since -- dict )` — 3.27 RS-B.
+fn do_changes(vm: &mut VM) -> Result<&mut VM> {
+    let tag = "ink.changes:";
+    let since = super::helpers::value_to_string(super::helpers::pull(vm, tag)?, "since", tag)?;
+    let root = active_store(tag)?.project_root().to_path_buf();
+    let since = Some(since.trim()).filter(|s| !s.is_empty());
+    let baseline = crate::cli::changes::resolve_baseline(&root, since, None).map_err(|e| anyhow!("{tag} {e}"))?;
+    let set = crate::revision::changes_since(&root, &baseline, None).map_err(|e| anyhow!("{tag} {e}"))?;
+    let j = serde_json::to_value(&set).map_err(|e| anyhow!("{tag} {e}"))?;
+    push(vm, super::lang::json_to_value(&j));
+    Ok(vm)
+}
+word!(w_changes, do_changes);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,6 +160,7 @@ mod tests {
             hint: None,
             source: "continuity",
             autofixable: false,
+            id: Default::default(),
         };
         let d = finding_to_dict(&f);
         // Round-trips through the dict as the documented shape.

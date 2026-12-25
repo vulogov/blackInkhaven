@@ -97,7 +97,9 @@ pub fn collect(
                         hint: None,
                         source: "world",
                         autofixable: false,
-                    });
+                        id: Default::default(),
+                    }
+                    .about(format!("{}~{}", kind.label(), name.to_lowercase())));
                 }
                 resolve_locations(&mut raw, &h, &layout);
 
@@ -202,8 +204,16 @@ pub fn collect(
                         raw.push(editorial::from_canon_finding(&f));
                     }
                 }
+                // 3.27 RS-A — stamp each finding's stable key and the hash of
+                // its anchor paragraph (what a dismissal is judged against).
+                editorial::stamp_ids(&mut raw, |p| {
+                    store.get_content(p).ok().flatten().map(|b| String::from_utf8_lossy(&b).into_owned())
+                });
             }
         }
+    }
+    for f in raw.iter_mut().filter(|f| f.id.key.is_empty()) {
+        f.id.key = f.key();
     }
 
     // --only category filter (after every source, incl. the prose scan).
@@ -211,18 +221,19 @@ pub fn collect(
         raw.retain(|f| cats.iter().any(|c| c.trim().eq_ignore_ascii_case(&f.category)));
     }
 
-    // Hide deferred findings (P2) unless explicitly included.
-    let before = raw.len();
+    // Hide judged findings (1.3.6 P2; 3.27 RS-A triage) unless explicitly
+    // included. A judgement holds while its anchor paragraph reads the same.
+    let mut split = crate::triage::Split::default();
     if !include_deferred {
-        let dismissed = editorial::Dismissed::load(&layout.root);
-        if !dismissed.fingerprints.is_empty() {
-            raw.retain(|f| !dismissed.fingerprints.contains(&f.fingerprint()));
+        match crate::triage::TriageStore::load(&layout.root) {
+            Ok(t) => split = t.partition(&mut raw),
+            Err(e) => tracing::warn!("findings triage unreadable, showing everything: {e}"),
         }
     }
-    let deferred = before - raw.len();
 
     let mut report = editorial::aggregate(raw);
-    report.deferred = deferred;
+    report.deferred = split.hidden;
+    report.returned = split.returned;
     report.stale = stale;
     Ok(report)
 }
@@ -318,6 +329,7 @@ fn paragraph_anachronism_findings(
                 hint: None,
                 source: "style",
                 autofixable: false,
+                id: Default::default(),
             });
         }
         row_off += line.chars().count() + 1;
@@ -356,6 +368,7 @@ fn paragraph_show_tell_findings(
                 hint: None,
                 source: "style",
                 autofixable: false,
+                id: Default::default(),
             });
         }
         row_off += line.chars().count() + 1; // + the newline
@@ -395,6 +408,7 @@ fn paragraph_filter_word_findings(
                 hint: None,
                 source: "style",
                 autofixable: false,
+                id: Default::default(),
             });
         }
         row_off += line.chars().count() + 1; // + the newline
@@ -525,6 +539,12 @@ pub fn run(
         deep_refresh(project, provider);
     }
     let report = collect(project, book_name, only.as_deref(), show_deferred)?;
+    // 3.27 RS-B — this run is the next `--since last-run` baseline.
+    if let Ok(now) = crate::revision::current_for_project(project, None) {
+        if let Err(e) = crate::revision::save_last_run(project, &now) {
+            tracing::warn!("edit: could not record the last run: {e}");
+        }
+    }
 
     if json {
         let out = serde_json::to_string_pretty(&report)
@@ -614,6 +634,12 @@ fn render(report: &editorial::EditorialReport) {
         println!(
             "\n  ({} deferred, hidden — `--show-deferred` to include, or clear in the cockpit)",
             report.deferred
+        );
+    }
+    if report.returned > 0 {
+        println!(
+            "  ({} judged finding(s) back — their paragraph changed since; `inkhaven triage list`)",
+            report.returned
         );
     }
     println!("\n  walk + jump + defer in the cockpit: `Ctrl+V Shift+R` (1.3.6)");

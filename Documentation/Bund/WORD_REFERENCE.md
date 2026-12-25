@@ -406,8 +406,9 @@ derived caches (never the manuscript); a few `suppress`/`promote`/`dismiss` are
 
 | Word | Category | Stack | Description |
 |------|----------|-------|-------------|
-| `ink.revise.findings` | store_read | `( -- list )` | worklist `{category, severity, response, location, message, source}` |
+| `ink.revise.findings` | store_read | `( -- list )` | worklist `{category, severity, response, location, message, source, key}` |
 | `ink.revise.check` | store_read | `( -- dict )` | gate `{findings, high, med, low, clean, by_response, by_category}` |
+| `ink.changes` | store_read | `( since -- dict )` | 3.27: what changed since a milestone / date / git ref / `last-run` (`""` = default) `{since, basis, exact, added, edited, removed, moved, chapters}` |
 
 **`ink.chronicle.*` — CHRONICLE, draft-history intelligence**
 

@@ -35,10 +35,26 @@ const INIT_SQL: &str = "
         category     TEXT NOT NULL,
         severity     TEXT NOT NULL,      -- error | warn | info
         location     TEXT,
-        paragraph    TEXT
+        paragraph    TEXT,
+        key          TEXT,               -- 3.27 RS-A stable key (NULL before 3.27)
+        anchor_fp    BIGINT              -- 3.27 RS-A FNV-1a of the anchor paragraph
     );
 
     CREATE INDEX IF NOT EXISTS idx_mf_milestone ON milestone_findings(milestone_id);
+
+    -- 3.27 RS-B: every user-book paragraph at the milestone (the exact
+    -- `--since <milestone>` baseline). Empty for milestones marked earlier.
+    CREATE TABLE IF NOT EXISTS milestone_paragraphs (
+        milestone_id  TEXT   NOT NULL,
+        paragraph     TEXT   NOT NULL,
+        title         TEXT   NOT NULL,
+        chapter       TEXT,
+        chapter_title TEXT   NOT NULL,
+        text_hash     BIGINT NOT NULL,
+        words         BIGINT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_mp_milestone ON milestone_paragraphs(milestone_id);
 ";
 
 /// Per-project draft-history store. Cloneable; clones share the pool.
@@ -83,13 +99,33 @@ fn row_to_finding(row: &[DuckValue]) -> Option<FindingRef> {
         severity: text(row.get(2))?,
         location: text(row.get(3)).filter(|s| !s.is_empty()),
         paragraph: text(row.get(4)).and_then(|s| Uuid::parse_str(&s).ok()),
+        key: text(row.get(5)).filter(|s| !s.is_empty()),
+        anchor_fp: int(row.get(6)).map(|v| v as u64),
     })
 }
 
 impl ChronicleStore {
     /// Open (creating if needed) the store at `path`.
     pub fn open(path: &Path) -> Result<Self> {
-        let engine = StorageEngine::new_versioned(path, INIT_SQL, 2, 1)?;
+        // v2 (3.27 RS-A): milestone_findings gains `key` + `anchor_fp`.
+        // v3 (3.27 RS-B): milestone_paragraphs (created by INIT_SQL's
+        // `IF NOT EXISTS`, which runs on every open).
+        let engine = StorageEngine::new_migrating(
+            path,
+            INIT_SQL,
+            2,
+            3,
+            &[
+                (
+                    2,
+                    &[
+                        "ALTER TABLE milestone_findings ADD COLUMN IF NOT EXISTS key TEXT",
+                        "ALTER TABLE milestone_findings ADD COLUMN IF NOT EXISTS anchor_fp BIGINT",
+                    ],
+                ),
+                (3, &["CREATE INDEX IF NOT EXISTS idx_mp_milestone ON milestone_paragraphs(milestone_id)"]),
+            ],
+        )?;
         Ok(Self { engine: Arc::new(engine) })
     }
 
@@ -100,7 +136,19 @@ impl ChronicleStore {
     }
 
     /// Persist a milestone and its finding set (one transaction's worth of INSERTs).
+    #[cfg(test)]
     pub fn insert_milestone(&self, m: &Milestone, findings: &[FindingRef]) -> Result<()> {
+        self.insert_milestone_with(m, findings, &[])
+    }
+
+    /// Persist a milestone, its finding set and its paragraph stamps (3.27
+    /// RS-B) in one transaction.
+    pub fn insert_milestone_with(
+        &self,
+        m: &Milestone,
+        findings: &[FindingRef],
+        paragraphs: &[crate::revision::Stamp],
+    ) -> Result<()> {
         let id = m.id.to_string();
         let metrics_json = serde_json::to_string(&m.metrics)?;
         // One transaction, not N autocommitting INSERTs: a crash / disk-full /
@@ -117,11 +165,28 @@ impl ChronicleStore {
             )?;
             for f in findings {
                 let para = f.paragraph.map(|p| p.to_string());
+                let fp = f.anchor_fp.map(|v| v as i64);
                 conn.execute(
                     "INSERT INTO milestone_findings
-                     (milestone_id, fingerprint, category, severity, location, paragraph)
-                     VALUES (?, ?, ?, ?, ?, ?)",
-                    duckdb::params![id, f.fingerprint, f.category, f.severity, f.location, para],
+                     (milestone_id, fingerprint, category, severity, location, paragraph, key, anchor_fp)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    duckdb::params![id, f.fingerprint, f.category, f.severity, f.location, para, f.key, fp],
+                )?;
+            }
+            for p in paragraphs {
+                conn.execute(
+                    "INSERT INTO milestone_paragraphs
+                     (milestone_id, paragraph, title, chapter, chapter_title, text_hash, words)
+                     VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    duckdb::params![
+                        id,
+                        p.id.to_string(),
+                        p.title,
+                        p.chapter.map(|c| c.to_string()),
+                        p.chapter_title,
+                        p.hash as i64,
+                        p.words as i64
+                    ],
                 )?;
             }
             Ok(())
@@ -150,11 +215,34 @@ impl ChronicleStore {
     pub fn findings_for(&self, milestone_id: Uuid) -> Result<Vec<FindingRef>> {
         let id = milestone_id.to_string();
         let rows = self.engine.select_all_with(
-            "SELECT fingerprint, category, severity, location, paragraph
+            "SELECT fingerprint, category, severity, location, paragraph, key, anchor_fp
              FROM milestone_findings WHERE milestone_id = ?",
             &[&id],
         )?;
         Ok(rows.iter().filter_map(|r| row_to_finding(r)).collect())
+    }
+
+    /// The paragraph stamps recorded at a milestone (empty before 3.27).
+    pub fn paragraphs_for(&self, milestone_id: Uuid) -> Result<Vec<crate::revision::Stamp>> {
+        let id = milestone_id.to_string();
+        let rows = self.engine.select_all_with(
+            "SELECT paragraph, title, chapter, chapter_title, text_hash, words
+             FROM milestone_paragraphs WHERE milestone_id = ?",
+            &[&id],
+        )?;
+        Ok(rows
+            .iter()
+            .filter_map(|r| {
+                Some(crate::revision::Stamp {
+                    id: Uuid::parse_str(&text(r.first())?).ok()?,
+                    title: text(r.get(1))?,
+                    chapter: text(r.get(2)).and_then(|c| Uuid::parse_str(&c).ok()),
+                    chapter_title: text(r.get(3))?,
+                    hash: int(r.get(4))? as u64,
+                    words: int(r.get(5))?.max(0) as u64,
+                })
+            })
+            .collect())
     }
 
     /// The most recent milestone (the trend baseline), scoped as in `list_milestones`.
@@ -203,6 +291,8 @@ mod tests {
                 severity: "warn".into(),
                 location: Some("ch. 3".into()),
                 paragraph: Some(Uuid::from_u128(9)),
+                key: None,
+                anchor_fp: None,
             },
             FindingRef {
                 fingerprint: "shape_sag\u{1}ch.5 flat".into(),
@@ -210,6 +300,8 @@ mod tests {
                 severity: "info".into(),
                 location: Some("ch. 5".into()),
                 paragraph: None,
+                key: None,
+                anchor_fp: None,
             },
         ];
         store.insert_milestone(&m, &fs).unwrap();
@@ -256,5 +348,74 @@ mod tests {
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].book_slug, None);
         assert_eq!(all[0].git_ref, None);
+    }
+
+    #[test]
+    fn keys_round_trip_and_a_v1_store_is_migrated() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("chronicle.db");
+        // A 3.26 store: the v1 table shape, stamped v1, with one finding.
+        {
+            let v1 = INIT_SQL.replace(
+                ",\n        key          TEXT,               -- 3.27 RS-A stable key (NULL before 3.27)\n        anchor_fp    BIGINT              -- 3.27 RS-A FNV-1a of the anchor paragraph",
+                "",
+            );
+            assert!(!v1.contains("anchor_fp"), "the v1 shape has no key columns");
+            let e = StorageEngine::new_versioned(&path, &v1, 1, 1).unwrap();
+            e.execute("INSERT INTO milestones VALUES ('00000000-0000-0000-0000-000000000001', 'old', 1, 1, NULL, NULL, '{}')").unwrap();
+            e.execute("INSERT INTO milestone_findings VALUES ('00000000-0000-0000-0000-000000000001', 'c\u{1}m', 'c', 'warn', NULL, NULL)").unwrap();
+        }
+        let store = ChronicleStore::open(&path).unwrap();
+        let old = store.findings_for(Uuid::from_u128(1)).unwrap();
+        assert_eq!(old.len(), 1);
+        assert_eq!(old[0].key, None);
+
+        let m = Milestone {
+            id: Uuid::from_u128(2),
+            label: "new".into(),
+            day: 2,
+            ts: 2,
+            book_slug: None,
+            git_ref: None,
+            metrics: MetricVector::default(),
+        };
+        let f = FindingRef {
+            fingerprint: "c\u{1}m".into(),
+            category: "c".into(),
+            severity: "warn".into(),
+            location: None,
+            paragraph: Some(Uuid::from_u128(5)),
+            key: Some("continuity|c|p:x|mara".into()),
+            anchor_fp: Some(u64::MAX - 1),
+        };
+        store.insert_milestone(&m, &[f.clone()]).unwrap();
+        assert_eq!(store.findings_for(Uuid::from_u128(2)).unwrap(), vec![f]);
+    }
+
+    #[test]
+    fn paragraph_stamps_round_trip_and_old_milestones_have_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ChronicleStore::open(&dir.path().join("chronicle.db")).unwrap();
+        let m = |n: u128| Milestone {
+            id: Uuid::from_u128(n),
+            label: format!("m{n}"),
+            day: 1,
+            ts: n as i64,
+            book_slug: None,
+            git_ref: None,
+            metrics: MetricVector::default(),
+        };
+        let stamp = crate::revision::Stamp {
+            id: Uuid::from_u128(77),
+            title: "The tavern".into(),
+            chapter: Some(Uuid::from_u128(70)),
+            chapter_title: "One".into(),
+            hash: u64::MAX,
+            words: 42,
+        };
+        store.insert_milestone(&m(1), &[]).unwrap();
+        store.insert_milestone_with(&m(2), &[], &[stamp.clone()]).unwrap();
+        assert!(store.paragraphs_for(Uuid::from_u128(1)).unwrap().is_empty());
+        assert_eq!(store.paragraphs_for(Uuid::from_u128(2)).unwrap(), vec![stamp]);
     }
 }
