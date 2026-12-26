@@ -15,7 +15,7 @@
 //! The comparison works on [`Stamp`]s: one per user-book paragraph, holding
 //! the FNV-1a hash of its text ([`crate::editorial::text_fp`]), its words, and
 //! its top-level chapter. Pure functions do the diffing; the IO lives in
-//! [`current`], [`save_last_run`] / [`load_last_run`] and [`git_changes`].
+//! [`current`], [`save_last_run_with`] / [`load_last_run`] and [`git_changes`].
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -28,6 +28,7 @@ use crate::store::hierarchy::Hierarchy;
 use crate::store::node::{Node, NodeKind};
 
 pub mod delta;
+pub mod report;
 pub use delta::DeltaScope;
 
 /// One paragraph's identity and content hash at a point in time.
@@ -394,6 +395,11 @@ pub fn current_for_project(project: &Path, book_name: Option<&str>) -> crate::er
 struct LastRun {
     at: i64,
     paragraphs: Vec<Stamp>,
+    /// 3.27 RS-D — the findings the pass showed (absent in files written by
+    /// RS-B), so `changes --since last-run --report` can say what was
+    /// introduced and cleared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    findings: Option<Vec<crate::chronicle::FindingRef>>,
 }
 
 fn last_run_path(root: &Path) -> PathBuf {
@@ -401,7 +407,12 @@ fn last_run_path(root: &Path) -> PathBuf {
 }
 
 /// Remember the paragraphs as the Editorial Pass saw them (the `last-run` baseline).
-pub fn save_last_run(root: &Path, now: &[Current]) -> std::io::Result<()> {
+/// With the pass's report, the findings it showed are kept too (3.27 RS-D).
+pub fn save_last_run_with(
+    root: &Path,
+    now: &[Current],
+    report: Option<&crate::editorial::EditorialReport>,
+) -> std::io::Result<()> {
     let path = last_run_path(root);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -409,6 +420,7 @@ pub fn save_last_run(root: &Path, now: &[Current]) -> std::io::Result<()> {
     let body = serde_json::to_vec(&LastRun {
         at: Utc::now().timestamp(),
         paragraphs: now.iter().map(|c| c.stamp.clone()).collect(),
+        findings: report.map(|r| crate::chronicle::summarise(r).1),
     })
     .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     crate::io_atomic::write(&path, &body)
@@ -418,6 +430,13 @@ pub fn save_last_run(root: &Path, now: &[Current]) -> std::io::Result<()> {
 pub fn load_last_run(root: &Path) -> Option<(DateTime<Utc>, Vec<Stamp>)> {
     let lr: LastRun = serde_json::from_slice(&std::fs::read(last_run_path(root)).ok()?).ok()?;
     Some((DateTime::from_timestamp(lr.at, 0)?, lr.paragraphs))
+}
+
+/// The findings recorded with the last Editorial Pass (`None` for a pass run
+/// before 3.27 RS-D, or none at all).
+pub fn load_last_run_findings(root: &Path) -> Option<Vec<crate::chronicle::FindingRef>> {
+    let lr: LastRun = serde_json::from_slice(&std::fs::read(last_run_path(root)).ok()?).ok()?;
+    lr.findings
 }
 
 /// Whether `r` names a commit in the project's git repository.
@@ -598,7 +617,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert!(load_last_run(dir.path()).is_none());
         let now = vec![Current { stamp: st(1, 10, "a b"), file: None, modified_at: Utc::now() }];
-        save_last_run(dir.path(), &now).unwrap();
+        save_last_run_with(dir.path(), &now, None).unwrap();
         let (_, back) = load_last_run(dir.path()).unwrap();
         assert_eq!(back, vec![st(1, 10, "a b")]);
     }

@@ -168,17 +168,80 @@ This is what closes REDLINE's loop: proof the work landed, and an early warning 
 collateral damage *before* it ships. The introduced list is itemised — press
 **Enter** on one in the dashboard to jump straight to its paragraph.
 
+### The regression report (3.27)
+
+`inkhaven changes --report` puts the cleared/introduced split beside the change
+set, so it can say which findings **your edits** caused or cleared and which
+moved **elsewhere**:
+
+```
+inkhaven changes --since draft-2 --report
+inkhaven changes --since draft-2 --report --json
+inkhaven changes --since draft-2 --fail-on-introduced warn   # exit 1: a pre-push gate
+```
+
+```
+Regression report — since milestone "draft-2"
+
+  ▲ 2 introduced (1 by your edits)   ✓ 3 cleared (3 by your edits)   · 41 persist
+
+  introduced:
+    ⚠ show-tell    Two          by your edits  telling: “felt angry” — show it instead
+    · coverage     —            elsewhere      coverage: place “Harbour” is defined but never named
+  ...
+
+  threads:
+    + opened  the sealed letter
+    ✓ closed  who lit the beacon
+
+  voices that moved:
+    Mara (22% off their voice at the baseline): rhythm variety 0.48→0.71, sentence length 11.00→15.00
+      most changed in: ch.7 The Gate, ch.3 The Road
+
+  words:
+    Two                          612→655 (+43)
+```
+
+- A finding is **by your edits** when its paragraph is in the change set
+  (removed paragraphs included); otherwise it is **elsewhere**: a ripple, or a
+  reader that changed its mind.
+- **Threads** are LECTOR's: those still open at the end of the read now but
+  not at the baseline (opened), and the reverse (closed).
+- **Voices**: a mark records each character's CHORUS voice (the six axes
+  `chorus report` measures). A voice that moved by 15% or more (RMS of the
+  relative change per axis) is listed with the axes that moved most, and the
+  changed chapters whose dialogue for that character is furthest from the old
+  voice. Only characters with enough dialogue to compare take part.
+- `--fail-on-introduced <error|warn|info>` exits 1 when anything at or above
+  that severity was introduced, beside `research --check` and `language
+  scan-manuscript` in a pre-push hook.
+
+What the baseline knows:
+
+| Since | Findings | Threads, voices |
+|---|---|---|
+| a milestone marked with 3.27+ | ✓ | ✓ |
+| a milestone marked before 3.27 | ✓ | — |
+| `last-run` | ✓ (from 3.27's `inkhaven edit` / Ctrl+V Shift+R) | — |
+| a date or git ref | from the latest milestone at or before it | from that milestone |
+
+The CHRONICLE dashboard (`Ctrl+B Shift+U`) shows the same report against the
+latest milestone; **Enter** on an introduced or cleared row jumps to its
+paragraph. Opening it now also measures the voices, so it takes a moment longer
+on a long book.
+
 ---
 
 ## In the editor
 
 **`Ctrl+B Shift+U`** opens the CHRONICLE dashboard: the trend since your last
-milestone and the cleared/introduced split.
+milestone and the regression report (introduced and cleared, by your edits or
+elsewhere; threads; voices).
 
 | Key | Action |
 | --- | ------ |
 | `↑ ↓`  | scroll |
-| `⏎`    | jump to an introduced finding's paragraph |
+| `⏎`    | jump to an introduced or cleared finding's paragraph |
 | `m`    | mark this draft now (labelled by today's date — rename via the CLI) |
 | `Esc`  | close |
 

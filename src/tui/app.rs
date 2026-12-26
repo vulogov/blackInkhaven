@@ -15412,9 +15412,10 @@ impl App {
     fn open_editorial_pass(&mut self) {
         match crate::cli::editorial::collect(&self.layout.root, None, None, false) {
             Ok(mut report) => {
-                // 3.27 RS-B — this pass is the next `--since last-run` baseline.
+                // 3.27 RS-B — this pass is the next `--since last-run` baseline
+                // (with its findings, for the RS-D regression report).
                 let now = crate::revision::current(&self.store, &self.hierarchy, None);
-                if let Err(e) = crate::revision::save_last_run(&self.layout.root, &now) {
+                if let Err(e) = crate::revision::save_last_run_with(&self.layout.root, &now, Some(&report)) {
                     tracing::warn!("editorial pass: could not record the last run: {e}");
                 }
                 // E1 — drop the findings skipped this session (survives reopen).
@@ -19500,20 +19501,66 @@ impl App {
             }
         }
         push(String::new(), None);
-        push(
-            format!(
-                "✓ {} cleared   ▲ {} introduced   · {} unchanged",
-                fd.cleared.len(),
-                fd.introduced.len(),
-                fd.persisted.len()
-            ),
-            None,
-        );
-        if !fd.introduced.is_empty() {
-            push(String::new(), None);
-            push("introduced".into(), None);
-            for f in &fd.introduced {
-                push(format!("  {}", crate::cli::chronicle::fmt_finding(f)), f.paragraph);
+        // 3.27 RS-D — the regression report against the same mark: each
+        // introduced / cleared finding marked by-your-edits or elsewhere, the
+        // threads opened and closed, the voices that moved.
+        let baseline = crate::revision::Baseline::Milestone(base.label.clone());
+        match crate::revision::report::build_with(project, &baseline, None, &current_refs) {
+            Ok(r) => {
+                let by = |rows: &[crate::revision::report::Row]| rows.iter().filter(|x| x.by_edits).count();
+                push(
+                    format!(
+                        "▲ {} introduced ({} by your edits)   ✓ {} cleared ({} by your edits)   · {} unchanged",
+                        r.introduced.len(),
+                        by(&r.introduced),
+                        r.cleared.len(),
+                        by(&r.cleared),
+                        r.persisted
+                    ),
+                    None,
+                );
+                for (title, list) in [("introduced", &r.introduced), ("cleared", &r.cleared)] {
+                    if list.is_empty() {
+                        continue;
+                    }
+                    push(String::new(), None);
+                    push(title.into(), None);
+                    for x in list.iter() {
+                        let who = if x.by_edits { "by your edits" } else { "elsewhere" };
+                        let loc = x.location.as_deref().unwrap_or("—");
+                        push(format!("  {:<12} {:<10} {:<13} {}", x.category, loc, who, x.message), x.paragraph);
+                    }
+                }
+                if let Some(t) = r.threads.as_ref().filter(|t| !t.opened.is_empty() || !t.closed.is_empty()) {
+                    push(String::new(), None);
+                    push("threads".into(), None);
+                    for th in &t.opened {
+                        push(format!("  + opened  {th}"), None);
+                    }
+                    for th in &t.closed {
+                        push(format!("  ✓ closed  {th}"), None);
+                    }
+                }
+                if let Some(v) = r.voices.as_ref().filter(|v| !v.is_empty()) {
+                    push(String::new(), None);
+                    push("voices that moved".into(), None);
+                    for s in v {
+                        let ch: Vec<String> = s.chapters.iter().map(|b| format!("ch.{}", b.chapter)).collect();
+                        let where_ = if ch.is_empty() { String::new() } else { format!(" — most in {}", ch.join(", ")) };
+                        push(format!("  {} ({:.0}% off){where_}", s.character, s.shift * 100.0), None);
+                    }
+                }
+            }
+            Err(e) => {
+                push(
+                    format!(
+                        "✓ {} cleared   ▲ {} introduced   · {} unchanged   (report: {e})",
+                        fd.cleared.len(),
+                        fd.introduced.len(),
+                        fd.persisted.len()
+                    ),
+                    None,
+                );
             }
         }
         (rows, anchors)

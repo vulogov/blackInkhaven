@@ -562,7 +562,7 @@ pub fn run(
     let report = collect_since(project, book_name, only.as_deref(), show_deferred, delta.as_ref())?;
     // 3.27 RS-B — this run is the next `--since last-run` baseline.
     if let Ok(now) = crate::revision::current_for_project(project, None) {
-        if let Err(e) = crate::revision::save_last_run(project, &now) {
+        if let Err(e) = crate::revision::save_last_run_with(project, &now, (delta.is_none() && only.is_none() && !show_deferred).then_some(&report)) {
             tracing::warn!("edit: could not record the last run: {e}");
         }
     }

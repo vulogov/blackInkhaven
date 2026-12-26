@@ -172,7 +172,11 @@ pub fn record(
     book_slug: Option<String>,
     git_ref: Option<String>,
 ) -> crate::error::Result<MetricVector> {
-    let (metrics, findings) = capture(project, book_name)?;
+    let (mut metrics, findings) = capture(project, book_name)?;
+    // 3.27 RS-D — the voices and open threads, for the regression report.
+    let (voices, threads) = crate::revision::report::capture_extras(project, book_name)?;
+    metrics.voices = Some(voices.into_iter().map(|v| (v.key, v.snap)).collect());
+    metrics.open_threads = Some(threads);
     let milestone = Milestone {
         id: Uuid::new_v4(),
         label: label.to_string(),
@@ -230,6 +234,15 @@ pub struct MetricVector {
     /// Count of `shape_sag` findings — a convenience mirror of `by_category`.
     #[serde(default)]
     pub sag_count: usize,
+    /// 3.27 RS-D — each character's CHORUS voice at the mark (`None` for a
+    /// milestone marked before 3.27). Keyed by name, or `book/name` when the
+    /// mark spans several books.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voices: Option<BTreeMap<String, crate::revision::report::VoiceSnap>>,
+    /// 3.27 RS-D — the LECTOR threads still open at the end of the read
+    /// (`None` before 3.27).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_threads: Option<Vec<String>>,
 }
 
 /// One captured draft milestone: its metric vector plus enough identity to trend
@@ -255,7 +268,7 @@ pub struct Milestone {
 /// finding sets (the cleared/introduced hook, CH-P3) and to jump to the paragraph
 /// (the dashboard, CH-P4). `fingerprint` is the finding's own stable
 /// `category ⟂ message` identity (matching REDLINE's defer key).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FindingRef {
     pub fingerprint: String,
     pub category: String,

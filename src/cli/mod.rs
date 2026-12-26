@@ -1755,6 +1755,16 @@ pub enum Command {
         book_name: Option<String>,
         #[arg(long)]
         json: bool,
+        /// 3.27 RS-D — the regression report: findings introduced and cleared
+        /// (by your edits or elsewhere), threads opened and closed, voices that
+        /// moved, and the word deltas.
+        #[arg(long)]
+        report: bool,
+        /// Exit 1 when the revision introduced a finding at or above this
+        /// severity (`error` | `warn` | `info`) — a pre-push gate. Implies
+        /// `--report`.
+        #[arg(long, value_parser = ["error", "warn", "info"])]
+        fail_on_introduced: Option<String>,
     },
     /// 3.27 RS-A — the judged findings. A finding you dismiss or mark intended
     /// stays hidden from `edit`, `read` and the readers' counts while the
@@ -7926,8 +7936,13 @@ impl Cli {
             Command::Read { book_name, json, since } => {
                 read::run(&project, book_name.as_deref(), json, since.as_deref()).map_err(Into::into)
             }
-            Command::Changes { since, book_name, json } => {
-                changes::run(&project, since.as_deref(), book_name.as_deref(), json).map_err(Into::into)
+            Command::Changes { since, book_name, json, report, fail_on_introduced } => {
+                if report || fail_on_introduced.is_some() {
+                    changes::report(&project, since.as_deref(), book_name.as_deref(), json, fail_on_introduced.as_deref())
+                        .map_err(Into::into)
+                } else {
+                    changes::run(&project, since.as_deref(), book_name.as_deref(), json).map_err(Into::into)
+                }
             }
             Command::Triage { cmd } => match cmd {
                 TriageCommand::List { json } => triage::list(&project, json).map_err(Into::into),

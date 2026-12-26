@@ -183,7 +183,7 @@
   to the cost line. Not narrowed: `edit --deep`'s sidecar refresh. The TUI's
   launches and Bund are unchanged (RS-E brings the inbox).
 
-#### RS-D — The regression report
+#### RS-D — The regression report — **built**
 - **`inkhaven changes --since <x> --report`** (and the CHRONICLE view in the TUI) lists:
   findings **introduced** and **cleared**, each marked *by your edits* (anchor in the change
   set) or *elsewhere*; findings that persist; threads opened or closed; word deltas.
@@ -192,6 +192,15 @@
   two marks, with the chapters responsible.
 - `--fail-on-introduced <severity>` exits 1, for a pre-push hook beside `research --check`
   and `language scan-manuscript`.
+
+- *As built:* `revision::report`. `MetricVector` gains `voices` (per character: the six
+  CHORUS feature axes, utterances, comparable) and `open_threads` (LECTOR threads open at
+  the end of the read), both `None` for older marks. A voice "moved" at RMS relative change
+  ≥ 15%; blame is the changed chapters' per-chapter dialogue profiles, furthest first.
+  By-your-edits = the finding's paragraph is touched or removed in the change set.
+  `last-run.json` now carries the pass's findings (full, unfiltered runs only). A date or
+  git baseline borrows the latest milestone at or before it (git: the commit time). The
+  TUI dashboard shows the report against the latest mark.
 
 #### RS-E — The Editorial Pass becomes the inbox
 - The Editorial Pass is already the aggregated, walkable list; it becomes the inbox instead of
