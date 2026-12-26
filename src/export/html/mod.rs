@@ -4,9 +4,9 @@
 //! book's language, with images copied and TDOC-3 profiles/variables applied.
 
 mod assets;
-mod cites;
+pub(crate) mod cites;
 mod companions;
-mod labels;
+pub(crate) mod labels;
 mod markdown_html;
 mod math_html;
 mod render;
@@ -91,7 +91,11 @@ pub fn export_html(
 
     // 3.25 READ-F (K2) — `@key` resolves against the Sources book and links
     // to the generated bibliography page.
-    let mut linker = cites::CiteLinker::new(super::bundle::collect_bib_entries(layout, h), &hcfg.citation_style);
+    // 3.27 RS-K — in `sources.bibliography_style`, the style Typst uses.
+    let (mut linker, cite_notes) = cites::CiteLinker::for_project(super::bundle::collect_bib_entries(layout, h), cfg, &layout.root);
+    for n in cite_notes {
+        eprintln!("{n}");
+    }
     // 3.26 LP-D — `#lang("…")[…]` spans become `<span lang="…">`.
     let lang_table = crate::conlang::span::LangTable::from_disk(layout, h);
     let mut lang_spans = crate::conlang::span::HtmlSpans::default();

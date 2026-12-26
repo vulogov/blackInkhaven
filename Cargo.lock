@@ -4102,6 +4102,7 @@ dependencies = [
  "fs2",
  "futures-util",
  "genai",
+ "hayagriva",
  "hnsw_rs",
  "humantime",
  "humantime-serde",

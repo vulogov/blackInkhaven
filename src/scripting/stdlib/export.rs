@@ -132,7 +132,8 @@ fn do_markdown(vm: &mut VM) -> Result<&mut VM> {
     let tag = "ink.export.markdown";
     let ctx = prologue(vm, tag)?;
     let combined = combined(&ctx, tag)?;
-    crate::export::build_markdown(&combined)
+    crate::export::build_markdown_for(&combined, &ctx.layout, &ctx.h, ctx.cfg)
+        .0
         .write_to(&ctx.path)
         .map_err(|e| anyhow!("{tag}: write {}: {e}", ctx.path.display()))?;
     Ok(vm)

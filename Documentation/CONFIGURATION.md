@@ -825,7 +825,11 @@ Both keys are overridden per run by
     citations: "off",
     // drop notes whose fact has no Sources entry;
     // mark a link whose paragraph changed "(stale)"
-    strict_citations: false
+    strict_citations: false,
+    markdown: {
+      // pandoc | rendered
+      citations: "pandoc"
+    }
   }
 }
 ```
@@ -840,6 +844,12 @@ Both keys are overridden per run by
   unknown value fails `inkhaven export` with the
   valid list; the TUI's `Ctrl+B O` falls back to
   `off` with a warning in the log.
+- `markdown.citations` (3.27) — `pandoc` (default)
+  writes `@key` as `[@key]` / `[@key, p. 12]` for
+  pandoc's citeproc; `rendered` formats each cite in
+  `sources.bibliography_style` and closes the file
+  with a Bibliography section of the cited works,
+  for Markdown read as is.
 - `strict_citations` — keep only notes that
   resolve to a Sources `@key`, and prefix a note
   whose paragraph changed after citing with
@@ -3017,7 +3027,7 @@ citations and renders the bibliography. The `sources` block tunes it:
 ```hjson
 sources: {
   all: true                    // collect every entry, regardless of chapter
-  bibliography_style: ieee     // Typst #bibliography style (CSL name)
+  bibliography_style: ieee     // CSL style name or a .csl path, every format
   auto_bibliography: true      // append #bibliography(...) automatically
 }
 ```
@@ -3029,7 +3039,12 @@ sources: {
   `inkhaven sources check` and the `Ctrl+V @` picker honour the same scope.
 - `bibliography_style` (default `ieee`) — the style passed to Typst's
   `#bibliography(..., style: "…")`. Any CSL style name Typst accepts works
-  (`apa`, `chicago-author-date`, `mla`, …).
+  (`apa`, `chicago-author-date`, `mla`, …), or a path to a `.csl` file
+  (relative to the project root). Since 3.27 the HTML site, the EPUB and the
+  Markdown export in `rendered` mode format citations and the bibliography
+  with the same style, through the same engine (hayagriva), so every format
+  agrees. A style that cannot be loaded falls back, outside Typst, to the
+  3.25 author-year format with a note.
 - `auto_bibliography` (default `true`) — append the `#bibliography(...)` line
   during assembly. Set `false` if you'd rather place it by hand in your Typst
   setup (the `sources.bib` file is still written whenever entries exist).
@@ -3278,7 +3293,7 @@ docs: {
     template_dir:   "html"
     variables_file: "html.hjson"
     search:         true
-    citation_style: "author-year"
+    citation_style: null          // retired in 3.27, see below
     include: {
       sources:    true
       glossary:   true
@@ -3301,7 +3316,7 @@ docs: {
 | `template_dir` | string | `"html"` | Project override root holding `functional/` and/or `theme/` template files; a file there wins over the bundled default. |
 | `variables_file` | string | `"html.hjson"` | HJSON file whose parsed contents are exposed to templates as `site`. |
 | `search` | bool | `true` | TDOC-4.2 — build the client-side search index (accepted now, wired later). |
-| `citation_style` | string | `"author-year"` | TDOC-4.2 — `author-year` or `numeric` (accepted now, wired later). |
+| `citation_style` | string \| null | `null` | **Retired in 3.27.** The site formats citations in `sources.bibliography_style`. When still set, `author-year` maps to the CSL style `chicago-author-date` and `numeric` to `ieee` for this release, with a note on each export; remove it to follow `sources.bibliography_style`. |
 | `include.sources` | bool | `true` | Fold the Sources companion book into the site. |
 | `include.glossary` | bool | `true` | Fold the Glossary in. |
 | `include.characters` | bool | `false` | Fold Characters in. |

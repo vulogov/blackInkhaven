@@ -750,6 +750,8 @@ mod tests {
         let mut cfg = Config::default();
         cfg.images.preview_enabled = false;
         cfg.sync_interval_seconds = 0;
+        // 3.27 RS-K — the site formats in the CSL style every format uses.
+        cfg.sources.bibliography_style = "chicago-author-date".into();
         let layout = ProjectLayout::new(tmp.path());
         layout.create_layout().unwrap();
         cfg.save(&layout.config_path()).unwrap();
@@ -924,13 +926,13 @@ mod tests {
             .map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read_to_string(&p).unwrap()))
             .collect();
         let all: String = pages.iter().map(|(_, t)| t.as_str()).collect();
-        let link = "(<a class=\"cite\" href=\"bibliography.html#harbor1847\">Quill 1848";
-        assert!(all.contains(&format!("{link}, p. 3</a>), is complete")), "typed cite linked");
-        assert!(all.contains(&format!("{link}, p. 12</a>)")), "endnote cite linked");
+        let link = "<a class=\"cite\" href=\"bibliography.html#harbor1847\">(Quill 1848";
+        assert!(all.contains(&format!("{link}, p. 3)</a>, is complete")), "typed cite linked: {all}");
+        assert!(all.contains(&format!("{link}, p. 12)</a>")), "endnote cite linked: {all}");
         assert!(all.contains("[@ghost2000]"), "an unresolved key stays visible");
         assert!(!all.contains('\u{E002}'), "no placeholder leaks");
         let bib = pages.iter().find(|(f, _)| f == "bibliography.html").map(|(_, t)| t).expect("bibliography.html");
-        assert!(bib.contains("<p class=\"ref\" id=\"harbor1847\"><span class=\"ref-author\">Mara Quill</span>"), "{bib}");
+        assert!(bib.contains("<p class=\"ref\" id=\"harbor1847\">Quill, Mara. 1848."), "{bib}");
         assert!(bib.contains("href=\"bibliography.html\""), "the page is in the nav");
     }
 

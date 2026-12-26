@@ -1,20 +1,27 @@
 //! 3.25 READ-F (K2) — `@key` and `@key[locus]` on the HTML site.
+//! 3.27 RS-K — and in the EPUB and rendered Markdown, in one CSL style.
 //!
-//! The site used to show a cite as pandoc markup (`[@smith2020, p. 12]`). Now a
-//! key the Sources book knows renders as *(Smith 2020, p. 12)* — or `[3, p. 12]`
-//! under `docs.html.citation_style: numeric` — linked to the matching entry on a
-//! generated `bibliography.html` that lists the works the site cites. A key the
+//! A key the Sources book knows renders as a citation in
+//! `sources.bibliography_style` (the style Typst uses), formatted by hayagriva
+//! through [`crate::export::csl`], and links to the matching entry of a
+//! generated bibliography that lists the works the export cites. A key the
 //! Sources book does not know stays visible as it was, so a typo is not hidden.
 //!
 //! Two passes, so the Markdown step never sees the key: [`CiteLinker::stash`]
 //! swaps each resolvable cite in the Typst body for a private-use placeholder
 //! (an `_` in a key would otherwise become emphasis), and
-//! [`CiteLinker::restore`] puts the link in once every page is assembled — by
-//! then the cited set is known, so the numeric style numbers the bibliography
-//! as it is printed.
+//! [`CiteLinker::restore`] puts the citation in once every page is assembled —
+//! by then the cited set is known, so a numeric style numbers the
+//! bibliography as it is printed.
+//!
+//! The home-made 3.25 formatter ([`label`], `companions::format_reference`)
+//! is kept for this release only as the fallback when the style cannot be
+//! loaded (D7).
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::export::csl::{self, Cite, Formatter, Out};
 use crate::sources::BibEntry;
 
 use super::markdown_html::escape_html;
@@ -25,21 +32,28 @@ pub const FILE: &str = "bibliography.html";
 const OPEN: char = '\u{E002}';
 const CLOSE: char = '\u{E003}';
 
-/// Resolves and links the cites of one site export.
+/// Resolves and links the cites of one export.
 #[derive(Debug, Default)]
 pub struct CiteLinker {
-    /// Sources entries by key, in bibliography order (author, then year).
+    /// Sources entries by key, in fallback bibliography order (author, then year).
     entries: BTreeMap<String, BibEntry>,
     order: Vec<String>,
+    /// Fallback only: number the cites.
     numeric: bool,
+    /// The CSL formatter; `None` → the fallback formatter.
+    csl: Option<Formatter>,
+    /// Where a cite links to (`bibliography.html`, `bibliography.xhtml`).
+    target: String,
     /// One `(key, locus)` per placeholder.
     stash: Vec<(String, Option<String>)>,
+    /// The CSL rendering of the stash, recomputed when the stash grows.
+    rendered: RefCell<Option<(usize, csl::Output)>>,
 }
 
 impl CiteLinker {
-    /// `entries` from the Sources book (the first of a duplicated key wins);
-    /// `style` is `docs.html.citation_style`.
-    pub fn new(entries: Vec<BibEntry>, style: &str) -> CiteLinker {
+    /// The 3.25 formatter: author-year or numeric. Used when no CSL style
+    /// loads, and by the tests that pin the fallback.
+    pub fn legacy(entries: Vec<BibEntry>, numeric: bool) -> CiteLinker {
         let mut sorted: Vec<BibEntry> = entries.into_iter().filter(|e| !e.key.trim().is_empty()).collect();
         sorted.sort_by(|a, b| a.author.cmp(&b.author).then(a.year.cmp(&b.year)).then(a.key.cmp(&b.key)));
         let mut map = BTreeMap::new();
@@ -50,12 +64,44 @@ impl CiteLinker {
                 map.insert(e.key.clone(), e);
             }
         }
-        CiteLinker {
-            entries: map,
-            order,
-            numeric: style.trim().eq_ignore_ascii_case("numeric"),
-            stash: Vec::new(),
+        CiteLinker { entries: map, order, numeric, target: FILE.into(), ..Default::default() }
+    }
+
+    /// Format with a loaded CSL style. `language` picks the style's locale.
+    pub fn with_style(entries: Vec<BibEntry>, style: hayagriva::citationberg::IndependentStyle, language: &str) -> (CiteLinker, Vec<String>) {
+        let (f, problems) = Formatter::new(style, &entries, language);
+        let mut l = CiteLinker::legacy(entries, false);
+        l.csl = Some(f);
+        (l, problems)
+    }
+
+    /// The project's linker: the style from [`csl::style_spec`], falling back
+    /// to the 3.25 author-year formatter (with a note) when it cannot load.
+    /// The second value holds notes for the user.
+    pub fn for_project(entries: Vec<BibEntry>, cfg: &crate::config::Config, root: &std::path::Path) -> (CiteLinker, Vec<String>) {
+        let (spec, mut notes) = {
+            let (s, n) = csl::style_spec(cfg);
+            (s, n.into_iter().collect::<Vec<_>>())
+        };
+        if entries.is_empty() {
+            return (CiteLinker::legacy(entries, false), notes);
         }
+        match csl::load_style(&spec, root) {
+            Ok(style) => {
+                let (l, problems) = CiteLinker::with_style(entries, style, &cfg.language);
+                notes.extend(problems.into_iter().map(|p| format!("note: citation entry skipped — {p}")));
+                (l, notes)
+            }
+            Err(e) => {
+                notes.push(format!("note: {e}; citations use the built-in author-year format"));
+                (CiteLinker::legacy(entries, false), notes)
+            }
+        }
+    }
+
+    /// Link cites to `file` instead of [`FILE`] (the EPUB's bibliography chapter).
+    pub fn set_target(&mut self, file: &str) {
+        self.target = file.to_string();
     }
 
     /// Replace each resolvable `@key` / `@key[locus]` in a Typst body with a
@@ -156,46 +202,83 @@ impl CiteLinker {
     /// The keys cited so far, in bibliography order.
     pub fn used(&self) -> Vec<&BibEntry> {
         let cited: BTreeSet<&str> = self.stash.iter().map(|(k, _)| k.as_str()).collect();
+        if self.csl.is_some() {
+            let order = self.with_rendered(|o| o.items.iter().map(|i| i.key.clone()).collect::<Vec<_>>());
+            return order.iter().filter(|k| cited.contains(k.as_str())).filter_map(|k| self.entries.get(k)).collect();
+        }
         self.order.iter().filter(|k| cited.contains(k.as_str())).filter_map(|k| self.entries.get(k)).collect()
     }
 
-    /// Put the links in place of the placeholders of a rendered page.
+    /// Run `f` on the CSL rendering of the current stash.
+    fn with_rendered<R>(&self, f: impl FnOnce(&csl::Output) -> R) -> R {
+        let fmt = self.csl.as_ref().expect("with_rendered needs a CSL formatter");
+        let mut slot = self.rendered.borrow_mut();
+        if slot.as_ref().is_none_or(|(n, _)| *n != self.stash.len()) {
+            let cites: Vec<Cite> = self.stash.iter().map(|(k, l)| Cite { key: k.clone(), locus: l.clone() }).collect();
+            *slot = Some((self.stash.len(), fmt.render(&cites, false)));
+        }
+        f(&slot.as_ref().expect("just rendered").1)
+    }
+
+    /// Put the links in place of the placeholders of a rendered HTML / XHTML page.
     pub fn restore(&self, html: &str) -> String {
-        if !html.contains(OPEN) {
-            return html.to_string();
+        self.restore_as(html, Out::Html)
+    }
+
+    /// Put the citations in place of the placeholders: linked HTML, or plain
+    /// Markdown text (`Out::Markdown`), which has no bibliography anchors.
+    pub fn restore_as(&self, text: &str, out: Out) -> String {
+        if !text.contains(OPEN) {
+            return text.to_string();
         }
         let numbers: BTreeMap<&str, usize> =
             self.used().iter().enumerate().map(|(i, e)| (e.key.as_str(), i + 1)).collect();
-        let mut out = String::with_capacity(html.len() + 64);
-        let mut rest = html;
+        let mut res = String::with_capacity(text.len() + 64);
+        let mut rest = text;
         while let Some(start) = rest.find(OPEN) {
             let after = &rest[start + OPEN.len_utf8()..];
             let Some(end) = after.find(CLOSE) else { break };
-            let Some((key, locus)) = after[..end].parse::<usize>().ok().and_then(|n| self.stash.get(n)) else {
-                out.push_str(&rest[..start + OPEN.len_utf8()]);
+            let Some((n, (key, locus))) =
+                after[..end].parse::<usize>().ok().and_then(|n| self.stash.get(n).map(|c| (n, c)))
+            else {
+                res.push_str(&rest[..start + OPEN.len_utf8()]);
                 rest = after;
                 continue;
             };
-            out.push_str(&rest[..start]);
+            res.push_str(&rest[..start]);
             let number = numbers.get(key.as_str()).copied().unwrap_or(0);
-            // Inside a tag — a figure caption copied into `alt="…"` — a link
-            // would close the attribute: the plain label goes there instead.
-            let at = html.len() - rest.len() + start;
-            let before = &html[..at];
-            let in_tag = before.rfind('<').is_some_and(|lt| before.rfind('>').is_none_or(|gt| lt > gt));
-            if in_tag {
-                out.push_str(&escape_html(&self.text(key, locus.as_deref(), number)));
+            if out == Out::Markdown {
+                res.push_str(&self.cite_text(n, key, locus.as_deref(), number, Out::Markdown));
             } else {
-                out.push_str(&self.link(key, locus.as_deref(), number));
+                // Inside a tag — a figure caption copied into `alt="…"` — a link
+                // would close the attribute: the plain label goes there instead.
+                let at = text.len() - rest.len() + start;
+                let before = &text[..at];
+                let in_tag = before.rfind('<').is_some_and(|lt| before.rfind('>').is_none_or(|gt| lt > gt));
+                if in_tag {
+                    res.push_str(&escape_html(&self.cite_text(n, key, locus.as_deref(), number, Out::Plain)));
+                } else {
+                    res.push_str(&self.link(n, key, locus.as_deref(), number));
+                }
             }
             rest = &after[end + CLOSE.len_utf8()..];
         }
-        out.push_str(rest);
-        out
+        res.push_str(rest);
+        res
     }
 
-    /// The cite as plain text: `(Quill 1848, p. 12)` / `[2, p. 12]`.
-    fn text(&self, key: &str, locus: Option<&str>, number: usize) -> String {
+    /// The CSL citation of placeholder `n` in `out`, or `None` (fallback).
+    fn csl_cite(&self, n: usize, out: Out) -> Option<String> {
+        self.csl.as_ref()?;
+        let locus = self.stash.get(n).and_then(|(_, l)| l.as_deref());
+        self.with_rendered(|o| o.citations.get(n).cloned().flatten()).map(|c| csl::write_with(&c, out, locus))
+    }
+
+    /// The cite as text: CSL, else `(Quill 1848, p. 12)` / `[2, p. 12]`.
+    fn cite_text(&self, n: usize, key: &str, locus: Option<&str>, number: usize, out: Out) -> String {
+        if let Some(c) = self.csl_cite(n, out) {
+            return c;
+        }
         let tail = locus.map(|l| format!(", {l}")).unwrap_or_default();
         if self.numeric {
             format!("[{number}{tail}]")
@@ -204,8 +287,11 @@ impl CiteLinker {
         }
     }
 
-    fn link(&self, key: &str, locus: Option<&str>, number: usize) -> String {
-        let href = format!("{FILE}#{}", escape_html(key));
+    fn link(&self, n: usize, key: &str, locus: Option<&str>, number: usize) -> String {
+        let href = format!("{}#{}", escape_html(&self.target), escape_html(key));
+        if let Some(c) = self.csl_cite(n, Out::Html) {
+            return format!("<a class=\"cite\" href=\"{href}\">{c}</a>");
+        }
         let tail = locus.map(|l| format!(", {}", escape_html(l))).unwrap_or_default();
         if self.numeric {
             format!("<a class=\"cite\" href=\"{href}\">[{number}{tail}]</a>")
@@ -215,24 +301,71 @@ impl CiteLinker {
         }
     }
 
-    /// The `bibliography.html` content: the cited works, in order. `None` when
-    /// the site cites nothing the Sources book knows.
+    /// The bibliography page content: the cited works, in the style's order.
+    /// `None` when the export cites nothing the Sources book knows.
     pub fn bibliography_page(&self, heading: &str) -> Option<String> {
+        let body = self.bibliography_body()?;
+        Some(format!("<h1>{}</h1>\n{body}", escape_html(heading)))
+    }
+
+    /// The `<div class="bibliography">` of the cited works, without a heading.
+    pub fn bibliography_body(&self) -> Option<String> {
         let used = self.used();
         if used.is_empty() {
             return None;
         }
-        let mut out = format!(
-            "<h1>{}</h1>\n<div class=\"bibliography{}\">\n",
-            escape_html(heading),
-            if self.numeric { " numeric" } else { "" }
-        );
+        if self.csl.is_some() {
+            let items = self.with_rendered(|o| o.items.clone());
+            return Some(csl_reference_list(&items));
+        }
+        let mut out = format!("<div class=\"bibliography{}\">\n", if self.numeric { " numeric" } else { "" });
         for (i, e) in used.iter().enumerate() {
             out.push_str(&super::companions::format_reference(e, self.numeric.then_some(i + 1)));
         }
         out.push_str("</div>\n");
         Some(out)
     }
+
+    /// The cited works as a Markdown section, or `None` when nothing is cited.
+    pub fn bibliography_markdown(&self, heading: &str) -> Option<String> {
+        let used = self.used();
+        if used.is_empty() {
+            return None;
+        }
+        let mut out = format!("\n## {heading}\n\n");
+        if self.csl.is_some() {
+            for item in self.with_rendered(|o| o.items.clone()) {
+                let (first, body) = csl::write_item(&item, Out::Markdown);
+                match first {
+                    Some(f) => out.push_str(&format!("{f} {body}\n\n")),
+                    None => out.push_str(&format!("{body}\n\n")),
+                }
+            }
+        } else {
+            for e in used {
+                out.push_str(&format!("{}. {}\n\n", label(e), e.title));
+            }
+        }
+        Some(out)
+    }
+}
+
+/// hayagriva bibliography items as `<p class="ref" id="key">…</p>` rows, with
+/// a `ref-num` span when the style aligns a first field (`[1]`).
+pub fn csl_reference_list(items: &[hayagriva::BibliographyItem]) -> String {
+    let numeric = items.iter().any(|i| i.first_field.is_some());
+    let mut out = format!("<div class=\"bibliography{}\">\n", if numeric { " numeric" } else { "" });
+    for item in items {
+        let (first, body) = csl::write_item(item, Out::Html);
+        out.push_str(&format!("<p class=\"ref\" id=\"{}\">", escape_html(&item.key)));
+        if let Some(f) = first {
+            out.push_str(&format!("<span class=\"ref-num\">{f}</span> "));
+        }
+        out.push_str(&body);
+        out.push_str("</p>\n");
+    }
+    out.push_str("</div>\n");
+    out
 }
 
 /// Unclosed `(` on a line (a multi-line `#raw(` opener).
@@ -294,15 +427,66 @@ mod tests {
         BibEntry { key: key.into(), author: author.into(), title: format!("Title of {key}"), year: year.into(), ..Default::default() }
     }
 
+    fn sample() -> Vec<BibEntry> {
+        vec![
+            entry("quill1848", "Quill, Mara", "1848"),
+            entry("ash_2012", "Ada Ash and Ben Birch", "2012"),
+            entry("vale2020", "Vale, A. and Wren, B. and Yew, C.", ""),
+        ]
+    }
+
+    /// The 3.25 fallback formatter (used when no CSL style loads).
     fn linker(style: &str) -> CiteLinker {
-        CiteLinker::new(
-            vec![
-                entry("quill1848", "Quill, Mara", "1848"),
-                entry("ash_2012", "Ada Ash and Ben Birch", "2012"),
-                entry("vale2020", "Vale, A. and Wren, B. and Yew, C.", ""),
-            ],
-            style,
-        )
+        CiteLinker::legacy(sample(), style == "numeric")
+    }
+
+    fn csl_linker(style: &str) -> CiteLinker {
+        let st = crate::export::csl::load_style(style, std::path::Path::new(".")).unwrap();
+        CiteLinker::with_style(sample(), st, "english").0
+    }
+
+    /// RS-K — the CSL path: the same stash → render → restore chain, with
+    /// hayagriva formatting the cite and the bibliography.
+    #[test]
+    fn csl_cites_link_and_number_like_typst() {
+        let mut l = csl_linker("ieee");
+        let a = l.stash("First @quill1848[p. 3] then @ash_2012 and @nobody.");
+        let html = l.restore(&a);
+        assert!(html.contains("<a class=\"cite\" href=\"bibliography.html#quill1848\">[1, p. 3]</a>"), "{html}");
+        assert!(html.contains("<a class=\"cite\" href=\"bibliography.html#ash_2012\">[2]</a>"), "{html}");
+        assert!(html.contains("@nobody"), "{html}");
+        let page = l.bibliography_page("Bibliography").unwrap();
+        assert!(page.contains("<div class=\"bibliography numeric\">"), "{page}");
+        assert!(page.contains("id=\"quill1848\"><span class=\"ref-num\">[1]</span>"), "{page}");
+        assert!(!page.contains("vale2020"), "{page}");
+        // Markdown: the citation text, no link.
+        assert_eq!(l.restore_as(&a, Out::Markdown), "First [1, p. 3] then [2] and @nobody.");
+        let md = l.bibliography_markdown("Bibliography").unwrap();
+        assert!(md.starts_with("\n## Bibliography\n\n[1] "), "{md}");
+
+        let mut l = csl_linker("chicago-author-date");
+        l.set_target("bibliography.xhtml");
+        let st = l.stash("As @quill1848 says.");
+        let html = l.restore(&st);
+        assert!(html.contains("href=\"bibliography.xhtml#quill1848\">(Quill 1848)</a>"), "{html}");
+    }
+
+    #[test]
+    fn a_retired_html_style_maps_to_csl_and_a_bad_style_falls_back() {
+        let mut cfg = crate::config::Config::default();
+        let (spec, note) = crate::export::csl::style_spec(&cfg);
+        assert_eq!((spec.as_str(), note), ("ieee", None));
+        cfg.docs.html.citation_style = Some("author-year".into());
+        let (spec, note) = crate::export::csl::style_spec(&cfg);
+        assert_eq!(spec, "chicago-author-date");
+        assert!(note.unwrap().contains("retired"));
+        cfg.docs.html.citation_style = None;
+        cfg.sources.bibliography_style = "no-such-style".into();
+        let (mut l, notes) = CiteLinker::for_project(sample(), &cfg, std::path::Path::new("."));
+        assert!(notes.iter().any(|n| n.contains("no-such-style")), "{notes:?}");
+        let st = l.stash("See @quill1848.");
+        let out = l.restore(&st);
+        assert!(out.contains(">Quill 1848</a>)"), "fallback formatter: {out}");
     }
 
     #[test]
@@ -378,7 +562,7 @@ mod tests {
         let mut l = linker("author-year");
         assert_eq!(l.stash("No cites here, only @fig-map.\n"), "No cites here, only @fig-map.\n");
         assert!(l.bibliography_page("Bibliography").is_none());
-        let mut empty = CiteLinker::new(Vec::new(), "author-year");
+        let mut empty = CiteLinker::legacy(Vec::new(), false);
         assert_eq!(empty.stash("@quill1848"), "@quill1848");
     }
 }

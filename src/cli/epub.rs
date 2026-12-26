@@ -151,6 +151,15 @@ fn collect_chapters(
         renderer: crate::assemble::ExportRenderer::new(store.layout(), h),
         langs: crate::conlang::span::LangTable::load(store, h),
         used_langs: Default::default(),
+        plan: citation_plan(store, h, cfg, book),
+        linker: std::cell::RefCell::new({
+            let entries = crate::export::bundle::collect_bib_entries(store.layout(), h);
+            let (l, notes) = crate::export::html::cites::CiteLinker::for_project(entries, cfg, store.project_root());
+            for n in notes {
+                eprintln!("{n}");
+            }
+            l
+        }),
     };
     let mut chapters = Vec::new();
     for chapter in h.children_of(Some(book.id)) {
@@ -169,8 +178,41 @@ fn collect_chapters(
             images,
         });
     }
+    // 3.27 RS-K — the cites become citations linked to a closing
+    // Bibliography chapter, once every chapter is assembled (a numeric style
+    // numbers by the cited set).
+    let mut linker = prose.linker.into_inner();
+    if let Some(body) = linker.bibliography_body() {
+        linker.set_target(&epub::chapter_filename(chapters.len()));
+        for ch in chapters.iter_mut() {
+            ch.body_xhtml = linker.restore(&ch.body_xhtml);
+        }
+        chapters.push(EpubChapter {
+            title: crate::export::html::labels::Labels::for_language(&cfg.language).bibliography.to_string(),
+            body_xhtml: body,
+            images: Vec::new(),
+        });
+    }
     let fonts = epub_fonts(store.project_root(), &prose.langs, &prose.used_langs.borrow());
     Ok((chapters, fonts))
+}
+
+/// 3.27 RS-K — the ANSWER-B citation plan for the EPUB (`export.citations`,
+/// `export.strict_citations`). A plan that fails to build exports without
+/// citations, with a note.
+fn citation_plan(store: &Store, h: &Hierarchy, cfg: &Config, book: &Node) -> crate::export::citations::CitationPlan {
+    match crate::export::citations::CitationPlan::from_config(store, store.layout(), h, cfg, Some(book.id)) {
+        Ok(p) => {
+            if p.is_on() {
+                eprintln!("{}", p.summary());
+            }
+            p
+        }
+        Err(e) => {
+            eprintln!("note: citations not added to the EPUB: {e:#}");
+            crate::export::citations::CitationPlan::off()
+        }
+    }
 }
 
 /// 3.27 RS-G — the script fonts of the languages the prose used, packaged
@@ -219,6 +261,10 @@ struct ProseCtx<'a> {
     langs: crate::conlang::span::LangTable,
     /// 3.27 RS-G — the languages the spans used (their fonts ship).
     used_langs: std::cell::RefCell<std::collections::BTreeSet<String>>,
+    /// 3.27 RS-K — cited facts that ride along (`export.citations`).
+    plan: crate::export::citations::CitationPlan,
+    /// 3.27 RS-K — `@key` → citation, linked to the Bibliography chapter.
+    linker: std::cell::RefCell<crate::export::html::cites::CiteLinker>,
 }
 
 impl ProseCtx<'_> {
@@ -227,6 +273,27 @@ impl ProseCtx<'_> {
     fn paragraph_source(&self, node: &Node) -> Result<String> {
         let raw = read_paragraph(self.store, node)?;
         self.renderer.render(self.store.layout(), self.h, self.cfg, node, &raw)
+    }
+
+    /// 3.27 RS-K — attach the paragraph's cited facts (footnotes and endnotes
+    /// both become the EPUB's popup footnotes; `keys` adds `@key`s) and stash
+    /// its cites. Code and math paragraphs are left as written.
+    fn cite(&self, node: &Node, body: &str) -> String {
+        use crate::export::citations::{annotate_typst, note_chapter_of, CitationMode, Endnotes};
+        if node.tags.iter().any(|t| t == "para:code" || t == "para:math") {
+            return body.to_string();
+        }
+        let notes = self.plan.notes_for(node.id);
+        let body = if self.plan.is_on() && !notes.is_empty() {
+            let mode = match self.plan.mode {
+                CitationMode::Endnotes => CitationMode::Footnotes,
+                m => m,
+            };
+            annotate_typst(body, notes, mode, &note_chapter_of(self.h, node), &mut Endnotes::default())
+        } else {
+            body.to_string()
+        };
+        self.linker.borrow_mut().stash(&body)
     }
 }
 
@@ -258,8 +325,9 @@ fn append_branch_prose(
                 // A3 — footnotes are finalized once per chapter (see
                 // collect_chapters), so ids stay unique across paragraphs.
                 // 3.26 LP-D — `#lang` spans carry `lang` / `xml:lang`.
+                let cited = ctx.cite(child, &raw);
                 let mut spans = crate::conlang::span::HtmlSpans::default();
-                let stashed = spans.stash(&raw, &ctx.langs);
+                let stashed = spans.stash(&cited, &ctx.langs);
                 let xhtml = spans.restore(&epub::typst_to_xhtml_pending(&stashed), true);
                 ctx.used_langs.borrow_mut().extend(spans.languages());
                 body.push_str(&xhtml);

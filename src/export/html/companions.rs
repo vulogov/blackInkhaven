@@ -48,7 +48,7 @@ pub fn build(layout: &ProjectLayout, store: &Store, h: &Hierarchy, cfg: &Config)
             continue;
         };
         let content = if *tag == SYSTEM_TAG_SOURCES {
-            render_sources(layout, h, book.id, &cfg.docs.html.citation_style)
+            render_sources(layout, h, book.id, cfg)
         } else if *tag == SYSTEM_TAG_LANGUAGES {
             render_language(store, h, book.id)
         } else if *tag == SYSTEM_TAG_WORLD {
@@ -343,8 +343,10 @@ fn scalar_text(v: &serde_json::Value) -> String {
     }
 }
 
-/// Sources → a formatted, author-sorted bibliography.
-fn render_sources(layout: &ProjectLayout, h: &Hierarchy, book_id: uuid::Uuid, style: &str) -> String {
+/// Sources → the whole reference list. 3.27 RS-K — formatted by hayagriva in
+/// `sources.bibliography_style`, like the cited bibliography; the 3.25
+/// formatter remains only as the fallback when the style cannot be loaded.
+fn render_sources(layout: &ProjectLayout, h: &Hierarchy, book_id: uuid::Uuid, cfg: &Config) -> String {
     let mut entries: Vec<crate::sources::BibEntry> = Vec::new();
     for id in h.collect_subtree(book_id) {
         let Some(n) = h.get(id) else { continue };
@@ -359,9 +361,16 @@ fn render_sources(layout: &ProjectLayout, h: &Hierarchy, book_id: uuid::Uuid, st
     if entries.is_empty() {
         return String::new();
     }
+    let (spec, _) = crate::export::csl::style_spec(cfg);
+    if let Ok(style) = crate::export::csl::load_style(&spec, &layout.root) {
+        let (f, _) = crate::export::csl::Formatter::new(style, &entries, &cfg.language);
+        let items = f.render(&[], true).items;
+        if !items.is_empty() {
+            return format!("<h1>Sources</h1>\n{}", super::cites::csl_reference_list(&items));
+        }
+    }
     entries.sort_by(|a, b| a.author.cmp(&b.author).then(a.year.cmp(&b.year)));
-
-    let numeric = style.trim().eq_ignore_ascii_case("numeric");
+    let numeric = spec.trim().eq_ignore_ascii_case(crate::export::csl::LEGACY_NUMERIC);
     let mut out = format!("<h1>Sources</h1>\n<div class=\"bibliography{}\">\n", if numeric { " numeric" } else { "" });
     for (i, e) in entries.iter().enumerate() {
         out.push_str(&format_reference(e, numeric.then_some(i + 1)));

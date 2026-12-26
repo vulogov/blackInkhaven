@@ -29479,7 +29479,10 @@ impl App {
         book: &crate::store::node::Node,
     ) -> Option<anyhow::Result<crate::export::Artefact>> {
         match fmt {
-            "markdown" | "md" => Some(Ok(crate::export::build_markdown(combined))),
+            "markdown" | "md" => {
+                let layout = crate::project::ProjectLayout::new(self.store.project_root());
+                Some(Ok(crate::export::build_markdown_for(combined, &layout, &self.hierarchy, &self.cfg).0))
+            }
             "tex" | "latex" => Some(Ok(crate::export::build_tex(combined, &self.cfg.tex_export))),
             // I-3 — the rich multi-chapter builder from the store (per-chapter
             // nav, images, footnote popups, cover), replacing the single-chapter

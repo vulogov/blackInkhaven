@@ -343,6 +343,9 @@ typst-syntax = "0.14"
 # Bringing it in unconditionally so the HJSON switch is a pure
 # runtime decision — no rebuild required to flip engines.
 typst = "0.14"
+# 3.27 RS-K — CSL citations outside Typst (HTML, EPUB, rendered Markdown).
+# Pinned to the version typst-library already compiles in: no new download.
+hayagriva = "=0.9.1"
 # typst-pdf — PDF emitter. Pairs with `typst::compile::<PagedDocument>()`
 # to produce the same `.pdf` bytes the external CLI would.
 typst-pdf = "0.14"

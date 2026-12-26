@@ -3863,8 +3863,10 @@ pub struct SourcesConfig {
     /// `.bib`. `false`: only the `Sources/<BookTitle>` chapter for the assembled
     /// book (per-book scoping).
     pub all: bool,
-    /// Typst bibliography style name (`ieee`, `apa`, `chicago-author-date`,
-    /// `mla`, …).
+    /// Citation style for every format: a built-in style name (`ieee`, `apa`,
+    /// `chicago-author-date`, `mla`, …) or a path to a `.csl` file. Typst uses
+    /// it for `#bibliography(…)`; since 3.27 (RS-K) the HTML site, the EPUB
+    /// and rendered Markdown format with the same style.
     pub bibliography_style: String,
     /// `true` (default): the assembler appends `#bibliography(...)` after
     /// `#wrap_book(...)`. `false`: place it manually (e.g. in `globals.typ`).
@@ -4226,11 +4228,29 @@ pub struct ExportConfig {
     /// Drop notes whose fact has no Sources entry and mark a link whose
     /// paragraph changed after citing `(stale)`. `--strict-citations` on the CLI.
     pub strict_citations: bool,
+    /// 3.27 RS-K — Markdown export settings.
+    pub markdown: MarkdownExportConfig,
 }
 
 impl Default for ExportConfig {
     fn default() -> Self {
-        Self { citations: "off".into(), strict_citations: false }
+        Self { citations: "off".into(), strict_citations: false, markdown: MarkdownExportConfig::default() }
+    }
+}
+
+/// 3.27 RS-K — how the Markdown export writes `@key` cites.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MarkdownExportConfig {
+    /// `pandoc` (default): `[@key]` / `[@key, locus]`, for pandoc's citeproc.
+    /// `rendered`: formatted citations in `sources.bibliography_style` and a
+    /// closing bibliography, for Markdown read as is.
+    pub citations: String,
+}
+
+impl Default for MarkdownExportConfig {
+    fn default() -> Self {
+        Self { citations: "pandoc".into() }
     }
 }
 
@@ -4840,8 +4860,12 @@ pub struct DocsHtmlConfig {
     pub variables_file: String,
     /// TDOC-4.2 — build the client-side search index (accepted now, wired later).
     pub search: bool,
-    /// TDOC-4.2 — `author-year` | `numeric` (accepted now, wired later).
-    pub citation_style: String,
+    /// Retired in 3.27 (RS-K, D7). The site now formats citations with
+    /// `sources.bibliography_style`, like every other format. When still set,
+    /// `author-year` maps to the CSL style `chicago-author-date` and `numeric`
+    /// to `ieee` for this release, with a note; unset (the default) follows
+    /// `sources.bibliography_style`.
+    pub citation_style: Option<String>,
     /// TDOC-4.3+ — which companion books to fold into the site (accepted now,
     /// wired in later phases).
     pub include: DocsHtmlInclude,
@@ -4855,7 +4879,7 @@ impl Default for DocsHtmlConfig {
             template_dir: "html".into(),
             variables_file: "html.hjson".into(),
             search: true,
-            citation_style: "author-year".into(),
+            citation_style: None,
             include: DocsHtmlInclude::default(),
         }
     }

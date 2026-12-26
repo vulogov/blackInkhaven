@@ -952,10 +952,10 @@ research assistant.
   A keyed Typst/PDF export written with `-o` gets `sources.bib` beside it. `/bibliography` reminds
   you of the flag. Tutorial 15 has the full story.
 - **Cites on the HTML site (3.25).** `inkhaven export html` renders a `@key` or `@key[p. 12]` the
-  Sources book knows — typed in the prose or put there by `--citations` — as *(Quill 1848, p. 12)*
-  (*Smith and Jones*, *Smith et al.*, *n.d.* for no year), or as `[3, p. 12]` under
-  `docs.html.citation_style: numeric`, linked to its entry on a generated **`bibliography.html`**
-  that lists the works the site cites, in author order (numbered in that order under `numeric`). A
+  Sources book knows — typed in the prose or put there by `--citations` — as a citation linked
+  to its entry on a generated **`bibliography.html`** that lists the works the site cites. Since
+  3.27 the citation and the list are in `sources.bibliography_style`, the style Typst uses, and the
+  EPUB does the same with a closing Bibliography chapter (see Tutorial 15). A
   key the Sources book does not know stays visible as `[@key]`, so a typo is never hidden; code and
   math paragraphs are left as written.
 - **`/anachronism [book|book/chapter|all]` — the Timeline meets the world.** Deterministic, no

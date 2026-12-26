@@ -131,7 +131,7 @@ The `sources` config block controls scope:
 ```hjson
 sources: {
   all: true                 // every entry → every book's sources.bib
-  bibliography_style: ieee  // any CSL style Typst accepts
+  bibliography_style: ieee  // any CSL style Typst accepts, or a .csl path
   auto_bibliography: true   // append #bibliography(...) automatically
 }
 ```
@@ -140,8 +140,11 @@ Set `all: false` to scope citations **per book**: only the Sources chapter
 named after the assembled book is collected — so a project with two manuscripts
 keeps two independent bibliographies. `sources check` and the cite picker
 honour the same scope. Change the rendered style with `bibliography_style`
-(`apa`, `chicago-author-date`, `mla`, …), or set `auto_bibliography: false` to
-place the `#bibliography(...)` line yourself in your Typst setup.
+(`apa`, `chicago-author-date`, `mla`, …, or a path to a `.csl` file), or set
+`auto_bibliography: false` to place the `#bibliography(...)` line yourself in
+your Typst setup. Since 3.27 the same style formats citations on the HTML
+site, in the EPUB (with a Bibliography chapter) and in Markdown exported with
+`export.markdown.citations: rendered`, so every format agrees.
 
 ## 7. From a script
 

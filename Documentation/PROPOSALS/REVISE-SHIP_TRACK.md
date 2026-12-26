@@ -259,7 +259,7 @@
 
 ### Strand 3 — Research reaches the reader
 
-#### RS-K — Citations in EPUB, and one style everywhere
+#### RS-K — Citations in EPUB, and one style everywhere — **built**
 - **One formatter.** `hayagriva` (already compiled in through Typst) formats citations and the
   bibliography for HTML, EPUB and rendered Markdown with the same `sources.bibliography_style`
   Typst uses, so all formats agree. A path to a `.csl` file works too. HTML's
@@ -271,6 +271,17 @@
 - **Markdown** keeps pandoc `[@key]` by default and can render through hayagriva
   (`export.markdown.citations: pandoc|rendered`).
 - The stale `config.rs:4824` doc comment ("wired later") is corrected.
+- *As built:* `export::csl` loads the style (built-in name or `.csl` path relative to the project
+  root), builds a hayagriva library per entry from the same BibTeX Typst reads (a bad entry is
+  skipped with a note), and writes hayagriva's element tree as escaped HTML or Markdown (its own
+  HTML writer does not escape). Loci use a transparent locator, as Typst does, so `@key[p. 3]`
+  renders `[1, p. 3]` like the PDF. `CiteLinker` keeps its stash/restore passes and formats through
+  CSL; the 3.25 formatter is the fallback when the style fails to load. `docs.html.citation_style`
+  is now optional: unset follows `sources.bibliography_style`, `author-year` → `chicago-author-date`,
+  `numeric` → `ieee`, with a note. The Sources appendix page is a full CSL reference list. EPUB
+  follows `export.citations` (footnotes and endnotes → popup footnotes) and closes with a
+  Bibliography chapter; `inkhaven epub` has no `--citations` flag, it reads the config. Markdown
+  `rendered` also applies to the TUI extra formats and `ink.export.markdown`.
 
 #### RS-L — Source health: retractions, errata and Zotero updates
 - **Retraction check.** `inkhaven sources health` and `/sources health` look up every source

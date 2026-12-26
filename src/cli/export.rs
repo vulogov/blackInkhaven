@@ -138,11 +138,13 @@ pub fn run(
     match format {
         ExportFormat::Typst => write_typst(&typst_spans(&with_front(&combined)), output),
         ExportFormat::Pdf => write_pdf(project, &typst_spans(&with_front(&combined)), output),
-        ExportFormat::Markdown => write_artefact(
-            export::build_markdown(&combined),
-            output,
-            "markdown",
-        ),
+        ExportFormat::Markdown => {
+            let (md, notes) = export::build_markdown_for(&combined, &layout, &h, &cfg);
+            for n in notes {
+                eprintln!("{n}");
+            }
+            write_artefact(md, output, "markdown")
+        }
         ExportFormat::Tex => write_artefact(
             export::build_tex(&with_front(&combined), &cfg.tex_export),
             output,
