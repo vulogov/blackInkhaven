@@ -101,6 +101,52 @@ How exact it is depends on the point:
 | a git ref | which paragraph files changed, were added, removed or renamed |
 | a milestone marked before 3.27 | edits after the milestone's time, as for a date |
 
+### The readers, since a point
+
+The same `--since` works on the readers, so a revision of two chapters gets
+the findings about those two chapters, not the whole book's:
+
+```
+inkhaven edit --since draft-2               # the Editorial Pass
+inkhaven read --since draft-2               # the per-reader counts
+inkhaven continuity check --since 3d
+inkhaven knowledge --since last-run
+inkhaven bonds --since v3.26.0
+inkhaven readthrough --since draft-2
+inkhaven chorus scan --since draft-2
+```
+
+The deterministic readers still read the **whole book**, because a change in
+chapter 3 can break chapter 9 and they are cheap. A finding is then kept when
+it touches the change:
+
+- its paragraph changed, or sits in a chapter that did (a paragraph removed
+  from a chapter counts for that chapter);
+- it is about the whole of a changed chapter;
+- or it is about a character or place the changed prose names (or a changed
+  event paragraph casts). This is how a finding in chapter 9 caused by an edit
+  in chapter 3 stays in view.
+
+A line on stderr says what the run was limited to. Exit codes (`knowledge`,
+`bonds`, `continuity check`) count only the findings kept, so
+`--since <milestone>` works as a gate on what the revision broke. `edit --json`
+and `read --json` carry `since`.
+
+The LLM passes go further and **send only the changed chapters**: `knowledge
+--deep`, `bonds --deep` and `continuity check --coherence` send the changed
+chapters' scenes (the knowledge and bond ledgers stay whole), and `readthrough
+--deep` reads only the changed chapters, each with the first reader's recap of
+everything before it, worked out without a model call. The cost line shows both
+figures:
+
+```
+lector-read: reading 2 of 12 chapters (3, 7) · ~5200 tokens (whole book ~31000)
+knowledge-irony · model: … · ~2100 tokens (whole book ~9800) · 3/50 calls today · checking…
+```
+
+`edit --deep` still refreshes its AI sidecars (facts, tension, continuity,
+drift) over the whole book; `--since` then filters what it shows.
+
 ---
 
 ## The REDLINE hook — cleared vs introduced

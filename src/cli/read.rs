@@ -11,8 +11,11 @@ use std::path::Path;
 use crate::editorial::Severity;
 use crate::error::Result;
 
-pub fn run(project: &Path, book_name: Option<&str>, json: bool) -> Result<()> {
-    let report = crate::cli::editorial::collect(project, book_name, None, false)?;
+pub fn run(project: &Path, book_name: Option<&str>, json: bool, since: Option<&str>) -> Result<()> {
+    // 3.27 RS-C — with `--since`, the counts are of the findings that touch
+    // what changed.
+    let delta = crate::cli::changes::delta_scope(project, since, book_name, "read")?;
+    let report = crate::cli::editorial::collect_since(project, book_name, None, false, delta.as_ref())?;
 
     // Per source: [count, errors, warnings, infos].
     let mut by_source: BTreeMap<&str, [usize; 4]> = BTreeMap::new();
@@ -45,6 +48,7 @@ pub fn run(project: &Path, book_name: Option<&str>, json: bool) -> Result<()> {
             "stale": report.stale,
             "readers": by_source.len(),
             "by_source": rows,
+            "since": report.since,
         });
         println!("{}", serde_json::to_string_pretty(&out).unwrap_or_else(|_| "{}".into()));
         return Ok(());

@@ -473,6 +473,9 @@ pub struct EditorialReport {
     /// edits, so some findings may be stale.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stale: bool,
+    /// 3.27 RS-C — set on a delta run: the baseline the findings were limited to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -944,6 +947,7 @@ pub fn aggregate(mut findings: Vec<EditorialFinding>) -> EditorialReport {
         deferred: 0,
         returned: 0,
         stale: false,
+        since: None,
     }
 }
 

@@ -23,7 +23,10 @@ pub fn run(
     deep: bool,
     max_cost: usize,
     ledger: bool,
+    since: Option<&str>,
 ) -> Result<()> {
+    // 3.27 RS-C — a delta run: the scope is resolved before the store opens.
+    let delta = crate::cli::changes::delta_scope(project, since, book_name, "bonds")?;
     let layout = ProjectLayout::new(project);
     layout.require_initialized()?;
     let cfg = Config::load_layered(&layout.config_path())?;
@@ -38,10 +41,19 @@ pub fn run(
     }
 
     let mut findings = crate::bonds::check::run(&layout, &h, &cfg, book);
-    // The opt-in, cost-capped LLM pass for the subtle (undeclared) shifts.
+    // 3.27 RS-C — the whole book is read; only findings touching the change set
+    // are reported.
+    if let Some(d) = &delta {
+        let view = d.view_book(&h, book);
+        findings.retain(|f| view.keeps(f.anchor, f.chapter, [f.a.as_str(), f.b.as_str()]));
+    }
+    // The opt-in, cost-capped LLM pass for the subtle (undeclared) shifts. Under
+    // `--since` it reads only the changed chapters.
     if deep {
         eprintln!("bonds: running the LLM implied-cooling pass…");
-        findings.extend(crate::bonds::deep::run(project, book_name, max_cost, false).map_err(Error::Store)?);
+        findings.extend(
+            crate::bonds::deep::run(project, book_name, max_cost, false, delta.as_ref()).map_err(Error::Store)?,
+        );
     }
     let breaks = findings.iter().filter(|f| f.severity == Severity::Break).count();
 

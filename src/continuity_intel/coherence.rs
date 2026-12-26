@@ -32,6 +32,7 @@ pub(crate) fn run(
     scope: Option<Uuid>,
     max_cost: usize,
     force: bool,
+    delta: Option<&crate::revision::DeltaScope>,
 ) -> Result<Vec<ContinuityFinding>, String> {
     use crate::world::fact_check_slow::{build_coherence_prompt, magic_summary, COHERENCE_SYSTEM};
 
@@ -41,7 +42,14 @@ pub(crate) fn run(
     let store = Store::open(layout.clone(), &cfg).map_err(|e| e.to_string())?;
     let h = Hierarchy::load(&store).map_err(|e| e.to_string())?;
 
-    let labeled = gather_paragraphs(&store, &h, scope);
+    let all = gather_paragraphs(&store, &h, scope);
+    // 3.27 RS-C — under `--since`, only the changed chapters are read (in
+    // reading order); the whole-book prompt is built only for the cost line.
+    let labeled: Vec<(String, String)> = all
+        .iter()
+        .filter(|(_, _, id)| delta.is_none_or(|d| d.near.contains(id)))
+        .map(|(l, t, _)| (l.clone(), t.clone()))
+        .collect();
     if labeled.iter().all(|(_, t)| t.trim().is_empty()) {
         return Ok(Vec::new());
     }
@@ -57,22 +65,27 @@ pub(crate) fn run(
     let magic = magic_summary(&ledger);
 
     let (prompt, _kept) = build_coherence_prompt(&labeled, "", &magic);
-    let findings = crate::cli::realworld::slow_llm_call(
+    let whole = delta.map(|_| {
+        let every: Vec<(String, String)> = all.iter().map(|(l, t, _)| (l.clone(), t.clone())).collect();
+        build_coherence_prompt(&every, "", &magic).0
+    });
+    let findings = crate::cli::realworld::slow_llm_call_delta(
         project,
         "continuity-coherence",
         COHERENCE_SYSTEM,
         prompt,
         max_cost,
         force,
+        whole.as_deref(),
     )
     .map_err(|e| e.to_string())?;
 
     Ok(findings.into_iter().enumerate().map(|(i, f)| map_finding(i, f)).collect())
 }
 
-/// Reading-order `(label, text)` for paragraphs under `scope` (or every user-book
-/// paragraph). Event paragraphs (timeline metadata) are excluded.
-fn gather_paragraphs(store: &Store, h: &Hierarchy, scope: Option<Uuid>) -> Vec<(String, String)> {
+/// Reading-order `(label, text, id)` for paragraphs under `scope` (or every
+/// user-book paragraph). Event paragraphs (timeline metadata) are excluded.
+fn gather_paragraphs(store: &Store, h: &Hierarchy, scope: Option<Uuid>) -> Vec<(String, String, Uuid)> {
     let ids: Vec<Uuid> = match scope {
         Some(root) => h
             .collect_subtree(root)
@@ -100,7 +113,7 @@ fn gather_paragraphs(store: &Store, h: &Hierarchy, scope: Option<Uuid>) -> Vec<(
                 .flatten()
                 .map(|b| String::from_utf8_lossy(&b).into_owned())
                 .unwrap_or_default();
-            (label, text)
+            (label, text, id)
         })
         .collect()
 }

@@ -33,6 +33,19 @@ pub fn collect(
     only: Option<&[String]>,
     include_deferred: bool,
 ) -> Result<editorial::EditorialReport> {
+    collect_since(project, book_name, only, include_deferred, None)
+}
+
+/// 3.27 RS-C — [`collect`] limited to the findings that touch a change set.
+/// Every reader still runs over the whole book; the scope filters what is kept,
+/// before triage, so the deferred and returned counts are the scope's too.
+pub fn collect_since(
+    project: &Path,
+    book_name: Option<&str>,
+    only: Option<&[String]>,
+    include_deferred: bool,
+    delta: Option<&crate::revision::DeltaScope>,
+) -> Result<editorial::EditorialReport> {
     let layout = ProjectLayout::new(project);
     layout.require_initialized()?;
 
@@ -209,6 +222,9 @@ pub fn collect(
                 editorial::stamp_ids(&mut raw, |p| {
                     store.get_content(p).ok().flatten().map(|b| String::from_utf8_lossy(&b).into_owned())
                 });
+                if let Some(d) = delta {
+                    raw.retain(|f| d.keeps_editorial(f, &h));
+                }
             }
         }
     }
@@ -235,6 +251,7 @@ pub fn collect(
     report.deferred = split.hidden;
     report.returned = split.returned;
     report.stale = stale;
+    report.since = delta.map(|d| d.since.clone());
     Ok(report)
 }
 
@@ -529,7 +546,11 @@ pub fn run(
     show_deferred: bool,
     deep: bool,
     provider: Option<&str>,
+    since: Option<&str>,
 ) -> Result<()> {
+    // 3.27 RS-C — a delta run: resolved before this run becomes the next
+    // `last-run` baseline.
+    let delta = super::changes::delta_scope(project, since, book_name, "edit")?;
     if deep {
         if json {
             return Err(Error::Store(
@@ -538,7 +559,7 @@ pub fn run(
         }
         deep_refresh(project, provider);
     }
-    let report = collect(project, book_name, only.as_deref(), show_deferred)?;
+    let report = collect_since(project, book_name, only.as_deref(), show_deferred, delta.as_ref())?;
     // 3.27 RS-B — this run is the next `--since last-run` baseline.
     if let Ok(now) = crate::revision::current_for_project(project, None) {
         if let Err(e) = crate::revision::save_last_run(project, &now) {

@@ -301,6 +301,21 @@ pub(crate) fn slow_llm_call(
     soft_cap: usize,
     force: bool,
 ) -> Result<Vec<crate::world::fact_check::Finding>> {
+    slow_llm_call_delta(project, label, system, prompt, soft_cap, force, None)
+}
+
+/// 3.27 RS-C — [`slow_llm_call`] for a delta run: `whole_book` is the prompt the
+/// same pass would send without `--since`, so the cost line can show both
+/// figures (what this call costs, and what the full read would have).
+pub(crate) fn slow_llm_call_delta(
+    project: &Path,
+    label: &str,
+    system: &str,
+    prompt: String,
+    soft_cap: usize,
+    force: bool,
+    whole_book: Option<&str>,
+) -> Result<Vec<crate::world::fact_check::Finding>> {
     use crate::config::Config;
     use crate::project::ProjectLayout;
     use crate::world::fact_check_slow::{
@@ -373,8 +388,11 @@ pub(crate) fn slow_llm_call(
         }
         PreflightVerdict::Proceed => {}
     }
+    let whole = whole_book
+        .map(|w| format!(" (whole book ~{})", slow_preflight(system, w, 0, 1, 0).0.est_total_tokens))
+        .unwrap_or_default();
     say!(
-        "{label} · model: {model} · ~{} tokens · {}/{} calls today · checking…",
+        "{label} · model: {model} · ~{} tokens{whole} · {}/{} calls today · checking…",
         pf.est_total_tokens, pf.calls_used, pf.daily_cap
     );
 

@@ -33,8 +33,8 @@ pub fn run(project: &Path, cmd: ContinuityCommand) -> Result<()> {
             extract(project, provider.as_deref())
         }
         ContinuityCommand::List => list(project),
-        ContinuityCommand::Check { only, skip, json, coherence, max_cost, force } => {
-            check(project, &only, &skip, json, coherence, max_cost, force)
+        ContinuityCommand::Check { only, skip, json, coherence, max_cost, force, since } => {
+            check(project, &only, &skip, json, coherence, max_cost, force, since.as_deref())
         }
     }
 }
@@ -51,9 +51,12 @@ fn check(
     coherence: bool,
     max_cost: usize,
     force: bool,
+    since: Option<&str>,
 ) -> Result<()> {
     use crate::continuity_intel::{coherence as coh, engine, Severity};
 
+    // 3.27 RS-C — a delta run: the scope is resolved before the store opens.
+    let delta = crate::cli::changes::delta_scope(project, since, None, "continuity check")?;
     let layout = ProjectLayout::new(project);
     layout.require_initialized()?;
     let cfg = Config::load_layered(&layout.config_path())?;
@@ -72,11 +75,18 @@ fn check(
 
     let sel = engine::selector(only, skip);
     let mut findings = engine::run(&store, &cfg, &layout, &hierarchy, &sel);
+    // 3.27 RS-C — the whole book is checked (a change in one chapter can break
+    // another); only findings touching the change set are reported.
+    if let Some(d) = &delta {
+        let view = d.view_global(&hierarchy);
+        findings.retain(|f| view.keeps(f.anchor, f.chapter, f.entities.iter().map(String::as_str)));
+    }
 
     // The explicit, cost-capped LLM coherence pass (opt-in) — merged, re-ranked.
+    // Under `--since` it reads only the changed chapters.
     if coherence {
         eprintln!("continuity check: running the LLM coherence pass…");
-        let slow = coh::run(project, None, max_cost, force).map_err(Error::Store)?;
+        let slow = coh::run(project, None, max_cost, force, delta.as_ref()).map_err(Error::Store)?;
         findings.extend(slow);
         crate::continuity_intel::rank(&mut findings);
     }

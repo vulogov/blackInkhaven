@@ -389,6 +389,7 @@ mod tests {
             deferred: 2,
             returned: 0,
             stale: true,
+            since: None,
         };
         let (m, refs) = summarise(&report);
         assert_eq!(m.total, 3);

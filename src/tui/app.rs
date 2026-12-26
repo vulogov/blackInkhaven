@@ -18509,7 +18509,7 @@ impl App {
         self.status = "⟳ continuity: reading for cross-paragraph contradictions…".into();
         self.start_bg_job(BgJobKind::ContinuitySlow, "continuity coherence", move |tx, _cancel| {
             use crate::pane::output::{kinds, Lifetime, Message, Severity};
-            let result = match crate::continuity_intel::coherence::run(&root, book_id, 8000, false) {
+            let result = match crate::continuity_intel::coherence::run(&root, book_id, 8000, false, None) {
                 Ok(findings) => {
                     let n = findings.len();
                     for f in &findings {
@@ -19705,7 +19705,7 @@ impl App {
         self.status = "⟳ read-through: reading forward as a first reader…".into();
         self.start_bg_job(BgJobKind::LectorRead, "read-through", move |tx, _cancel| {
             use crate::pane::output::{kinds, Lifetime, Message, Severity};
-            let result = match crate::lector::synthetic::run(&root, 8000, false) {
+            let result = match crate::lector::synthetic::run(&root, 8000, false, None) {
                 Ok(findings) => {
                     let n = findings.len();
                     for f in &findings {

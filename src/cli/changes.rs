@@ -37,6 +37,29 @@ pub fn resolve_baseline(project: &Path, since: Option<&str>, book_name: Option<&
     }
 }
 
+/// 3.27 RS-C — the scope a reader's `--since` run reports against, or `None`
+/// without `--since`. Opens (and closes) its own store, so call it before the
+/// reader opens one. Prints the run's header line to stderr.
+pub fn delta_scope(
+    project: &Path,
+    since: Option<&str>,
+    book_name: Option<&str>,
+    reader: &str,
+) -> Result<Option<revision::DeltaScope>> {
+    let Some(since) = since else { return Ok(None) };
+    let baseline = resolve_baseline(project, Some(since), book_name)?;
+    let set = revision::changes_since(project, &baseline, book_name)?;
+    let layout = crate::project::ProjectLayout::new(project);
+    let cfg = crate::config::Config::load_layered(&layout.config_path())?;
+    let store = crate::store::Store::open(layout.clone(), &cfg)?;
+    let h = crate::store::hierarchy::Hierarchy::load(&store)?;
+    let scope = revision::DeltaScope::build(&layout, &h, &set);
+    if crate::pane::output::active().is_none() {
+        eprintln!("{}", scope.header(reader));
+    }
+    Ok(Some(scope))
+}
+
 pub fn run(project: &Path, since: Option<&str>, book_name: Option<&str>, json: bool) -> Result<()> {
     let baseline = resolve_baseline(project, since, book_name)?;
     let set = revision::changes_since(project, &baseline, book_name)?;

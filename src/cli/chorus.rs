@@ -24,7 +24,7 @@ pub fn run(project: &Path, cmd: ChorusCommand) -> Result<()> {
         ChorusCommand::Voices { book, character, json } => {
             voices(project, book.as_deref(), character.as_deref(), json)
         }
-        ChorusCommand::Scan { book, json } => scan(project, book.as_deref(), json),
+        ChorusCommand::Scan { book, json, since } => scan(project, book.as_deref(), json, since.as_deref()),
         ChorusCommand::Report { book, json } => report(project, book.as_deref(), json),
         ChorusCommand::Stylist { book, coach, suppress, unsuppress, json } => {
             stylist(project, book.as_deref(), coach, suppress, unsuppress, json)
@@ -202,7 +202,9 @@ fn stylist(
     Ok(())
 }
 
-fn scan(project: &Path, book_name: Option<&str>, json: bool) -> Result<()> {
+fn scan(project: &Path, book_name: Option<&str>, json: bool, since: Option<&str>) -> Result<()> {
+    // 3.27 RS-C — a delta run: the scope is resolved before the store opens.
+    let delta = super::changes::delta_scope(project, since, book_name, "chorus scan")?;
     let layout = ProjectLayout::new(project);
     layout.require_initialized()?;
     let cfg = Config::load_layered(&layout.config_path())?;
@@ -210,9 +212,21 @@ fn scan(project: &Path, book_name: Option<&str>, json: bool) -> Result<()> {
     let h = Hierarchy::load(&store)?;
     let book = super::resolve_user_book(&h, book_name, "chorus").map_err(Error::Store)?;
 
-    let findings = crate::chorus::pov::scan_head_hops(&layout, &h, &cfg, book);
-    let tense = crate::chorus::tense::scan_tense(&layout, &h, &cfg, book);
-    let register = crate::chorus::register::scan_register(&layout, &h, &cfg, book);
+    let mut findings = crate::chorus::pov::scan_head_hops(&layout, &h, &cfg, book);
+    let mut tense = crate::chorus::tense::scan_tense(&layout, &h, &cfg, book);
+    let mut register = crate::chorus::register::scan_register(&layout, &h, &cfg, book);
+    // 3.27 RS-C — the whole book is scanned (register is measured against
+    // chapter 1); only the scenes and drifts touching the change set are shown.
+    if let Some(d) = &delta {
+        let view = d.view_book(&h, book);
+        findings.retain(|s| {
+            view.keeps(Some(s.first_para), s.chapter_ord, s.hops.iter().map(|hh| hh.experiencer.as_str()))
+        });
+        if let crate::chorus::tense::TenseSummary::Scanned(scenes) = &mut tense {
+            scenes.retain(|s| view.keeps(Some(s.first_para), s.chapter_ord, []));
+        }
+        register.drifts.retain(|r| view.chapter_changed(r.chapter_ord));
+    }
 
     if json {
         let head_hops: Vec<serde_json::Value> = findings

@@ -161,7 +161,7 @@
   opening of the Editorial Pass. CHRONICLE's store is v3 (`milestone_paragraphs`). Bund:
   `ink.changes ( since -- dict )`.
 
-#### RS-C — Delta runs
+#### RS-C — Delta runs — **built**
 - **`--since` on the readers**: `continuity check`, `knowledge`, `bonds`, `readthrough`,
   `edit`, `chorus scan`, and `read` (counts).
 - **Deterministic readers (D3).** They still read the whole book (cheap, and a change in
@@ -172,6 +172,16 @@
   chapters, plus the LECTOR forward state computed deterministically up to each one, so a
   revision of two chapters costs two chapters, not the book. The cost estimate in the
   confirmation shows both figures.
+
+- *As built:* one `revision::DeltaScope` (changed paragraphs, every node in their
+  chapters, the roster names the changed prose involves — SENTINEL's `dirty_scope`
+  per changed paragraph) with a view per chapter numbering (`user_book_chapters`
+  for SENTINEL/LECTOR, a book's top-level chapters for KEN/BONDS/CHORUS). A removed
+  paragraph counts for its chapter, by title. The Editorial Pass filters before
+  triage (`collect_since`), so its deferred and returned counts are the scope's.
+  Exit codes count only kept findings. `slow_llm_call_delta` adds `(whole book ~N)`
+  to the cost line. Not narrowed: `edit --deep`'s sidecar refresh. The TUI's
+  launches and Bund are unchanged (RS-E brings the inbox).
 
 #### RS-D — The regression report
 - **`inkhaven changes --since <x> --report`** (and the CHRONICLE view in the TUI) lists:

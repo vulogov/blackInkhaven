@@ -956,6 +956,11 @@ pub enum Command {
         /// LLM provider override for `--deep`.
         #[arg(long)]
         provider: Option<String>,
+        /// 3.27 RS-C — report only the findings that touch what changed since
+        /// this point: a CHRONICLE milestone, a date or duration (`3d`), a git
+        /// ref, or `last-run`. The whole book is still read.
+        #[arg(long)]
+        since: Option<String>,
     },
 
     /// 1.3.11 WORLD-3 — `inkhaven world`: a consolidated world-consistency
@@ -1783,6 +1788,11 @@ pub enum Command {
         /// model KEN reasons over) instead of the epistemic-break findings.
         #[arg(long)]
         ledger: bool,
+        /// 3.27 RS-C — report only the findings that touch what changed since
+        /// this point: a CHRONICLE milestone, a date or duration (`3d`), a git
+        /// ref, or `last-run`. The whole book is still read.
+        #[arg(long)]
+        since: Option<String>,
     },
     /// BONDS-1 (3.1) — the relationship check: are the bonds between characters
     /// earned on the page, or merely asserted? Flags a declared bond barely on the
@@ -1810,6 +1820,11 @@ pub enum Command {
         /// analog of `knowledge --ledger`.
         #[arg(long)]
         ledger: bool,
+        /// 3.27 RS-C — report only the findings that touch what changed since
+        /// this point: a CHRONICLE milestone, a date or duration (`3d`), a git
+        /// ref, or `last-run`. The whole book is still read.
+        #[arg(long)]
+        since: Option<String>,
     },
     /// ENSEMBLE (3.2) — the Dramatis Personae: the book's cast joined with their
     /// declared BONDS relationships and their CHAR-1 arc state ("who is in this
@@ -1833,6 +1848,11 @@ pub enum Command {
         /// Emit the summary as JSON.
         #[arg(long)]
         json: bool,
+        /// 3.27 RS-C — report only the findings that touch what changed since
+        /// this point: a CHRONICLE milestone, a date or duration (`3d`), a git
+        /// ref, or `last-run`. The whole book is still read.
+        #[arg(long)]
+        since: Option<String>,
     },
     /// LECTOR-1 (2.3) — the read-through report: the book read forward, once, as a
     /// first reader. The measured intensity curve + per-chapter scene/sequel beat +
@@ -1852,6 +1872,11 @@ pub enum Command {
         /// Emit the report as JSON.
         #[arg(long)]
         json: bool,
+        /// 3.27 RS-C — report only the findings that touch what changed since
+        /// this point: a CHRONICLE milestone, a date or duration (`3d`), a git
+        /// ref, or `last-run`. The whole book is still read.
+        #[arg(long)]
+        since: Option<String>,
     },
     /// Road to 1.4.0 — the writing-goals report: project + per-book word totals,
     /// today vs the daily goal, current streak (with grace), per-book pace +
@@ -2501,6 +2526,11 @@ pub enum ContinuityCommand {
         /// Run the coherence pass even if the cost estimate exceeds `--max-cost`.
         #[arg(long)]
         force: bool,
+        /// 3.27 RS-C — report only the findings that touch what changed since
+        /// this point: a CHRONICLE milestone, a date or duration (`3d`), a git
+        /// ref, or `last-run`. The whole book is still read.
+        #[arg(long)]
+        since: Option<String>,
     },
 }
 
@@ -3004,6 +3034,11 @@ pub enum ChorusCommand {
         book: Option<String>,
         #[arg(long)]
         json: bool,
+        /// 3.27 RS-C — report only the findings that touch what changed since
+        /// this point: a CHRONICLE milestone, a date or duration (`3d`), a git
+        /// ref, or `last-run`. The whole book is still read.
+        #[arg(long)]
+        since: Option<String>,
     },
     /// The book-scale voice report (CH-P8) — one dashboard: the narrator's voice
     /// profile, the character voices + distinctiveness, and the Inner Stylist's
@@ -7877,19 +7912,19 @@ impl Cli {
             Command::Revise { book_name, json } => {
                 revise::run(&project, book_name.as_deref(), json).map_err(Into::into)
             }
-            Command::Knowledge { book_name, json, deep, max_cost, ledger } => {
-                knowledge::run(&project, book_name.as_deref(), json, deep, max_cost, ledger)
+            Command::Knowledge { book_name, json, deep, max_cost, ledger, since } => {
+                knowledge::run(&project, book_name.as_deref(), json, deep, max_cost, ledger, since.as_deref())
                     .map_err(Into::into)
             }
-            Command::Bonds { book_name, json, deep, max_cost, ledger } => {
-                bonds::run(&project, book_name.as_deref(), json, deep, max_cost, ledger)
+            Command::Bonds { book_name, json, deep, max_cost, ledger, since } => {
+                bonds::run(&project, book_name.as_deref(), json, deep, max_cost, ledger, since.as_deref())
                     .map_err(Into::into)
             }
             Command::Cast { book_name, json } => {
                 cast::run(&project, book_name.as_deref(), json).map_err(Into::into)
             }
-            Command::Read { book_name, json } => {
-                read::run(&project, book_name.as_deref(), json).map_err(Into::into)
+            Command::Read { book_name, json, since } => {
+                read::run(&project, book_name.as_deref(), json, since.as_deref()).map_err(Into::into)
             }
             Command::Changes { since, book_name, json } => {
                 changes::run(&project, since.as_deref(), book_name.as_deref(), json).map_err(Into::into)
@@ -7923,8 +7958,8 @@ impl Cli {
                     chronicle::diff(&project, &from, &to, book_name.as_deref(), json).map_err(Into::into)
                 }
             },
-            Command::Readthrough { deep, max_cost, force, json } => {
-                readthrough::run(&project, deep, max_cost, force, json).map_err(Into::into)
+            Command::Readthrough { deep, max_cost, force, json, since } => {
+                readthrough::run(&project, deep, max_cost, force, json, since.as_deref()).map_err(Into::into)
             }
             Command::Goals => goals::run(&project).map_err(Into::into),
             Command::FactCheck { text, paragraph, slow, max_cost, force, timeline_aware, timeline_only } => {
@@ -8050,7 +8085,7 @@ impl Cli {
             Command::Plan(cmd) => {
                 plan::run(&project, cmd).map_err(Into::into)
             }
-            Command::Edit { json, only, book_name, show_deferred, deep, provider } => {
+            Command::Edit { json, only, book_name, show_deferred, deep, provider, since } => {
                 editorial::run(
                     &project,
                     json,
@@ -8059,6 +8094,7 @@ impl Cli {
                     show_deferred,
                     deep,
                     provider.as_deref(),
+                    since.as_deref(),
                 )
                 .map_err(Into::into)
             }

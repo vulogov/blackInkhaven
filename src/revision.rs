@@ -27,6 +27,9 @@ use uuid::Uuid;
 use crate::store::hierarchy::Hierarchy;
 use crate::store::node::{Node, NodeKind};
 
+pub mod delta;
+pub use delta::DeltaScope;
+
 /// One paragraph's identity and content hash at a point in time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stamp {
@@ -110,7 +113,6 @@ impl ChangeSet {
 
     /// Paragraphs that exist now and changed (added, edited or moved) — the
     /// set RS-C's delta runs report against.
-    #[allow(dead_code)] // RS-C
     pub fn touched(&self) -> HashSet<Uuid> {
         self.added.iter().chain(&self.edited).chain(&self.moved).filter_map(|c| c.id).collect()
     }
