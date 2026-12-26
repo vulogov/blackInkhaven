@@ -81,9 +81,39 @@ glyph so you can see, at a glance, what acting on it will do:
 | `⏎`       | jump to the paragraph |
 | `f`       | **act** — ✎ opens the AI rewrite → diff; ⇄ asks your decision, then reconciles; ✉ writes a brief to the Thoughts pane |
 | `F`       | fix-all — walk every ✎ Rewrite in turn, each diff-reviewed (Decisions, Briefs, and finding-aware editor notes are handled one at a time, never batched) |
-| `s` / `d` | skip (this session) / defer (persist until the paragraph changes) |
-| `D`       | clear every deferral and session skip |
+| `r` / `R` | filter by response kind (✎ / ⇄ / ✉) |
+| `s` / `d` | skip (this session) / dismiss (persist until the paragraph changes) |
+| `i`       | mark intended (the author meant it) |
+| `z`       | snooze for a week (or until the paragraph changes, if sooner) |
+| `u`       | reopen a judged finding (shown with `J`) |
+| `n`       | new findings only |
+| `g` / `G` | filter by reader |
+| `c` / `C` | filter by chapter |
+| `J`       | show judged findings too, labelled `[dismissed]`, `[intended]` or `[snoozed]` |
+| `D`       | clear every dismissal and session skip |
 | `Esc`     | close |
+
+### The inbox (3.27)
+
+The pass is the one list to work through after a revision. A **● new** badge
+marks a finding the previous run did not have (the previous `inkhaven edit` or
+pass, read once per session, so the badges hold while you jump in and out).
+Judged findings stay in the list, hidden until `J` shows them with their state;
+one whose paragraph changed since it was judged shows `[returned]`. The title
+says how many are new.
+
+The Reader hub (`Ctrl+B *`) shows **open · new** per reader; **`p`** on a row
+opens the pass filtered to that reader.
+
+`inkhaven edit` prints `new ·` before a new finding (and, with
+`--show-deferred`, the triage state); `--json` carries `new` and `triage`.
+With `--since <x>`, *new* means not in the findings recorded at `<x>`.
+
+In the Output pane, the review pass's reader rows (continuity, read-through,
+stylist, and from 3.27 **knowledge**, **bonds** and **canon**) now keep their
+state: a row you dismissed stays dismissed on the next pass while its paragraph
+reads the same, and comes back when that paragraph changes. A finding that is
+gone takes its row with it.
 
 ### Judged findings (3.27)
 
@@ -105,8 +135,9 @@ Headless, `inkhaven edit --json` prints each finding's `key`, and:
 inkhaven triage list [--json]            every judgement: hidden, back, or not found
 inkhaven triage dismiss <key> [--note …] hide a finding until its paragraph changes
 inkhaven triage intend  <key> [--note …] mark it deliberate (the author meant it)
+inkhaven triage snooze  <key> [--days 7] hide it for a while (or until its paragraph changes)
 inkhaven triage reopen  <key>            forget one judgement
-inkhaven triage clear [--state dismissed|intended|all]
+inkhaven triage clear [--state dismissed|intended|snoozed|all]
 ```
 
 `D` in the pass clears the dismissals only; findings marked intended stay

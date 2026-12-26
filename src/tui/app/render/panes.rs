@@ -2150,6 +2150,9 @@ impl super::super::App {
                 crate::pane::output::kinds::POEM => "♪ ",
                 crate::pane::output::kinds::CONTINUITY => "⧗ ",
                 crate::pane::output::kinds::LECTOR => "❧ ",
+                crate::pane::output::kinds::KNOWLEDGE => "⚷ ",
+                crate::pane::output::kinds::BONDS => "⚭ ",
+                crate::pane::output::kinds::CANON => "◈ ",
                 _ => "",
             };
             lines.push(Line::from(vec![

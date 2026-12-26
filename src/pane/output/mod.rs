@@ -9,6 +9,7 @@
 
 pub mod filter;
 pub mod install;
+pub mod reconcile;
 pub mod store;
 pub mod types;
 

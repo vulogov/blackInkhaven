@@ -202,7 +202,7 @@
   git baseline borrows the latest milestone at or before it (git: the commit time). The
   TUI dashboard shows the report against the latest mark.
 
-#### RS-E — The Editorial Pass becomes the inbox
+#### RS-E — The Editorial Pass becomes the inbox — **built**
 - The Editorial Pass is already the aggregated, walkable list; it becomes the inbox instead of
   a new view being built (D5). Each row shows its triage state and a **new** badge (first seen
   since the last run, or since `--since`). Keys: dismiss, mark intended, snooze, jump to the
@@ -211,6 +211,17 @@
 - **Output rows keep their state.** Reader emitters update rows by key instead of dismissing
   and re-emitting, so a dismissed row stays dismissed. Anchored rows use
   `Lifetime::UntilParagraphEdited`. New kinds `knowledge`, `bonds`, `canon`.
+
+- *As built:* triage gains `snoozed` (`until_at`, findings.duckdb v2; `z` = 7 days,
+  `inkhaven triage snooze --days`). `collect` labels every finding's triage state;
+  the pass collects judged ones and hides them behind `J`. *New* = not in the
+  previous last-run record, read once per session in the TUI; `edit --since` uses
+  the baseline's recorded findings. Pass keys (D9, modal-local, no global chords):
+  `i` `z` `u` `n` `g/G` `c/C` `J`. Hub: `open · new`, `p`. Output rows reconcile
+  by `metadata.finding_key` + `anchor_fp` (`pane::output::reconcile`); the LLM
+  rows (coherence, first-read) are left alone; on-save continuity rows skip keys
+  the pass already has. Theologian, rigor and the other review-pass kinds still
+  re-post.
 
 #### RS-F — Intended findings become CANON decisions
 - **Mark intended → offer a decision.** Marking a finding intended (for example a deliberate

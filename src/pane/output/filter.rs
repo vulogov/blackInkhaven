@@ -40,6 +40,9 @@ pub const SOURCES: &[&str] = &[
     "poem",
     "continuity",
     "readthrough",
+    "knowledge",
+    "bonds",
+    "canon",
     "other",
 ];
 
@@ -84,6 +87,9 @@ pub fn message_source(msg: &Message) -> &'static str {
         kinds::POEM => "poem",
         kinds::CONTINUITY => "continuity",
         kinds::LECTOR => "readthrough",
+        kinds::KNOWLEDGE => "knowledge",
+        kinds::BONDS => "bonds",
+        kinds::CANON => "canon",
         _ => "other",
     }
 }

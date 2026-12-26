@@ -3904,11 +3904,20 @@ pub enum TriageCommand {
         #[arg(long)]
         note: Option<String>,
     },
+    /// 3.27 RS-E — snooze a finding: hidden for `--days` (default 7), or until
+    /// its paragraph changes, whichever comes first.
+    Snooze {
+        key: String,
+        #[arg(long, default_value_t = 7)]
+        days: i64,
+        #[arg(long)]
+        note: Option<String>,
+    },
     /// Forget one judgement, so the finding shows again.
     Reopen { key: String },
     /// Forget judgements in bulk.
     Clear {
-        /// Which: `dismissed`, `intended` or `all`.
+        /// Which: `dismissed`, `intended`, `snoozed` or `all`.
         #[arg(long, default_value = "dismissed")]
         state: String,
     },
@@ -7953,6 +7962,9 @@ impl Cli {
                 TriageCommand::Intend { key, note } => {
                     triage::judge(&project, &key, crate::triage::State::Intended, note.as_deref())
                         .map_err(Into::into)
+                }
+                TriageCommand::Snooze { key, days, note } => {
+                    triage::snooze(&project, &key, days, note.as_deref()).map_err(Into::into)
                 }
                 TriageCommand::Reopen { key } => triage::reopen(&project, &key).map_err(Into::into),
                 TriageCommand::Clear { state } => triage::clear_named(&project, &state).map_err(Into::into),

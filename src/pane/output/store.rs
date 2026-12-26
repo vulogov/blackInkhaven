@@ -248,6 +248,40 @@ impl OutputStore {
         Ok(rows.iter().filter_map(|r| Self::parse_row(r)).collect())
     }
 
+    /// 3.27 RS-E — every message of one kind, dismissed and snoozed ones
+    /// included (the reader emitters reconcile against these by finding key).
+    pub fn all_of_kind(&self, kind: &str) -> Result<Vec<Message>> {
+        let sql = format!(
+            "SELECT {cols} FROM pane_output_messages WHERE kind = ? ORDER BY ts DESC",
+            cols = Self::COLS
+        );
+        let rows = self.engine.select_all_with(&sql, &[&kind])?;
+        Ok(rows.iter().filter_map(|r| Self::parse_row(r)).collect())
+    }
+
+    /// 3.27 RS-E — refresh a kept row's text and severity in place, leaving its
+    /// dismissed / snoozed / pinned state alone.
+    pub fn refresh(&self, id: Uuid, metadata: &serde_json::Value, severity: Severity) -> Result<()> {
+        let id = id.to_string();
+        let meta = metadata.to_string();
+        let sev = severity.as_str().to_string();
+        self.engine.execute_with(
+            "UPDATE pane_output_messages SET metadata_json = ?, severity = ? WHERE id = ?",
+            &[&meta, &sev, &id],
+        )?;
+        self.bump();
+        Ok(())
+    }
+
+    /// 3.27 RS-E — delete one message (a finding that is gone, or a row whose
+    /// paragraph changed and is posted afresh).
+    pub fn delete(&self, id: Uuid) -> Result<()> {
+        let id = id.to_string();
+        self.engine.execute_with("DELETE FROM pane_output_messages WHERE id = ?", &[&id])?;
+        self.bump();
+        Ok(())
+    }
+
     /// Count active messages, optionally of one kind.
     pub fn count_active(&self, kind: Option<&str>) -> Result<usize> {
         Ok(match kind {

@@ -135,6 +135,14 @@ pub mod kinds {
     /// first reader (confusion, attention dip, put-down risk, unpaid setup,
     /// scene/sequel arrhythmia, and the LLM first-read). Concern → Warning, else Info.
     pub const LECTOR: &str = "lector";
+    /// 3.27 RS-E — a KEN knowledge break (who knows what, when), from the
+    /// review pass. Rows keep their state by finding key.
+    pub const KNOWLEDGE: &str = "knowledge";
+    /// 3.27 RS-E — a BONDS relationship break, from the review pass.
+    pub const BONDS: &str = "bonds";
+    /// 3.27 RS-E — a CANON ledger finding read against the manuscript (drift,
+    /// soft foundations, commitment forks), from the review pass.
+    pub const CANON: &str = "canon";
     /// 3.23 — the config trust boundary: privileged `inkhaven.hjson` keys the
     /// loader ignored because the project is not trusted.
     pub const SECURITY: &str = "security";

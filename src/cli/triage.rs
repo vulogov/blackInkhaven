@@ -73,6 +73,22 @@ pub fn judge(project: &Path, key: &str, state: State, note: Option<&str>) -> Res
     Ok(())
 }
 
+/// 3.27 RS-E — snooze the finding with this key for `days`.
+pub fn snooze(project: &Path, key: &str, days: i64, note: Option<&str>) -> Result<()> {
+    let report = crate::cli::editorial::collect(project, None, None, true)?;
+    let Some(f) = report.findings.iter().find(|f| f.id.key == key) else {
+        return Err(Error::Store(format!(
+            "triage: no current finding has key `{key}` (see `inkhaven edit --json`)"
+        )));
+    };
+    let until = TriageStore::open(project).map_err(store_err)?.snooze(f, days, note).map_err(store_err)?;
+    let when = chrono::DateTime::from_timestamp(until, 0)
+        .map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string())
+        .unwrap_or_default();
+    println!("snoozed: {} — hidden until {when} (or until its paragraph changes)", f.message);
+    Ok(())
+}
+
 pub fn reopen(project: &Path, key: &str) -> Result<()> {
     if TriageStore::open(project).map_err(store_err)?.reopen(key).map_err(store_err)? {
         println!("reopened `{key}`");
@@ -94,7 +110,7 @@ pub fn clear_named(project: &Path, state: &str) -> Result<()> {
     let state = match state {
         "all" => None,
         s => Some(State::parse(s).ok_or_else(|| {
-            Error::Store(format!("triage clear: --state is dismissed, intended or all, not `{s}`"))
+            Error::Store(format!("triage clear: --state is dismissed, intended, snoozed or all, not `{s}`"))
         })?),
     };
     clear(project, state)

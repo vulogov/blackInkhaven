@@ -5623,12 +5623,12 @@ impl super::super::App {
     ) {
         use crate::editorial::Severity;
         use ratatui::style::Color;
-        let Modal::EditorialPass { findings, cursor, filter, kind_filter, .. } = &self.modal else {
+        let Modal::EditorialPass { findings, cursor, filter, kind_filter, extra, .. } = &self.modal else {
             return;
         };
         let kind_filter = *kind_filter;
         let keep = |fnd: &&crate::editorial::EditorialFinding| {
-            crate::editorial::matches_view(fnd, filter.as_deref(), kind_filter)
+            crate::editorial::matches_pass(fnd, filter.as_deref(), kind_filter, extra)
         };
         let shown: Vec<&crate::editorial::EditorialFinding> = findings.iter().filter(keep).collect();
         let (mut ne, mut nw, mut ni) = (0usize, 0usize, 0usize);
@@ -5650,12 +5650,16 @@ impl super::super::App {
         let filt = {
             let cat = filter.as_deref().map(|c| format!(" · {c}")).unwrap_or_default();
             let kind = kind_filter.map(|k| format!(" · {}{}", k.glyph(), k.label())).unwrap_or_default();
-            format!("{cat}{kind}")
+            let inbox = extra.describe();
+            let inbox = if inbox.is_empty() { String::new() } else { format!(" · {inbox}") };
+            format!("{cat}{kind}{inbox}")
         };
+        let new_n = shown.iter().filter(|f| f.id.new).count();
+        let new_note = if new_n > 0 { format!(" · {new_n} new") } else { String::new() };
         let block = Block::default()
             .borders(Borders::ALL)
             .title(format!(
-                " Editorial Pass · {} finding(s){filt} · {ne}✗ {nw}⚠ {ni}· ",
+                " Editorial Pass · {} finding(s){filt}{new_note} · {ne}✗ {nw}⚠ {ni}· ",
                 shown.len()
             ))
             .border_style(Style::default().fg(self.theme.modal_border).add_modifier(Modifier::BOLD))
@@ -5701,13 +5705,22 @@ impl super::super::App {
                 _ if fnd.location.paragraph.is_some() => '→',
                 _ => ' ',
             };
+            // 3.27 RS-E — the new badge, and the triage state when judged
+            // findings are shown (or a judgement lapsed: `returned`).
+            let mut badge = String::new();
+            if fnd.id.new {
+                badge.push_str("● new ");
+            }
+            if let Some(t) = fnd.id.triage {
+                badge.push_str(&format!("[{t}] "));
+            }
             let row = format!(
-                "{} {} {:<10} {:<12} {}",
+                "{} {} {:<10} {:<12} {badge}{}",
                 fnd.severity.icon(),
                 mark,
                 truncate_to(&fnd.category, 10),
                 truncate_to(&fnd.location.label(), 12),
-                truncate_to(&fnd.message, msg_w),
+                truncate_to(&fnd.message, msg_w.saturating_sub(badge.chars().count())),
             );
             let line = Line::from(Span::styled(row, Style::default().fg(color)));
             lines.push(if i == cur {
@@ -5738,7 +5751,7 @@ impl super::super::App {
         }
         f.render_widget(
             Paragraph::new(Line::from(Span::styled(
-                " ↑↓ · [ ] category · r kind (✎⇄✉) · ⏎ jump · f act · F fix-all · s skip · d defer · Esc ",
+                " ⏎ jump · f act · F fix-all · d dismiss · i intended · z snooze · u reopen · s skip · [ ] category · r kind · g reader · c chapter · n new · J judged · Esc ",
                 Style::default().add_modifier(Modifier::DIM),
             ))),
             footer_rect,
@@ -7085,7 +7098,7 @@ impl super::super::App {
         f.render_widget(Paragraph::new(lines), body_rect);
 
         let footer = Rect { x: inner.x, y: inner.y + inner.height.saturating_sub(1), width: inner.width, height: 1 };
-        let footer_text = dashboard_footer("Enter open the reader", start, list_h, rows.len());
+        let footer_text = dashboard_footer("Enter open the reader · p its findings", start, list_h, rows.len());
         f.render_widget(
             Paragraph::new(Line::from(Span::styled(footer_text, dim))),
             footer,

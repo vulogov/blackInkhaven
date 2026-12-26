@@ -34,9 +34,16 @@ const INIT_SQL: &str = "
         anchor_fp  BIGINT,             -- FNV-1a of the anchor paragraph, NULL = unanchored
         judged_at  BIGINT  NOT NULL,   -- unix seconds
         note       TEXT,
-        legacy     BOOLEAN NOT NULL DEFAULT FALSE  -- a 1.3.6 message fingerprint
+        legacy     BOOLEAN NOT NULL DEFAULT FALSE,  -- a 1.3.6 message fingerprint
+        until_at   BIGINT              -- 3.27 RS-E: a snooze ends then (unix seconds)
     );
 ";
+
+/// v2 (3.27 RS-E) — snoozes.
+const MIGRATIONS: &[(i64, &[&str])] = &[(2, &["ALTER TABLE triage ADD COLUMN IF NOT EXISTS until_at BIGINT"])];
+
+/// How long `z` in the Editorial Pass snoozes a finding.
+pub const SNOOZE_DAYS: i64 = 7;
 
 /// How a finding was judged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +52,9 @@ pub enum State {
     Dismissed,
     /// Deliberate — the author meant it (RS-F offers a CANON decision).
     Intended,
+    /// 3.27 RS-E — not this week: hidden until its `until` time (or until its
+    /// paragraph changes, whichever comes first).
+    Snoozed,
 }
 
 impl State {
@@ -52,12 +62,14 @@ impl State {
         match self {
             State::Dismissed => "dismissed",
             State::Intended => "intended",
+            State::Snoozed => "snoozed",
         }
     }
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "dismissed" => Some(State::Dismissed),
             "intended" => Some(State::Intended),
+            "snoozed" => Some(State::Snoozed),
             _ => None,
         }
     }
@@ -72,11 +84,21 @@ pub struct Entry {
     pub at: i64,
     pub note: Option<String>,
     pub legacy: bool,
+    /// When a snooze ends (unix seconds); `None` for other states.
+    pub until: Option<i64>,
 }
 
 /// Whether a finding's judgement still holds, given the entry and the
 /// finding's current anchor hash. Pure.
 pub fn still_applies(e: &Entry, current_fp: Option<u64>) -> bool {
+    still_applies_at(e, current_fp, now())
+}
+
+/// [`still_applies`] at a given time (a snooze ends at its `until`). Pure.
+pub fn still_applies_at(e: &Entry, current_fp: Option<u64>, now: i64) -> bool {
+    if e.until.is_some_and(|u| u <= now) {
+        return false;
+    }
     match e.anchor_fp {
         // Judged against a paragraph: holds while it reads the same. A
         // paragraph that vanished (no current hash) no longer holds either.
@@ -126,6 +148,19 @@ impl Triage {
     #[cfg(test)]
     pub fn hides(&self, f: &EditorialFinding) -> bool {
         self.entry_for(f).is_some_and(|e| still_applies(e, f.id.anchor_fp))
+    }
+
+    /// 3.27 RS-E — label each finding with its triage state: `dismissed`,
+    /// `intended` or `snoozed` while the judgement holds, `returned` when its
+    /// paragraph changed since (or the snooze ran out).
+    pub fn annotate(&self, findings: &mut [EditorialFinding]) {
+        for f in findings.iter_mut() {
+            f.id.triage = match self.entry_for(f) {
+                Some(e) if still_applies(e, f.id.anchor_fp) => Some(e.state.as_str()),
+                Some(_) => Some("returned"),
+                None => None,
+            };
+        }
     }
 
     /// Drop the hidden findings from a run, counting them and the returned
@@ -191,7 +226,7 @@ impl TriageStore {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let engine = StorageEngine::new_versioned(&path, INIT_SQL, 1, 1)?;
+        let engine = StorageEngine::new_migrating(&path, INIT_SQL, 1, 2, MIGRATIONS)?;
         let store = Self { engine };
         store.import_legacy(root)?;
         Ok(store)
@@ -234,7 +269,10 @@ impl TriageStore {
     pub fn all(&self) -> Result<Vec<Entry>> {
         let rows = self
             .engine
-            .select_all_with("SELECT key, state, anchor_fp, judged_at, note, legacy FROM triage ORDER BY judged_at", &[])?;
+            .select_all_with(
+                "SELECT key, state, anchor_fp, judged_at, note, legacy, until_at FROM triage ORDER BY judged_at",
+                &[],
+            )?;
         Ok(rows
             .iter()
             .filter_map(|r| {
@@ -245,6 +283,7 @@ impl TriageStore {
                     at: int(r.get(3))?,
                     note: text(r.get(4)),
                     legacy: boolean(r.get(5)),
+                    until: int(r.get(6)),
                 })
             })
             .collect())
@@ -252,15 +291,36 @@ impl TriageStore {
 
     /// Judge a finding (replacing any earlier judgement of the same key).
     pub fn set(&self, key: &str, state: State, anchor_fp: Option<u64>, note: Option<&str>) -> Result<()> {
+        self.set_until(key, state, anchor_fp, note, None)
+    }
+
+    fn set_until(
+        &self,
+        key: &str,
+        state: State,
+        anchor_fp: Option<u64>,
+        note: Option<&str>,
+        until: Option<i64>,
+    ) -> Result<()> {
         let fp = anchor_fp.map(|v| v as i64);
         self.engine.execute_with(
-            "INSERT INTO triage (key, state, anchor_fp, judged_at, note, legacy)
-             VALUES (?, ?, ?, ?, ?, FALSE)
+            "INSERT INTO triage (key, state, anchor_fp, judged_at, note, legacy, until_at)
+             VALUES (?, ?, ?, ?, ?, FALSE, ?)
              ON CONFLICT (key) DO UPDATE SET
                state = excluded.state, anchor_fp = excluded.anchor_fp,
-               judged_at = excluded.judged_at, note = excluded.note, legacy = FALSE",
-            &[&key, &state.as_str(), &fp, &now(), &note],
+               judged_at = excluded.judged_at, note = excluded.note, legacy = FALSE,
+               until_at = excluded.until_at",
+            &[&key, &state.as_str(), &fp, &now(), &note, &until],
         )
+    }
+
+    /// 3.27 RS-E — snooze a finding for `days` (it also returns early if its
+    /// paragraph changes).
+    pub fn snooze(&self, f: &EditorialFinding, days: i64, note: Option<&str>) -> Result<i64> {
+        let key = if f.id.key.is_empty() { f.key() } else { f.id.key.clone() };
+        let until = now() + days.max(1) * 86_400;
+        self.set_until(&key, State::Snoozed, f.id.anchor_fp, note, Some(until))?;
+        Ok(until)
     }
 
     /// Judge a finding by its current identity.
@@ -383,5 +443,27 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert!(TriageStore::load(dir.path()).unwrap().is_empty());
         assert!(!TriageStore::path(dir.path()).exists());
+    }
+
+    #[test]
+    fn a_snooze_hides_until_it_runs_out_and_annotate_labels_states() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Uuid::from_u128(9);
+        let f = finding("snoozed one", Some(p), Some(5));
+        let until = TriageStore::open(dir.path()).unwrap().snooze(&f, 7, None).unwrap();
+        let t = TriageStore::load(dir.path()).unwrap();
+        let e = t.entry_for(&f).unwrap().clone();
+        assert_eq!(e.state, State::Snoozed);
+        assert!(still_applies_at(&e, Some(5), until - 1));
+        assert!(!still_applies_at(&e, Some(5), until), "the snooze ran out");
+        assert!(!still_applies_at(&e, Some(6), until - 1), "the paragraph changed first");
+
+        let mut run = vec![f.clone(), finding("edited", Some(Uuid::from_u128(10)), Some(6)), finding("open", None, None)];
+        TriageStore::open(dir.path()).unwrap().judge(&run[1], State::Intended, None).unwrap();
+        run[1].id.anchor_fp = Some(7);
+        let t = TriageStore::load(dir.path()).unwrap();
+        t.annotate(&mut run);
+        let states: Vec<Option<&str>> = run.iter().map(|f| f.id.triage).collect();
+        assert_eq!(states, vec![Some("snoozed"), Some("returned"), None]);
     }
 }

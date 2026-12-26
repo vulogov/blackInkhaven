@@ -1,0 +1,184 @@
+//! 3.27 RS-E — reader rows that keep their state.
+//!
+//! Before 3.27 each reader's review-pass emitter dismissed every row of its
+//! kind and posted the current findings afresh, so a row the author dismissed
+//! came straight back on the next pass. Now each row carries its finding's
+//! stable key (`metadata.finding_key`) and the hash of its anchor paragraph
+//! (`metadata.anchor_fp`), and [`reconcile`] matches the new run against the
+//! rows already there:
+//!
+//! - same key, same paragraph text → the row is kept as it is (dismissed,
+//!   snoozed or pinned stays so); only its text and severity are refreshed;
+//! - same key, the paragraph changed → the old row goes and a fresh one is
+//!   posted (the `Lifetime::UntilParagraphEdited` the row was posted with);
+//! - a key no longer found → its row is deleted (the finding is gone);
+//! - a new key → a new row.
+//!
+//! A row is the emitter's own only if `owned` says so, which keeps, for
+//! example, the LLM coherence rows out of a deterministic emitter's reach.
+
+use std::collections::HashMap;
+
+use uuid::Uuid;
+
+use super::{Lifetime, Message, Severity};
+
+/// One finding, ready to post.
+#[derive(Debug, Clone)]
+pub struct Row {
+    pub key: String,
+    pub anchor: Option<Uuid>,
+    /// FNV-1a of the anchor paragraph's text now (`None` when unanchored).
+    pub anchor_fp: Option<u64>,
+    pub severity: Severity,
+    pub metadata: serde_json::Value,
+}
+
+/// What to do with the existing rows and the new run. Indices are into the
+/// new run.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Plan {
+    pub refresh: Vec<(usize, Uuid)>,
+    pub delete: Vec<Uuid>,
+    pub emit: Vec<usize>,
+}
+
+/// An existing row's identity: id, finding key, anchor hash.
+pub type Existing = (Uuid, Option<String>, Option<u64>);
+
+/// Match a new run against existing rows. Pure.
+pub fn plan(existing: &[Existing], fresh: &[(String, Option<u64>)]) -> Plan {
+    let mut by_key: HashMap<&str, Vec<&Existing>> = HashMap::new();
+    let mut out = Plan::default();
+    for e in existing {
+        match &e.1 {
+            Some(k) => by_key.entry(k.as_str()).or_default().push(e),
+            // A row posted before 3.27 carries no key: replace it.
+            None => out.delete.push(e.0),
+        }
+    }
+    for (i, (key, fp)) in fresh.iter().enumerate() {
+        match by_key.remove(key.as_str()) {
+            Some(rows) => {
+                let keep = rows.iter().position(|e| e.2 == *fp);
+                for (j, e) in rows.iter().enumerate() {
+                    if Some(j) == keep {
+                        out.refresh.push((i, e.0));
+                    } else {
+                        out.delete.push(e.0);
+                    }
+                }
+                if keep.is_none() {
+                    out.emit.push(i);
+                }
+            }
+            None => out.emit.push(i),
+        }
+    }
+    for rows in by_key.into_values() {
+        out.delete.extend(rows.iter().map(|e| e.0));
+    }
+    out
+}
+
+/// The metadata a row is stored with: the finding's own plus its identity.
+fn stamped(r: &Row) -> serde_json::Value {
+    let mut m = r.metadata.clone();
+    if let Some(obj) = m.as_object_mut() {
+        obj.insert("finding_key".into(), serde_json::Value::String(r.key.clone()));
+        if let Some(fp) = r.anchor_fp {
+            obj.insert("anchor_fp".into(), serde_json::Value::String(fp.to_string()));
+        }
+    }
+    m
+}
+
+fn identity(m: &Message) -> Existing {
+    let key = m.metadata.get("finding_key").and_then(|v| v.as_str()).map(String::from);
+    let fp = m.metadata.get("anchor_fp").and_then(|v| v.as_str()).and_then(|s| s.parse().ok());
+    (m.id, key, fp)
+}
+
+/// Reconcile one kind's rows with a new run. Returns how many rows the run
+/// has (kept or posted). A no-op outside the editor (no Output store).
+pub fn reconcile(kind: &str, rows: Vec<Row>, owned: impl Fn(&Message) -> bool) -> usize {
+    let n = rows.len();
+    let Some(store) = super::active() else { return n };
+    let existing: Vec<Existing> = store
+        .all_of_kind(kind)
+        .unwrap_or_default()
+        .iter()
+        .filter(|m| owned(m))
+        .map(identity)
+        .collect();
+    let fresh: Vec<(String, Option<u64>)> = rows.iter().map(|r| (r.key.clone(), r.anchor_fp)).collect();
+    let p = plan(&existing, &fresh);
+    for id in &p.delete {
+        let _ = store.delete(*id);
+    }
+    for (i, id) in &p.refresh {
+        let _ = store.refresh(*id, &stamped(&rows[*i]), rows[*i].severity);
+    }
+    for i in &p.emit {
+        let r = &rows[*i];
+        let lifetime = match r.anchor {
+            Some(p) => Lifetime::UntilParagraphEdited(p),
+            None => Lifetime::UntilActedOn,
+        };
+        let mut msg = Message::new(kind, r.severity, lifetime, stamped(r));
+        if let Some(a) = r.anchor {
+            msg = msg.with_source_paragraph(a);
+        }
+        super::emit(&msg);
+    }
+    n
+}
+
+/// Whether a row with this finding key already exists (in any state) — so an
+/// on-save emitter does not post a duplicate of a row the author dismissed.
+pub fn has_key(kind: &str, key: &str) -> bool {
+    super::active()
+        .and_then(|s| s.all_of_kind(kind).ok())
+        .is_some_and(|ms| ms.iter().any(|m| m.metadata.get("finding_key").and_then(|v| v.as_str()) == Some(key)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(n: u128) -> Uuid {
+        Uuid::from_u128(n)
+    }
+
+    #[test]
+    fn kept_rows_keep_their_state_and_edited_or_gone_ones_are_replaced() {
+        let existing = vec![
+            (id(1), Some("a".into()), Some(10)), // same text → kept (refreshed)
+            (id(2), Some("b".into()), Some(20)), // paragraph edited → replaced
+            (id(3), Some("c".into()), None),     // finding gone → deleted
+            (id(4), None, None),                 // pre-3.27 row → deleted
+            (id(5), Some("a".into()), Some(99)), // a stale duplicate of a → deleted
+        ];
+        let fresh = vec![("a".to_string(), Some(10)), ("b".to_string(), Some(21)), ("d".to_string(), None)];
+        let mut p = plan(&existing, &fresh);
+        p.delete.sort();
+        assert_eq!(p.refresh, vec![(0, id(1))]);
+        assert_eq!(p.emit, vec![1, 2]);
+        assert_eq!(p.delete, vec![id(2), id(3), id(4), id(5)]);
+    }
+
+    #[test]
+    fn identity_reads_the_stamped_metadata_back() {
+        let r = Row {
+            key: "k".into(),
+            anchor: Some(id(7)),
+            anchor_fp: Some(42),
+            severity: Severity::Info,
+            metadata: serde_json::json!({"text": "t"}),
+        };
+        let m = Message::new("x", Severity::Info, Lifetime::UntilActedOn, stamped(&r));
+        let (_, key, fp) = identity(&m);
+        assert_eq!(key.as_deref(), Some("k"));
+        assert_eq!(fp, Some(42));
+    }
+}

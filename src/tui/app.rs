@@ -2501,6 +2501,10 @@ pub(crate) struct App {
     /// out) but is in-memory, so it clears on restart. Distinct from `defer` (`d`),
     /// which persists to the `Dismissed` sidecar until the prose changes.
     pub(super) editorial_session_skips: std::collections::BTreeSet<String>,
+    /// 3.27 RS-E — the finding keys the previous run had, read once per
+    /// session (before this session's first pass replaced the record), so the
+    /// *new* badges hold while the pass is reopened. `Some(None)` = no record.
+    pub(super) editorial_seen: Option<Option<std::collections::HashSet<String>>>,
     /// 1.3.12 DEEP-1 — an in-flight background job (e.g. the deep AI refresh)
     /// run off the main thread against a shared `Store` clone. `None` when
     /// idle; the main loop drains its channel each tick. One at a time.
@@ -3372,7 +3376,7 @@ fn run_stylist_check(
     cfg: &Config,
     layout: &ProjectLayout,
 ) -> std::result::Result<usize, String> {
-    use crate::pane::output::{Lifetime, Message, Severity, kinds};
+    use crate::pane::output::{Severity, kinds};
 
     let clear = || {
         if let Some(s) = crate::pane::output::active() {
@@ -3401,25 +3405,26 @@ fn run_stylist_check(
         }
     }
 
-    clear();
-    for f in &findings {
-        let sev = match f.severity {
-            crate::inner_stylist::Severity::Concern => Severity::Warning,
-            _ => Severity::Info,
-        };
-        crate::pane::output::emit(&Message::new(
-            kinds::STYLIST,
-            sev,
-            Lifetime::UntilActedOn,
-            serde_json::json!({
+    // 3.27 RS-E — rows keep their state by the Stylist's own key.
+    let rows = findings
+        .iter()
+        .map(|f| crate::pane::output::reconcile::Row {
+            key: format!("stylist|{}", f.key),
+            anchor: None,
+            anchor_fp: None,
+            severity: match f.severity {
+                crate::inner_stylist::Severity::Concern => Severity::Warning,
+                _ => Severity::Info,
+            },
+            metadata: serde_json::json!({
                 "text": format!("[stylist · {}] {}", f.kind, f.message),
                 "category": "stylist",
                 "kind": f.kind,
                 "key": f.key,
             }),
-        ));
-    }
-    Ok(findings.len())
+        })
+        .collect();
+    Ok(crate::pane::output::reconcile::reconcile(kinds::STYLIST, rows, |_| true))
 }
 
 /// SENTINEL (CT-P4) — the unified deterministic continuity ledger joins the
@@ -3437,7 +3442,7 @@ fn run_continuity_check(
     cfg: &Config,
     layout: &ProjectLayout,
 ) -> std::result::Result<usize, String> {
-    use crate::pane::output::{Lifetime, Message, Severity, kinds};
+    use crate::pane::output::{Severity, kinds};
 
     let clear = || {
         if let Some(s) = crate::pane::output::active() {
@@ -3458,29 +3463,136 @@ fn run_continuity_check(
     let sel = crate::continuity_intel::engine::selector(&[], &["timeline".to_string()]);
     let findings = crate::continuity_intel::engine::run(store, cfg, layout, &h, &sel);
 
-    clear();
-    for f in &findings {
-        let sev = match f.severity {
-            crate::continuity_intel::Severity::Contradiction => Severity::Warning,
-            _ => Severity::Info,
-        };
-        let mut msg = Message::new(
-            kinds::CONTINUITY,
-            sev,
-            Lifetime::UntilActedOn,
-            serde_json::json!({
+    // 3.27 RS-E — rows keep their state by finding key (the Editorial Pass's
+    // key); the LLM coherence rows are not this emitter's to touch.
+    let rows = findings
+        .iter()
+        .map(|f| crate::pane::output::reconcile::Row {
+            key: continuity_key(&h, f),
+            anchor: f.anchor,
+            anchor_fp: f.anchor.and_then(|p| paragraph_fp(store, p)),
+            severity: match f.severity {
+                crate::continuity_intel::Severity::Contradiction => Severity::Warning,
+                _ => Severity::Info,
+            },
+            metadata: serde_json::json!({
                 "text": format!("[continuity · {}] {}", f.source, f.message),
                 "category": "continuity",
                 "kind": f.kind,
                 "source": f.source,
             }),
-        );
-        if let Some(anchor) = f.anchor {
-            msg = msg.with_source_paragraph(anchor);
+        })
+        .collect();
+    Ok(crate::pane::output::reconcile::reconcile(kinds::CONTINUITY, rows, |m| {
+        m.metadata.get("source").and_then(|v| v.as_str()) != Some("coherence")
+    }))
+}
+
+/// 3.27 RS-E — the FNV-1a hash of a paragraph's text now (what a kept row is
+/// judged against).
+fn paragraph_fp(store: &Store, id: Uuid) -> Option<u64> {
+    store
+        .get_content(id)
+        .ok()
+        .flatten()
+        .map(|b| crate::editorial::text_fp(&String::from_utf8_lossy(&b)))
+}
+
+/// 3.27 RS-E — a continuity finding's key, as the Editorial Pass computes it
+/// (anchored to its paragraph, else its chapter's first).
+fn continuity_key(h: &crate::store::hierarchy::Hierarchy, f: &crate::continuity_intel::ContinuityFinding) -> String {
+    let para = f.anchor.or_else(|| chapter_first_paragraph(h, f.chapter));
+    crate::editorial::from_continuity_finding(f, para).key()
+}
+
+/// The first prose paragraph of the reader's chapter `ord` (1-based, in
+/// `user_book_chapters` order).
+fn chapter_first_paragraph(h: &crate::store::hierarchy::Hierarchy, ord: u32) -> Option<Uuid> {
+    let chapters = h.user_book_chapters();
+    let (cid, _) = chapters.get((ord as usize).checked_sub(1)?)?;
+    h.collect_subtree(*cid)
+        .into_iter()
+        .find(|id| h.get(*id).map(|n| n.kind == NodeKind::Paragraph).unwrap_or(false))
+}
+
+/// 3.27 RS-E — Output rows for readers that map into the Editorial Pass (KEN,
+/// BONDS, CANON): keyed like the pass, anchored to the finding's paragraph.
+fn editorial_rows(
+    store: &Store,
+    label: &str,
+    findings: Vec<crate::editorial::EditorialFinding>,
+) -> Vec<crate::pane::output::reconcile::Row> {
+    use crate::pane::output::Severity;
+    findings
+        .into_iter()
+        .map(|f| crate::pane::output::reconcile::Row {
+            key: f.key(),
+            anchor: f.location.paragraph,
+            anchor_fp: f.location.paragraph.and_then(|p| paragraph_fp(store, p)),
+            severity: match f.severity {
+                crate::editorial::Severity::Info => Severity::Info,
+                _ => Severity::Warning,
+            },
+            metadata: serde_json::json!({
+                "text": format!("[{label} · {}] {}", f.category, f.message),
+                "category": label,
+                "kind": f.category,
+            }),
+        })
+        .collect()
+}
+
+/// 3.27 RS-E — KEN joins the review pass: knowledge breaks as `knowledge`
+/// rows that keep their state.
+fn run_knowledge_check(store: &Store, cfg: &Config, layout: &ProjectLayout) -> std::result::Result<usize, String> {
+    let h = crate::store::hierarchy::Hierarchy::load(store).map_err(|e| e.to_string())?;
+    let Ok(book) = crate::cli::resolve_user_book(&h, None, "knowledge") else { return Ok(0) };
+    let findings: Vec<_> =
+        crate::ken::check::run(layout, &h, cfg, book).iter().map(crate::editorial::from_knowledge_finding).collect();
+    let rows = editorial_rows(store, "knowledge", findings);
+    Ok(crate::pane::output::reconcile::reconcile(crate::pane::output::kinds::KNOWLEDGE, rows, |_| true))
+}
+
+/// 3.27 RS-E — BONDS joins the review pass (gated on `bonds.enabled`).
+fn run_bonds_check(store: &Store, cfg: &Config, layout: &ProjectLayout) -> std::result::Result<usize, String> {
+    let rows = if cfg.bonds.enabled {
+        let h = crate::store::hierarchy::Hierarchy::load(store).map_err(|e| e.to_string())?;
+        match crate::cli::resolve_user_book(&h, None, "bonds") {
+            Ok(book) => editorial_rows(
+                store,
+                "bonds",
+                crate::bonds::check::run(layout, &h, cfg, book).iter().map(crate::editorial::from_bonds_finding).collect(),
+            ),
+            Err(_) => Vec::new(),
         }
-        crate::pane::output::emit(&msg);
-    }
-    Ok(findings.len())
+    } else {
+        Vec::new()
+    };
+    Ok(crate::pane::output::reconcile::reconcile(crate::pane::output::kinds::BONDS, rows, |_| true))
+}
+
+/// 3.27 RS-E — the CANON ledger read against the manuscript joins the review
+/// pass: drifted or missing sources, soft foundations, commitment forks.
+fn run_canon_check(store: &Store, cfg: &Config, layout: &ProjectLayout) -> std::result::Result<usize, String> {
+    let h = crate::store::hierarchy::Hierarchy::load(store).map_err(|e| e.to_string())?;
+    let mut findings: Vec<crate::editorial::EditorialFinding> = store
+        .raw()
+        .canon()
+        .commitment_forks()
+        .unwrap_or_default()
+        .iter()
+        .map(crate::editorial::from_canon_fork)
+        .collect();
+    let (language, _) = crate::prose::resolve_prose_language(None, &cfg.language);
+    let view = crate::cli::canon::ManuscriptView { store, hierarchy: &h };
+    findings.extend(
+        crate::canon::deep::check_all(store.raw().canon(), &view, &language, layout)
+            .unwrap_or_default()
+            .iter()
+            .map(crate::editorial::from_canon_finding),
+    );
+    let rows = editorial_rows(store, "canon", findings);
+    Ok(crate::pane::output::reconcile::reconcile(crate::pane::output::kinds::CANON, rows, |_| true))
 }
 
 /// LECTOR-1 (LR-P6) — the deterministic read-through joins the review pass. Runs
@@ -3495,7 +3607,7 @@ fn run_lector_check(
     layout: &ProjectLayout,
 ) -> std::result::Result<usize, String> {
     use crate::lector::walk;
-    use crate::pane::output::{Lifetime, Message, Severity, kinds};
+    use crate::pane::output::{Severity, kinds};
 
     let clear = || {
         if let Some(s) = crate::pane::output::active() {
@@ -3525,29 +3637,32 @@ fn run_lector_check(
             .find(|id| h.get(*id).map(|n| n.kind == NodeKind::Paragraph).unwrap_or(false))
     };
 
-    clear();
-    for f in &findings {
-        let sev = match f.severity {
-            crate::lector::Severity::Concern => Severity::Warning,
-            _ => Severity::Info,
-        };
-        let mut msg = Message::new(
-            kinds::LECTOR,
-            sev,
-            Lifetime::UntilActedOn,
-            serde_json::json!({
-                "text": format!("[read-through · {}] {}", f.kind, f.message),
-                "category": "lector",
-                "kind": f.kind,
-                "source": f.source,
-            }),
-        );
-        if let Some(anchor) = f.anchor.or_else(|| first_para(f.chapter)) {
-            msg = msg.with_source_paragraph(anchor);
-        }
-        crate::pane::output::emit(&msg);
-    }
-    Ok(findings.len())
+    // 3.27 RS-E — rows keep their state by finding key; the LLM first-read
+    // rows (`source: reader`) are not this emitter's to touch.
+    let rows = findings
+        .iter()
+        .map(|f| {
+            let anchor = f.anchor.or_else(|| first_para(f.chapter));
+            crate::pane::output::reconcile::Row {
+                key: crate::editorial::from_lector_finding(f, anchor).key(),
+                anchor,
+                anchor_fp: anchor.and_then(|p| paragraph_fp(store, p)),
+                severity: match f.severity {
+                    crate::lector::Severity::Concern => Severity::Warning,
+                    _ => Severity::Info,
+                },
+                metadata: serde_json::json!({
+                    "text": format!("[read-through · {}] {}", f.kind, f.message),
+                    "category": "lector",
+                    "kind": f.kind,
+                    "source": f.source,
+                }),
+            }
+        })
+        .collect();
+    Ok(crate::pane::output::reconcile::reconcile(kinds::LECTOR, rows, |m| {
+        m.metadata.get("source").and_then(|v| v.as_str()) != Some("reader")
+    }))
 }
 
 /// RIGOR — the deterministic reasoning-rigor findings over the book of the open
@@ -4196,6 +4311,7 @@ impl App {
             editorial_batch: None,
             editorial_return: None,
             editorial_session_skips: std::collections::BTreeSet::new(),
+            editorial_seen: None,
             bg_job: None,
             fact_check_pending: None,
             fact_check_nav: FactCheckNav::default(),
@@ -8909,6 +9025,20 @@ pub(super) struct EditorialReturn {
     pub kind: Option<crate::editorial::ResponseKind>,
     pub fingerprint: Option<String>,
     pub index: usize,
+    /// 3.27 RS-E — the inbox filters.
+    pub extra: crate::editorial::PassFilters,
+}
+
+/// 3.27 RS-E — step a filter through the distinct `values` (sorted), with
+/// `None` (= all) at both ends of the ring. Pure.
+fn cycle_value(values: impl Iterator<Item = String>, cur: Option<String>, forward: bool) -> Option<String> {
+    let mut ring: Vec<String> = values.collect();
+    ring.sort();
+    ring.dedup();
+    let n = ring.len() + 1;
+    let at = cur.and_then(|c| ring.iter().position(|v| *v == c).map(|i| i + 1)).unwrap_or(0);
+    let next = if forward { (at + 1) % n } else { (at + n - 1) % n };
+    (next > 0).then(|| ring[next - 1].clone())
 }
 
 /// E3 — the cursor index (into the *filtered* view) to restore. Lands on the saved
@@ -8920,7 +9050,7 @@ fn editorial_return_cursor(
 ) -> usize {
     let view: Vec<&crate::editorial::EditorialFinding> = findings
         .iter()
-        .filter(|f| crate::editorial::matches_view(f, r.filter.as_deref(), r.kind))
+        .filter(|f| crate::editorial::matches_pass(f, r.filter.as_deref(), r.kind, &r.extra))
         .collect();
     if let Some(fp) = &r.fingerprint {
         if let Some(pos) = view.iter().position(|f| &f.fingerprint() == fp) {
@@ -15410,21 +15540,44 @@ impl App {
     /// 1.3.6 EDITORIAL-1 P1 — open the Editorial Pass cockpit: the ranked
     /// revision worklist (`inkhaven edit`), walkable + jump-to-location.
     fn open_editorial_pass(&mut self) {
-        match crate::cli::editorial::collect(&self.layout.root, None, None, false) {
+        self.open_editorial_pass_with(None);
+    }
+
+    /// 3.27 RS-E — open the pass, optionally already filtered to one reader
+    /// (the Reader hub's `p`). Judged findings are collected too, hidden by the
+    /// `J` filter until shown.
+    fn open_editorial_pass_with(&mut self, source: Option<String>) {
+        if self.editorial_seen.is_none() {
+            self.editorial_seen = Some(
+                crate::revision::load_last_run_findings(&self.layout.root)
+                    .map(|fs| fs.into_iter().filter_map(|f| f.key).collect()),
+            );
+        }
+        match crate::cli::editorial::collect(&self.layout.root, None, None, true) {
             Ok(mut report) => {
                 // 3.27 RS-B — this pass is the next `--since last-run` baseline
-                // (with its findings, for the RS-D regression report).
+                // (with its findings, for the RS-D regression report — the
+                // open ones, as a plain run records them).
                 let now = crate::revision::current(&self.store, &self.hierarchy, None);
-                if let Err(e) = crate::revision::save_last_run_with(&self.layout.root, &now, Some(&report)) {
+                let open_only = crate::editorial::EditorialReport {
+                    findings: report.findings.iter().filter(|f| !crate::editorial::is_judged(f)).cloned().collect(),
+                    ..report.clone()
+                };
+                if let Err(e) = crate::revision::save_last_run_with(&self.layout.root, &now, Some(&open_only)) {
                     tracing::warn!("editorial pass: could not record the last run: {e}");
                 }
+                if let Some(Some(seen)) = &self.editorial_seen {
+                    crate::editorial::mark_new(&mut report.findings, seen);
+                }
+                report.deferred = report.findings.iter().filter(|f| crate::editorial::is_judged(f)).count();
+                report.returned = report.findings.iter().filter(|f| f.id.triage == Some("returned")).count();
                 // E1 — drop the findings skipped this session (survives reopen).
                 let skipped;
                 (report.findings, skipped) = crate::editorial::drop_session_skips(
                     report.findings,
                     &self.editorial_session_skips,
                 );
-                let n = report.findings.len();
+                let n = report.findings.iter().filter(|f| !crate::editorial::is_judged(f)).count();
                 let deferred = report.deferred;
                 let came_back = report.returned;
                 let stale = report.stale;
@@ -15432,13 +15585,17 @@ impl App {
                 // saved filter + kind and land on the same finding (or the next, if
                 // it was just fixed). A deliberate Esc cleared the return, so a fresh
                 // open falls through to the top.
-                let (filter, kind_filter, cursor) = match &self.editorial_return {
+                let (filter, kind_filter, mut extra, cursor) = match &self.editorial_return {
                     Some(r) => {
                         let cur = editorial_return_cursor(&report.findings, r);
-                        (r.filter.clone(), r.kind, cur)
+                        (r.filter.clone(), r.kind, r.extra.clone(), cur)
                     }
-                    None => (None, None, 0),
+                    None => (None, None, crate::editorial::PassFilters::default(), 0),
                 };
+                if source.is_some() {
+                    extra.source = source;
+                }
+                let new_count = report.findings.iter().filter(|f| f.id.new && !crate::editorial::is_judged(f)).count();
                 let returned = self.editorial_return.is_some();
                 self.modal = Modal::EditorialPass {
                     findings: report.findings,
@@ -15446,6 +15603,7 @@ impl App {
                     scroll: cursor.saturating_sub(4),
                     filter,
                     kind_filter,
+                    extra,
                 };
                 let mut note = if deferred > 0 {
                     format!(" ({deferred} deferred)")
@@ -15458,6 +15616,9 @@ impl App {
                 if came_back > 0 {
                     note.push_str(&format!(" ({came_back} back — paragraph changed)"));
                 }
+                if new_count > 0 {
+                    note.push_str(&format!(" ({new_count} new)"));
+                }
                 if returned {
                     note.push_str(" · ↩ resumed");
                 }
@@ -15465,7 +15626,7 @@ impl App {
                     note.push_str(" · ⚠ may be stale (Ctrl+V Shift+F)");
                 }
                 self.status = format!(
-                    "Editorial Pass · {n} finding(s){note} · ↑↓ · ⏎ jump · f act · F fix-all · [ ] category · r kind · s skip · d defer · Esc"
+                    "Editorial Pass · {n} open{note} · ⏎ jump · f act · d dismiss · i intended · z snooze · n new · g reader · c chapter · J judged · Esc"
                 );
             }
             Err(e) => self.status = format!("edit: {e}"),
@@ -15476,7 +15637,7 @@ impl App {
         // Read everything into locals, then drop the borrow before calling
         // self methods (the established modal pattern).
         let (filtered_len, cursor, cats, target, has_jump, sel_fp, sel_rewrite, sel_decision, sel_brief, batch, return_state) = {
-            let Modal::EditorialPass { findings, cursor, filter, kind_filter, .. } = &self.modal else {
+            let Modal::EditorialPass { findings, cursor, filter, kind_filter, extra, .. } = &self.modal else {
                 return false;
             };
             let kind_filter = *kind_filter;
@@ -15484,7 +15645,7 @@ impl App {
             cats.sort();
             cats.dedup();
             let keep = |f: &&crate::editorial::EditorialFinding| {
-                crate::editorial::matches_view(f, filter.as_deref(), kind_filter)
+                crate::editorial::matches_pass(f, filter.as_deref(), kind_filter, extra)
             };
             let filtered_len = findings.iter().filter(keep).count();
             let sel = findings.iter().filter(keep).nth(*cursor);
@@ -15494,7 +15655,9 @@ impl App {
             let batch = if kind_filter.is_some_and(|k| k != crate::editorial::ResponseKind::Rewrite) {
                 Vec::new()
             } else {
-                crate::editorial::batch_fix_queue(findings, filter.as_deref())
+                let visible: Vec<crate::editorial::EditorialFinding> =
+                    findings.iter().filter(|f| extra.keeps(f)).cloned().collect();
+                crate::editorial::batch_fix_queue(&visible, filter.as_deref())
             };
             (
                 filtered_len,
@@ -15528,6 +15691,7 @@ impl App {
                     kind: kind_filter,
                     fingerprint: sel.map(|f| f.fingerprint()),
                     index: *cursor,
+                    extra: extra.clone(),
                 },
             )
         };
@@ -15560,6 +15724,37 @@ impl App {
                     self.editorial_remove(&fp, true);
                 }
             }
+            // 3.27 RS-E — the inbox: mark intended, snooze a week, reopen a
+            // judged one, and the new / reader / chapter / judged filters.
+            KeyCode::Char('i') => {
+                if let Some(fp) = sel_fp {
+                    self.editorial_judge(&fp, crate::triage::State::Intended);
+                }
+            }
+            KeyCode::Char('z') => {
+                if let Some(fp) = sel_fp {
+                    self.editorial_judge(&fp, crate::triage::State::Snoozed);
+                }
+            }
+            KeyCode::Char('u') => {
+                if let Some(fp) = sel_fp {
+                    self.editorial_reopen(&fp);
+                }
+            }
+            KeyCode::Char('n') => self.edit_pass_filters(|x, _| x.new_only = !x.new_only),
+            KeyCode::Char('J') => self.edit_pass_filters(|x, _| x.show_judged = !x.show_judged),
+            KeyCode::Char('g') => self.edit_pass_filters(|x, fs| {
+                x.source = cycle_value(fs.iter().map(|f| f.source.to_string()), x.source.take(), true)
+            }),
+            KeyCode::Char('G') => self.edit_pass_filters(|x, fs| {
+                x.source = cycle_value(fs.iter().map(|f| f.source.to_string()), x.source.take(), false)
+            }),
+            KeyCode::Char('c') => self.edit_pass_filters(|x, fs| {
+                x.chapter = cycle_value(fs.iter().filter_map(|f| f.location.chapter.clone()), x.chapter.take(), true)
+            }),
+            KeyCode::Char('C') => self.edit_pass_filters(|x, fs| {
+                x.chapter = cycle_value(fs.iter().filter_map(|f| f.location.chapter.clone()), x.chapter.take(), false)
+            }),
             // clear all deferrals + reload.
             KeyCode::Char('D') => self.editorial_clear_deferred(),
             // AI rewrite-in-place: open the paragraph, stream a fix → diff.
@@ -15777,12 +15972,19 @@ impl App {
             // hidden (until restart).
             self.editorial_session_skips.insert(fingerprint.to_string());
         }
-        if let Modal::EditorialPass { findings, cursor, filter, kind_filter, .. } = &mut self.modal {
-            findings.retain(|f| f.fingerprint() != fingerprint);
+        if let Modal::EditorialPass { findings, cursor, filter, kind_filter, extra, .. } = &mut self.modal {
+            if persist {
+                // 3.27 RS-E — judged findings stay in the list (shown by `J`).
+                for f in findings.iter_mut().filter(|f| f.fingerprint() == fingerprint) {
+                    f.id.triage = Some("dismissed");
+                }
+            } else {
+                findings.retain(|f| f.fingerprint() != fingerprint);
+            }
             let kf = *kind_filter;
             let flen = findings
                 .iter()
-                .filter(|f| crate::editorial::matches_view(f, filter.as_deref(), kf))
+                .filter(|f| crate::editorial::matches_pass(f, filter.as_deref(), kf, extra))
                 .count();
             *cursor = (*cursor).min(flen.saturating_sub(1));
         }
@@ -15791,6 +15993,96 @@ impl App {
         } else {
             "skipped (this session)".into()
         };
+    }
+
+    /// 3.27 RS-E — judge the selected finding intended or snoozed. It stays
+    /// in the list, labelled, and drops out of the view unless `J` shows judged.
+    fn editorial_judge(&mut self, fingerprint: &str, state: crate::triage::State) {
+        let found = match &self.modal {
+            Modal::EditorialPass { findings, .. } => findings.iter().find(|f| f.fingerprint() == fingerprint).cloned(),
+            _ => None,
+        };
+        let Some(f) = found else {
+            self.status = "edit: that finding is no longer in the list".into();
+            return;
+        };
+        let judged = crate::triage::TriageStore::open(&self.layout.root).and_then(|t| match state {
+            crate::triage::State::Snoozed => t.snooze(&f, crate::triage::SNOOZE_DAYS, None).map(|_| ()),
+            s => t.judge(&f, s, None),
+        });
+        if let Err(e) = judged {
+            self.status = format!("edit: {e}");
+            return;
+        }
+        self.retag_pass_finding(fingerprint, Some(state.as_str()));
+        self.status = match state {
+            crate::triage::State::Intended => "marked intended — hidden while its paragraph reads the same".into(),
+            crate::triage::State::Snoozed => format!(
+                "snoozed for {} days (or until its paragraph changes)",
+                crate::triage::SNOOZE_DAYS
+            ),
+            crate::triage::State::Dismissed => "dismissed — hidden until its paragraph changes".into(),
+        };
+    }
+
+    /// 3.27 RS-E — forget the selected finding's judgement (it is open again).
+    fn editorial_reopen(&mut self, fingerprint: &str) {
+        let key = match &self.modal {
+            Modal::EditorialPass { findings, .. } => findings
+                .iter()
+                .find(|f| f.fingerprint() == fingerprint)
+                .map(|f| if f.id.key.is_empty() { f.key() } else { f.id.key.clone() }),
+            _ => None,
+        };
+        let Some(key) = key else { return };
+        match crate::triage::TriageStore::open(&self.layout.root).and_then(|t| t.reopen(&key)) {
+            Ok(true) => {
+                self.retag_pass_finding(fingerprint, None);
+                self.status = "reopened".into();
+            }
+            Ok(false) => self.status = "edit: that finding is not judged".into(),
+            Err(e) => self.status = format!("edit: {e}"),
+        }
+    }
+
+    /// Set one finding's triage label in the open pass and keep the cursor in
+    /// the (possibly shorter) view.
+    fn retag_pass_finding(&mut self, fingerprint: &str, state: Option<&'static str>) {
+        if let Modal::EditorialPass { findings, cursor, filter, kind_filter, extra, .. } = &mut self.modal {
+            for f in findings.iter_mut().filter(|f| f.fingerprint() == fingerprint) {
+                f.id.triage = state;
+            }
+            let kf = *kind_filter;
+            let flen = findings
+                .iter()
+                .filter(|f| crate::editorial::matches_pass(f, filter.as_deref(), kf, extra))
+                .count();
+            *cursor = (*cursor).min(flen.saturating_sub(1));
+        }
+    }
+
+    /// 3.27 RS-E — change the inbox filters (reset the cursor) and say what is
+    /// shown.
+    fn edit_pass_filters(
+        &mut self,
+        change: impl FnOnce(&mut crate::editorial::PassFilters, &[crate::editorial::EditorialFinding]),
+    ) {
+        if let Modal::EditorialPass { findings, cursor, scroll, extra, filter, kind_filter } = &mut self.modal {
+            change(extra, findings);
+            *cursor = 0;
+            *scroll = 0;
+            let kf = *kind_filter;
+            let n = findings
+                .iter()
+                .filter(|f| crate::editorial::matches_pass(f, filter.as_deref(), kf, extra))
+                .count();
+            let what = extra.describe();
+            self.status = if what.is_empty() {
+                format!("Editorial Pass · {n} shown · all readers, all chapters")
+            } else {
+                format!("Editorial Pass · {n} shown · {what}")
+            };
+        }
     }
 
     fn editorial_clear_deferred(&mut self) {
@@ -17966,6 +18258,12 @@ impl App {
         // sequel arrhythmia); the synthetic first-read stays explicit.
         let lc = run_lector_check(&self.store, &self.cfg, &self.layout).unwrap_or(0);
 
+        // 3.27 RS-E — KEN, BONDS and the CANON ledger join the pass; like the
+        // readers above, their rows keep their state by finding key.
+        let kn = run_knowledge_check(&self.store, &self.cfg, &self.layout).unwrap_or(0);
+        let bd = run_bonds_check(&self.store, &self.cfg, &self.layout).unwrap_or(0);
+        let cn = run_canon_check(&self.store, &self.cfg, &self.layout).unwrap_or(0);
+
         // Reflect the instant findings in the tree report-card immediately.
         self.refresh_tree_badges();
 
@@ -17976,7 +18274,7 @@ impl App {
         // seconds later (and re-badge the tree on completion).
         let editor_spawned = self.maybe_spawn_check_editor();
 
-        let total = fact + soc + tl + dlg + uto + chr + theo + myth + rigor + orc + sty + ct + lc;
+        let total = fact + soc + tl + dlg + uto + chr + theo + myth + rigor + orc + sty + ct + lc + kn + bd + cn;
         if total == 0 && !editor_spawned {
             self.status = if checked == 0 {
                 "review pass: clean (no open paragraph; timeline + dialogue + utopia + character + theologian + myth included)".into()
@@ -17995,7 +18293,7 @@ impl App {
             format!("review pass: instant checks clean{editor_note}")
         } else {
             format!(
-                "review pass: {total} finding(s) — fact {fact} · socrates {soc} · timeline {tl} · dialogue {dlg} · utopia {uto} · character {chr} · theologian {theo} · myth {myth} · oracle {orc} · stylist {sty} · continuity {ct} · read-through {lc}{editor_note} → Output (^B Tab)"
+                "review pass: {total} finding(s) — fact {fact} · socrates {soc} · timeline {tl} · dialogue {dlg} · utopia {uto} · character {chr} · theologian {theo} · myth {myth} · oracle {orc} · stylist {sty} · continuity {ct} · read-through {lc} · knowledge {kn} · bonds {bd} · canon {cn}{editor_note} → Output (^B Tab)"
             )
         };
     }
@@ -19389,26 +19687,45 @@ impl App {
         ];
         let mut rows: Vec<String> = Vec::new();
         let mut actions: Vec<Action> = Vec::new();
+        let mut sources: Vec<Option<String>> = Vec::new();
+        let have_seen = matches!(self.editorial_seen, Some(Some(_)));
         for (label, source, action) in readers {
-            let count = match source.map(|s| counts.get(s).copied().unwrap_or(0)) {
-                Some(n) if n > 0 => n.to_string(),
-                _ => "\u{b7}".to_string(),
+            // 3.27 RS-E — open findings, and how many are new since the last run.
+            let (open, new) = source.and_then(|s| counts.get(s).copied()).unwrap_or((0, 0));
+            let cell = match source {
+                Some(_) if open > 0 && have_seen && new > 0 => format!("{open:>4} open \u{b7} {new} new"),
+                Some(_) if open > 0 => format!("{open:>4} open"),
+                _ => format!("{:>4}", "\u{b7}"),
             };
-            rows.push(format!("{label:<26} {count:>4}"));
+            rows.push(format!("{label:<26} {cell}"));
             actions.push(action);
+            sources.push(source.map(String::from));
         }
-        self.status = "reader hub \u{b7} \u{2191}\u{2193} \u{b7} Enter open \u{b7} Esc".into();
-        self.modal = Modal::ReaderHub { rows, actions, cursor: 0 };
+        self.status = "reader hub \u{b7} \u{2191}\u{2193} \u{b7} Enter open \u{b7} p its findings in the Editorial Pass \u{b7} Esc".into();
+        self.modal = Modal::ReaderHub { rows, actions, sources, cursor: 0 };
     }
 
     /// Count the unified worklist findings by `source` for the reader-hub counts.
     /// Deterministic readers only (via `collect`); an empty map on any error — the
     /// hub still lists every reader as a launcher.
-    fn reader_hub_counts(&self) -> std::collections::BTreeMap<String, usize> {
+    fn reader_hub_counts(&mut self) -> std::collections::BTreeMap<String, (usize, usize)> {
+        if self.editorial_seen.is_none() {
+            self.editorial_seen = Some(
+                crate::revision::load_last_run_findings(&self.layout.root)
+                    .map(|fs| fs.into_iter().filter_map(|f| f.key).collect()),
+            );
+        }
         let mut counts = std::collections::BTreeMap::new();
-        if let Ok(report) = crate::cli::editorial::collect(&self.layout.root, None, None, false) {
+        if let Ok(mut report) = crate::cli::editorial::collect(&self.layout.root, None, None, false) {
+            if let Some(Some(seen)) = &self.editorial_seen {
+                crate::editorial::mark_new(&mut report.findings, seen);
+            }
             for f in &report.findings {
-                *counts.entry(f.source.to_string()).or_insert(0) += 1;
+                let e: &mut (usize, usize) = counts.entry(f.source.to_string()).or_insert((0, 0));
+                e.0 += 1;
+                if f.id.new {
+                    e.1 += 1;
+                }
             }
         }
         counts
@@ -19438,6 +19755,20 @@ impl App {
                 // Opening the reader replaces this modal with the reader's own.
                 if let Some(action) = action {
                     self.run_action(action);
+                }
+            }
+            // 3.27 RS-E — this reader's findings in the Editorial Pass (the inbox).
+            KeyCode::Char('p') | KeyCode::Char('P') => {
+                let source = match &self.modal {
+                    Modal::ReaderHub { sources, cursor, .. } => sources.get(*cursor).cloned().flatten(),
+                    _ => None,
+                };
+                match source {
+                    Some(src) => {
+                        self.editorial_return = None;
+                        self.open_editorial_pass_with(Some(src));
+                    }
+                    None => self.status = "reader hub: this reader keeps its own view (Enter opens it)".into(),
                 }
             }
             _ => {}
@@ -20382,11 +20713,16 @@ impl App {
             return;
         }
 
-        // Clear this paragraph's prior continuity findings (re-emitted below).
+        // Clear this paragraph's prior on-save rows (re-posted below). 3.27
+        // RS-E — only the ambient ones: a review-pass row the author dismissed
+        // keeps its state.
         if let Some(s) = crate::pane::output::active() {
-            if let Ok(msgs) = s.by_kind(kinds::CONTINUITY) {
-                for m in msgs.iter().filter(|m| m.source_paragraph_id == Some(para_id)) {
-                    let _ = s.dismiss(m.id);
+            if let Ok(msgs) = s.all_of_kind(kinds::CONTINUITY) {
+                for m in msgs.iter().filter(|m| {
+                    m.source_paragraph_id == Some(para_id)
+                        && m.metadata.get("ambient").and_then(|v| v.as_bool()) == Some(true)
+                }) {
+                    let _ = s.delete(m.id);
                 }
             }
         }
@@ -20403,6 +20739,12 @@ impl App {
             &scope,
         );
         for f in &findings {
+            // 3.27 RS-E — the review pass already has a row for this finding
+            // (perhaps one the author dismissed): don't post a second.
+            let key = continuity_key(&self.hierarchy, f);
+            if crate::pane::output::reconcile::has_key(kinds::CONTINUITY, &key) {
+                continue;
+            }
             let sev = match f.severity {
                 crate::continuity_intel::Severity::Contradiction => Severity::Warning,
                 _ => Severity::Info,
@@ -20417,6 +20759,7 @@ impl App {
                     "kind": f.kind,
                     "source": f.source,
                     "ambient": true,
+                    "finding_key": key,
                 }),
             )
             .with_source_paragraph(para_id);
@@ -35476,7 +35819,7 @@ mod tests_editorial_return {
     fn cursor_lands_on_saved_finding_when_present() {
         let (a, b, c) = (finding("echo", "a"), finding("echo", "b"), finding("echo", "c"));
         let findings = vec![a, b.clone(), c];
-        let r = EditorialReturn { filter: None, kind: None, fingerprint: Some(b.fingerprint()), index: 1 };
+        let r = EditorialReturn { filter: None, kind: None, fingerprint: Some(b.fingerprint()), index: 1, extra: Default::default() };
         assert_eq!(editorial_return_cursor(&findings, &r), 1);
     }
 
@@ -35485,7 +35828,7 @@ mod tests_editorial_return {
         // b was fixed and is gone; the saved index now points at what was "next".
         let (a, b, c) = (finding("echo", "a"), finding("echo", "b"), finding("echo", "c"));
         let remaining = vec![a, c];
-        let r = EditorialReturn { filter: None, kind: None, fingerprint: Some(b.fingerprint()), index: 1 };
+        let r = EditorialReturn { filter: None, kind: None, fingerprint: Some(b.fingerprint()), index: 1, extra: Default::default() };
         assert_eq!(editorial_return_cursor(&remaining, &r), 1, "clamped to the item now at idx 1");
         // Empty view clamps to 0.
         let empty: Vec<EditorialFinding> = Vec::new();
@@ -35502,6 +35845,7 @@ mod tests_editorial_return {
             kind: Some(crate::editorial::ResponseKind::Decision),
             fingerprint: Some(decision.fingerprint()),
             index: 0,
+            extra: Default::default(),
         };
         // Only the decision is in view → index 0.
         assert_eq!(editorial_return_cursor(&findings, &r), 0);

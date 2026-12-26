@@ -240,11 +240,16 @@ pub fn collect_since(
     // Hide judged findings (1.3.6 P2; 3.27 RS-A triage) unless explicitly
     // included. A judgement holds while its anchor paragraph reads the same.
     let mut split = crate::triage::Split::default();
-    if !include_deferred {
-        match crate::triage::TriageStore::load(&layout.root) {
-            Ok(t) => split = t.partition(&mut raw),
-            Err(e) => tracing::warn!("findings triage unreadable, showing everything: {e}"),
+    match crate::triage::TriageStore::load(&layout.root) {
+        Ok(t) => {
+            // 3.27 RS-E — every finding carries its triage state, so a view that
+            // shows judged findings can label them.
+            t.annotate(&mut raw);
+            if !include_deferred {
+                split = t.partition(&mut raw);
+            }
         }
+        Err(e) => tracing::warn!("findings triage unreadable, showing everything: {e}"),
     }
 
     let mut report = editorial::aggregate(raw);
@@ -559,7 +564,21 @@ pub fn run(
         }
         deep_refresh(project, provider);
     }
-    let report = collect_since(project, book_name, only.as_deref(), show_deferred, delta.as_ref())?;
+    let mut report = collect_since(project, book_name, only.as_deref(), show_deferred, delta.as_ref())?;
+    // 3.27 RS-E — a finding is new when the baseline's record (the `--since`
+    // point, else the previous run) did not have it. Read before this run
+    // replaces the last-run record.
+    let seen = match since {
+        Some(_) => {
+            let baseline = super::changes::resolve_baseline(project, since, book_name)?;
+            crate::revision::report::recorded_keys(project, &baseline, book_name)?
+        }
+        None => crate::revision::load_last_run_findings(project)
+            .map(|fs| fs.into_iter().filter_map(|f| f.key).collect()),
+    };
+    if let Some(seen) = &seen {
+        editorial::mark_new(&mut report.findings, seen);
+    }
     // 3.27 RS-B — this run is the next `--since last-run` baseline.
     if let Ok(now) = crate::revision::current_for_project(project, None) {
         if let Err(e) = crate::revision::save_last_run_with(project, &now, (delta.is_none() && only.is_none() && !show_deferred).then_some(&report)) {
@@ -640,8 +659,16 @@ fn render(report: &editorial::EditorialReport) {
         println!("⚠ some AI findings (facts / drift) predate the latest edits — re-run `inkhaven edit --deep`\n");
     }
     for f in &report.findings {
+        // 3.27 RS-E — the new badge and, with --show-deferred, the triage state.
+        let mut badge = String::new();
+        if f.id.new {
+            badge.push_str("new · ");
+        }
+        if let Some(t) = f.id.triage {
+            badge.push_str(&format!("{t} · "));
+        }
         println!(
-            "  {} {:<10} {:<14} {}",
+            "  {} {:<10} {:<14} {badge}{}",
             f.severity.icon(),
             f.category,
             truncate(&f.location.label(), 14),

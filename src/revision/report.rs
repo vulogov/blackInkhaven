@@ -398,6 +398,16 @@ fn recorded(project: &Path, baseline: &Baseline, book_name: Option<&str>) -> cra
     }
 }
 
+/// 3.27 RS-E — the finding keys recorded at a baseline (`None` when nothing
+/// was recorded there), for the Editorial Pass's *new* badge.
+pub fn recorded_keys(
+    project: &Path,
+    baseline: &Baseline,
+    book_name: Option<&str>,
+) -> crate::error::Result<Option<HashSet<String>>> {
+    Ok(recorded(project, baseline, book_name)?.map(|r| r.findings.into_iter().filter_map(|f| f.key).collect()))
+}
+
 /// Build the report for a project.
 pub fn build(project: &Path, baseline: &Baseline, book_name: Option<&str>) -> crate::error::Result<Report> {
     let (_, now_findings) = crate::chronicle::capture(project, book_name)?;

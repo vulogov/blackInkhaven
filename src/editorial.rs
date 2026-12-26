@@ -126,6 +126,13 @@ pub struct FindingId {
     pub key: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub anchor_fp: Option<u64>,
+    /// 3.27 RS-E — the triage state (`dismissed` | `intended` | `snoozed` |
+    /// `returned`), set when judged findings are shown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub triage: Option<&'static str>,
+    /// 3.27 RS-E — first seen since the last run (or the `--since` baseline).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub new: bool,
 }
 
 /// 3.27 RS-A — a stable fingerprint of a passage: FNV-1a over its trimmed
@@ -534,6 +541,68 @@ impl Dismissed {
 /// (key handler, cursor recount, render). Pure.
 pub fn matches_view(f: &EditorialFinding, category: Option<&str>, kind: Option<ResponseKind>) -> bool {
     category.is_none_or(|c| f.category == c) && kind.is_none_or(|k| f.response() == k)
+}
+
+/// 3.27 RS-E — the Editorial Pass's inbox filters, AND-ed with the category
+/// and response-kind filters: one reader (`source`), one chapter (its location
+/// label), only new findings, and whether judged findings are shown (labelled
+/// with their state) or hidden.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PassFilters {
+    pub source: Option<String>,
+    pub chapter: Option<String>,
+    pub new_only: bool,
+    pub show_judged: bool,
+}
+
+/// Is this finding hidden by a judgement that still holds?
+pub fn is_judged(f: &EditorialFinding) -> bool {
+    matches!(f.id.triage, Some("dismissed" | "intended" | "snoozed"))
+}
+
+impl PassFilters {
+    pub fn keeps(&self, f: &EditorialFinding) -> bool {
+        self.source.as_deref().is_none_or(|s| f.source == s)
+            && self.chapter.as_deref().is_none_or(|c| f.location.chapter.as_deref() == Some(c))
+            && (!self.new_only || f.id.new)
+            && (self.show_judged || !is_judged(f))
+    }
+
+    /// A short description of the active inbox filters (empty when none).
+    pub fn describe(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some(s) = &self.source {
+            parts.push(format!("reader {s}"));
+        }
+        if let Some(c) = &self.chapter {
+            parts.push(format!("chapter {c}"));
+        }
+        if self.new_only {
+            parts.push("new only".to_string());
+        }
+        if self.show_judged {
+            parts.push("judged shown".to_string());
+        }
+        parts.join(" · ")
+    }
+}
+
+/// [`matches_view`] plus the inbox filters.
+pub fn matches_pass(
+    f: &EditorialFinding,
+    category: Option<&str>,
+    kind: Option<ResponseKind>,
+    extra: &PassFilters,
+) -> bool {
+    matches_view(f, category, kind) && extra.keeps(f)
+}
+
+/// 3.27 RS-E — mark the findings whose key is not in `seen` as new. Pure.
+pub fn mark_new(findings: &mut [EditorialFinding], seen: &std::collections::HashSet<String>) {
+    for f in findings.iter_mut() {
+        let key = if f.id.key.is_empty() { f.key() } else { f.id.key.clone() };
+        f.id.new = !seen.contains(&key);
+    }
 }
 
 /// 3.3.0 E1 — drop the findings whose fingerprint was **skipped** this session,
