@@ -133,6 +133,10 @@ pub struct FindingId {
     /// 3.27 RS-E — first seen since the last run (or the `--since` baseline).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub new: bool,
+    /// 3.27 RS-F — the CANON decision linked to this finding, as the pass
+    /// shows it (`intended — canon: <gist>`, `canon (drafted): <gist>`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub canon: Option<String>,
 }
 
 /// 3.27 RS-A — a stable fingerprint of a passage: FNV-1a over its trimmed

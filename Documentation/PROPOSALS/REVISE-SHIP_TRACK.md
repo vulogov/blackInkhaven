@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | **Proposed 2026-12-24 for 3.27.0** · phases RS-A … RS-M in three strands · decisions D1–D10 **confirmed 2026-12-24 as proposed** · RS-A, RS-B built 2026-12-24 · RS-C … RS-E, RS-G, RS-K built 2026-12-25/26 · RS-M, RS-L built 2026-12-26 · RS-H, RS-I built 2026-12-27 |
+| **Status** | **Proposed 2026-12-24 for 3.27.0** · phases RS-A … RS-M in three strands · decisions D1–D10 **confirmed 2026-12-24 as proposed** · RS-A, RS-B built 2026-12-24 · RS-C … RS-E, RS-G, RS-K built 2026-12-25/26 · RS-M, RS-L built 2026-12-26 · RS-H, RS-I, RS-F built 2026-12-27 |
 | **Builds on** | The reader family and the Editorial Pass (SENTINEL, KEN, BONDS, LECTOR, CHORUS/Inner Stylist, CANON reader; `cli::editorial::collect`), CHRONICLE (milestones), CANON (decision ledger), INTENT (`intent::consult_raw`), the Output pane, LANG-PROSE (`#lang` spans, hover card, prosody, eras), the HTML Language appendix (TDOC-4.4), Sources/`sources.bib`, RESRCH-ANSWER (fact card, endnotes, `/drift`, `/anachronism`, `--check`), RESRCH-READ (Zotero, `/claims`, open-access metadata) |
 | **Theme** | Three things Inkhaven knows stop at the edge of the tool. **The readers do not know what changed.** Every run re-reads the whole book, findings have no stable identity, a dismissed finding returns when its wording moves, and nothing can say "this revision broke these three things". **The conlang does not reach the reader.** A `#lang` span keeps its language tag but loses its font in EPUB and HTML, never carries a gloss or pronunciation, leaks as raw markup into the Shunn manuscript, and the Language appendix is HTML-only and lists the whole dictionary. **Research does not reach the reader either.** EPUB has no citations at all, citation style is a Typst-only setting, nothing checks whether a cited paper was retracted, and the editor itself shows only Typst errors in its gutter. REVISE-SHIP makes the readers revision-aware, and makes the conlang and the research ship with the book in every format. |
 | **New runtime crates** | **None downloaded.** `hayagriva` (0.9.1) is already compiled in through `typst-library`; RS-K makes it a direct, pinned dependency at the same version. Everything else reuses existing modules. Network: one new use of an API Inkhaven already calls (OpenAlex, RS-L); a second host only if D8 chooses it. |
@@ -223,7 +223,7 @@
   the pass already has. Theologian, rigor and the other review-pass kinds still
   re-post.
 
-#### RS-F — Intended findings become CANON decisions
+#### RS-F — Intended findings become CANON decisions — **built**
 - **Mark intended → offer a decision.** Marking a finding intended (for example a deliberate
   contradiction or an unreliable narrator's lie) offers a CANON decision pre-filled with the
   anchor node, a gist from the finding and the finding key as a ground. It is offered, not
@@ -232,6 +232,14 @@
   a finding whose key is grounded by a **Committed** or **Canonical** decision. A Floated or
   Drafted decision only annotates the finding. **Retconning** the decision reopens the
   finding. The suppression reason shows in the pass (`intended — canon: <gist>`).
+- *As built:* a decision can ground only on decisions, so the finding key travels in a
+  sidecar, `.inkhaven/canon-findings.json` (key → decision uid and gist), like the CANON deep
+  sidecar. `canon::intended::consult` is the pure predicate; `collect` consults the ledger
+  before triage loads (so a retcon's reopen is seen in the same run) and applies the outcome
+  after it. The offer is a TUI prompt after `i` (gist pre-filled `Intended: <message>`, kind
+  from the category, level drafted by default) and `inkhaven triage canon <key>`; `triage
+  intend` prints that line. A committed decision outlives an edit of the paragraph, which an
+  intended judgement alone does not.
 
 ### Strand 2 — The conlang ships with the book
 

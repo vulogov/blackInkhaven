@@ -50,6 +50,9 @@ pub fn collect_since(
     layout.require_initialized()?;
 
     let mut raw: Vec<EditorialFinding> = Vec::new();
+    // 3.27 RS-F — what the CANON ledger says about the findings linked to a
+    // decision (filled once the keys are stamped, applied after triage).
+    let mut canon_outcomes: std::collections::HashMap<String, crate::canon::intended::Consult> = Default::default();
 
     // 1) doctor's editorial classes — the default scan (deterministic) plus
     //    the opt-in unresolved-tension class (reads the tension ledger).
@@ -240,6 +243,9 @@ pub fn collect_since(
                 if let Some(d) = delta {
                     raw.retain(|f| d.keeps_editorial(f, &h));
                 }
+                // 3.27 RS-F — consult the ledger before triage loads: a
+                // retconned decision reopens its finding's judgement here.
+                canon_outcomes = crate::canon::intended::consult_run(&layout.root, store.raw().canon(), &raw);
             }
         }
     }
@@ -266,6 +272,10 @@ pub fn collect_since(
         }
         Err(e) => tracing::warn!("findings triage unreadable, showing everything: {e}"),
     }
+    // 3.27 RS-F — a Committed / Canonical decision hides its finding (labelled
+    // `intended — canon: …` when judged findings are shown); a softer one
+    // only annotates it.
+    split.hidden += crate::canon::intended::apply(&canon_outcomes, &mut raw, include_deferred);
 
     let mut report = editorial::aggregate(raw);
     report.deferred = split.hidden;
@@ -679,8 +689,11 @@ fn render(report: &editorial::EditorialReport) {
         if f.id.new {
             badge.push_str("new · ");
         }
-        if let Some(t) = f.id.triage {
-            badge.push_str(&format!("{t} · "));
+        match (&f.id.canon, f.id.triage) {
+            // 3.27 RS-F — the CANON decision replaces the bare state.
+            (Some(c), _) => badge.push_str(&format!("{c} · ")),
+            (None, Some(t)) => badge.push_str(&format!("{t} · ")),
+            (None, None) => {}
         }
         println!(
             "  {} {:<10} {:<14} {badge}{}",

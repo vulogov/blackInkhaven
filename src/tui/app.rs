@@ -16042,6 +16042,12 @@ impl App {
             return;
         }
         self.retag_pass_finding(fingerprint, Some(state.as_str()));
+        // 3.27 RS-F — intended offers a CANON decision (offered, never
+        // recorded silently: Esc skips it).
+        if state == crate::triage::State::Intended {
+            self.open_canon_offer(f);
+            return;
+        }
         self.status = match state {
             crate::triage::State::Intended => "marked intended — hidden while its paragraph reads the same".into(),
             crate::triage::State::Snoozed => format!(
@@ -16050,6 +16056,79 @@ impl App {
             ),
             crate::triage::State::Dismissed => "dismissed — hidden until its paragraph changes".into(),
         };
+    }
+
+    /// 3.27 RS-F — open the CANON offer for a finding just marked intended.
+    fn open_canon_offer(&mut self, finding: crate::editorial::EditorialFinding) {
+        let back = std::mem::replace(&mut self.modal, Modal::None);
+        let gist = crate::canon::intended::gist_for(&finding);
+        let kind = crate::canon::intended::kind_for(&finding);
+        self.modal = Modal::CanonOffer { finding, gist, kind, level: smysl::Commitment::Drafted, back: Box::new(back) };
+        self.status = "marked intended — record it as a CANON decision? Enter record · Esc skip".into();
+    }
+
+    /// 3.27 RS-F — the CANON offer's keys.
+    fn canon_offer_handle_key(&mut self, key: KeyEvent) {
+        const LEVELS: [smysl::Commitment; 4] = [
+            smysl::Commitment::Floated,
+            smysl::Commitment::Drafted,
+            smysl::Commitment::Committed,
+            smysl::Commitment::Canonical,
+        ];
+        let Modal::CanonOffer { gist, kind, level, .. } = &mut self.modal else { return };
+        match key.code {
+            KeyCode::Esc => {
+                self.close_canon_offer();
+                self.status = "marked intended — no CANON decision recorded".into();
+            }
+            KeyCode::Tab => *kind = crate::canon::intended::next_kind(*kind),
+            KeyCode::Up | KeyCode::Down => {
+                let i = LEVELS.iter().position(|l| l == level).unwrap_or(1);
+                let n = LEVELS.len();
+                *level = LEVELS[if key.code == KeyCode::Up { (i + n - 1) % n } else { (i + 1) % n }];
+            }
+            KeyCode::Backspace => {
+                gist.pop();
+            }
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => gist.push(c),
+            KeyCode::Enter => {
+                if gist.trim().is_empty() {
+                    self.status = "canon: type the decision first (or Esc to skip)".into();
+                    return;
+                }
+                let Modal::CanonOffer { finding, gist, kind, level, .. } = &self.modal else { return };
+                let (finding, gist, kind, level) = (finding.clone(), gist.clone(), *kind, *level);
+                let recorded =
+                    crate::canon::intended::record(&self.layout.root, self.store.raw().canon(), &finding, &gist, kind, level);
+                self.close_canon_offer();
+                match recorded {
+                    Ok(uid) => {
+                        let fp = finding.fingerprint();
+                        let label = crate::canon::intended::consult(Some(level), &gist).label();
+                        if let Modal::EditorialPass { findings, .. } = &mut self.modal {
+                            if let Some(f) = findings.iter_mut().find(|f| f.fingerprint() == fp) {
+                                f.id.canon = Some(label);
+                            }
+                        }
+                        let effect = if matches!(level, smysl::Commitment::Committed | smysl::Commitment::Canonical) {
+                            "the readers will not report it again"
+                        } else {
+                            "commit it to stop the readers reporting it"
+                        };
+                        self.status = format!("canon: recorded {} ({level}) — {effect}", uid.short());
+                    }
+                    Err(e) => self.status = format!("canon: {e}"),
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Restore the pass the offer was opened from.
+    fn close_canon_offer(&mut self) {
+        if let Modal::CanonOffer { back, .. } = std::mem::replace(&mut self.modal, Modal::None) {
+            self.modal = *back;
+        }
     }
 
     /// 3.27 RS-E — forget the selected finding's judgement (it is open again).
@@ -30756,6 +30835,10 @@ impl App {
         }
         if matches!(self.modal, Modal::RevisionDecision { .. }) {
             self.revision_decision_handle_key(key);
+            return Ok(false);
+        }
+        if matches!(self.modal, Modal::CanonOffer { .. }) {
+            self.canon_offer_handle_key(key);
             return Ok(false);
         }
         if matches!(self.modal, Modal::StoryBible { .. }) {

@@ -5711,8 +5711,11 @@ impl super::super::App {
             if fnd.id.new {
                 badge.push_str("● new ");
             }
-            if let Some(t) = fnd.id.triage {
-                badge.push_str(&format!("[{t}] "));
+            match (&fnd.id.canon, fnd.id.triage) {
+                // 3.27 RS-F — the CANON decision replaces the bare state.
+                (Some(c), _) => badge.push_str(&format!("[{c}] ")),
+                (None, Some(t)) => badge.push_str(&format!("[{t}] ")),
+                (None, None) => {}
             }
             let row = format!(
                 "{} {} {:<10} {:<12} {badge}{}",
@@ -7148,6 +7151,53 @@ impl super::super::App {
                 " the AI applies YOUR decision · Enter reconcile · Esc cancel",
                 dim,
             ))),
+            footer,
+        );
+    }
+
+    /// 3.27 RS-F — the CANON decision offered after marking a finding intended.
+    pub(in crate::tui::app) fn draw_canon_offer_modal(&self, f: &mut ratatui::Frame, area: Rect) {
+        let Modal::CanonOffer { finding, gist, kind, level, .. } = &self.modal else {
+            return;
+        };
+        let width = area.width.saturating_sub(6).clamp(52, 92);
+        let height = 13u16.min(area.height.saturating_sub(2));
+        let x = area.x + (area.width.saturating_sub(width)) / 2;
+        let y = area.y + (area.height.saturating_sub(height)) / 2;
+        let rect = Rect { x, y, width, height }.intersection(area);
+        f.render_widget(ratatui::widgets::Clear, rect);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .title(" Intended — record a CANON decision? ")
+            .border_style(Style::default().fg(self.theme.modal_border).add_modifier(Modifier::BOLD))
+            .style(Style::default().bg(self.theme.modal_bg).fg(self.theme.modal_fg));
+        let inner = block.inner(rect);
+        f.render_widget(block, rect);
+        let dim = Style::default().add_modifier(Modifier::DIM);
+        let head = Style::default().fg(self.theme.modal_border).add_modifier(Modifier::BOLD);
+        let w = inner.width.saturating_sub(4) as usize;
+        let suppress = matches!(level, smysl::Commitment::Committed | smysl::Commitment::Canonical);
+        let lines: Vec<Line> = vec![
+            Line::from(Span::styled(truncate_to(&format!("{} · {}", finding.category, finding.message), w + 2), dim)),
+            Line::from(""),
+            Line::from(Span::styled("The decision (what the author meant):", head)),
+            Line::from(vec![Span::styled("› ", head), Span::raw(truncate_to(gist, w)), Span::styled("▏", head)]),
+            Line::from(""),
+            Line::from(vec![Span::styled("kind   ", dim), Span::raw(kind.schema_str().trim_start_matches("x.narrative/").to_string())]),
+            Line::from(vec![
+                Span::styled("level  ", dim),
+                Span::raw(level.to_string()),
+                Span::styled(
+                    if suppress { "  — the readers stop reporting it" } else { "  — the finding stays, annotated" },
+                    dim,
+                ),
+            ]),
+        ];
+        let body = Rect { x: inner.x, y: inner.y, width: inner.width, height: inner.height.saturating_sub(1) };
+        f.render_widget(Paragraph::new(lines), body);
+        let footer = Rect { x: inner.x, y: inner.y + inner.height.saturating_sub(1), width: inner.width, height: 1 };
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(" type to edit · Tab kind · ↑↓ level · Enter record · Esc skip", dim))),
             footer,
         );
     }

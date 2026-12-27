@@ -70,6 +70,54 @@ pub fn judge(project: &Path, key: &str, state: State, note: Option<&str>) -> Res
     TriageStore::open(project).map_err(store_err)?.judge(f, state, note).map_err(store_err)?;
     let until = if f.id.anchor_fp.is_some() { "until its paragraph changes" } else { "until reopened" };
     println!("{}: {} — hidden {until}", state.as_str(), f.message);
+    // 3.27 RS-F — offer the CANON decision (never recorded silently).
+    if state == State::Intended {
+        let gist = crate::canon::intended::gist_for(f);
+        println!(
+            "  record it as a CANON decision (a committed one keeps it hidden after edits):\n    inkhaven triage canon {} --gist {} --level committed",
+            shell_quote(key),
+            shell_quote(&gist)
+        );
+    }
+    Ok(())
+}
+
+/// Single-quote `s` for a POSIX shell (finding keys carry `|` and backticks).
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// 3.27 RS-F — `inkhaven triage canon <key>`: record the CANON decision for a
+/// finding and link it, so the readers honour it.
+pub fn canon(project: &Path, key: &str, gist: Option<&str>, kind: Option<&str>, level: &str) -> Result<()> {
+    let level = smysl::Commitment::parse(level).filter(|l| *l != smysl::Commitment::Retconned).ok_or_else(|| {
+        Error::Store(format!("triage canon: unknown level `{level}` (floated, drafted, committed, canonical)"))
+    })?;
+    let report = crate::cli::editorial::collect(project, None, None, true)?;
+    let Some(f) = report.findings.iter().find(|f| f.id.key == key) else {
+        return Err(Error::Store(format!(
+            "triage canon: no current finding has key `{key}` (see `inkhaven edit --json --show-deferred`)"
+        )));
+    };
+    let kind = match kind {
+        Some(k) => crate::canon::NarrativeKind::from_short(k).ok_or_else(|| {
+            Error::Store(format!(
+                "triage canon: unknown kind `{k}` (world-fact, character-trait, plot-point, reveal, setup)"
+            ))
+        })?,
+        None => crate::canon::intended::kind_for(f),
+    };
+    let gist = gist.map(str::to_string).unwrap_or_else(|| crate::canon::intended::gist_for(f));
+    let layout = crate::project::ProjectLayout::new(project);
+    let cfg = crate::config::Config::load_layered(&layout.config_path())?;
+    let store = crate::store::Store::open(layout.clone(), &cfg)?;
+    let uid = crate::canon::intended::record(project, store.raw().canon(), f, &gist, kind, level).map_err(store_err)?;
+    let effect = if matches!(level, smysl::Commitment::Committed | smysl::Commitment::Canonical) {
+        "the readers will not report this finding again (retcon the decision to reopen it)"
+    } else {
+        "the finding stays, annotated — commit the decision to stop the readers reporting it"
+    };
+    println!("canon: recorded {} ({level}) “{gist}” — {effect}", uid.short());
     Ok(())
 }
 
@@ -114,4 +162,13 @@ pub fn clear_named(project: &Path, state: &str) -> Result<()> {
         })?),
     };
     clear(project, state)
+}
+
+#[cfg(test)]
+mod shell_tests {
+    #[test]
+    fn a_key_is_quoted_for_the_shell() {
+        assert_eq!(super::shell_quote("a|b `c`"), "'a|b `c`'");
+        assert_eq!(super::shell_quote("it's"), "'it'\\''s'");
+    }
 }

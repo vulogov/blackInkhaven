@@ -314,6 +314,14 @@ inkhaven canon check                     # anything canonical resting on sand?
 - **Derived + safe.** The ledger is rebuildable from your manuscript; a lost or
   corrupt `canon.cbor` costs at most a re-harvest, never prose.
 
+## Intended findings (3.27)
+
+Marking an Editorial Pass finding intended offers a decision pre-filled from it
+(`i` in the pass, or `inkhaven triage canon <key>`). A **committed** or
+**canonical** decision linked that way keeps the finding out of the pass for
+good; a floated or drafted one only annotates it; **retconning** it reopens the
+finding. See [REDLINE.md](REDLINE.md#intended-findings-become-canon-decisions-327).
+
 ## Relationship to the other intelligences
 
 The ledger records the **decisions**; the readers still diagnose the **draft**.

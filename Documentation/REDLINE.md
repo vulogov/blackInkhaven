@@ -83,13 +83,13 @@ glyph so you can see, at a glance, what acting on it will do:
 | `F`       | fix-all — walk every ✎ Rewrite in turn, each diff-reviewed (Decisions, Briefs, and finding-aware editor notes are handled one at a time, never batched) |
 | `r` / `R` | filter by response kind (✎ / ⇄ / ✉) |
 | `s` / `d` | skip (this session) / dismiss (persist until the paragraph changes) |
-| `i`       | mark intended (the author meant it) |
+| `i`       | mark intended (the author meant it), then offers a CANON decision (3.27) |
 | `z`       | snooze for a week (or until the paragraph changes, if sooner) |
 | `u`       | reopen a judged finding (shown with `J`) |
 | `n`       | new findings only |
 | `g` / `G` | filter by reader |
 | `c` / `C` | filter by chapter |
-| `J`       | show judged findings too, labelled `[dismissed]`, `[intended]` or `[snoozed]` |
+| `J`       | show judged findings too, labelled `[dismissed]`, `[intended]`, `[snoozed]` or `[intended — canon: …]` |
 | `D`       | clear every dismissal and session skip |
 | `Esc`     | close |
 
@@ -138,10 +138,40 @@ inkhaven triage intend  <key> [--note …] mark it deliberate (the author meant 
 inkhaven triage snooze  <key> [--days 7] hide it for a while (or until its paragraph changes)
 inkhaven triage reopen  <key>            forget one judgement
 inkhaven triage clear [--state dismissed|intended|snoozed|all]
+inkhaven triage canon   <key> [--gist …] [--kind …] [--level drafted]
+                                         record a CANON decision for it (3.27)
 ```
 
 `D` in the pass clears the dismissals only; findings marked intended stay
 intended.
+
+### Intended findings become CANON decisions (3.27)
+
+An intended finding is usually a story decision: the narrator lies about her
+age, the two accounts of the fire are meant to disagree. Marking it intended
+(`i` in the pass) now **offers** to record that decision in the Canon Ledger;
+nothing is recorded unless you accept.
+
+The offer is pre-filled: the gist reads `Intended: <the finding>`, the kind
+follows the finding's category (character findings → character-trait, facts and
+anachronisms → world-fact, setups and threads → setup, the rest → plot-point).
+Type to rewrite the gist, `Tab` changes the kind, `↑↓` the commitment level
+(floated, drafted, committed, canonical; drafted by default), `Enter` records
+it, `Esc` skips. Headless, `inkhaven triage intend <key>` prints the
+`inkhaven triage canon …` line to run.
+
+The readers then honour the ledger, keyed by the finding's stable key:
+
+| The decision is | The finding |
+| --------------- | ----------- |
+| **committed** or **canonical** | hidden, and stays hidden when you edit its paragraph (an intended judgement alone lapses then); `J` shows it as `[intended — canon: <gist>]` |
+| floated or drafted | still listed, annotated `[canon (drafted): <gist>]` |
+| **retconned** | open again: its intended judgement is forgotten and the link dropped |
+
+Commit or retcon the decision as any other: the Canon dashboard's `c`, or
+`inkhaven canon commit <id> --level committed|retconned`. The links live in
+`.inkhaven/canon-findings.json`; a decision removed from the ledger drops its
+link.
 
 ---
 

@@ -962,6 +962,17 @@ pub(super) enum Modal {
         paragraph: Uuid,
         input: String,
     },
+    /// 3.27 RS-F — after `i` (intended) in the Editorial Pass: the offered
+    /// CANON decision, pre-filled from the finding. Typing edits the gist, Tab
+    /// cycles the kind, ↑↓ the commitment level, Enter records it, Esc skips.
+    /// `back` is the pass, restored either way.
+    CanonOffer {
+        finding: crate::editorial::EditorialFinding,
+        gist: String,
+        kind: crate::canon::NarrativeKind,
+        level: smysl::Commitment,
+        back: Box<Modal>,
+    },
     /// 1.3.8 WORLD-1 — `Ctrl+V Shift+L` story bible: a consolidated,
     /// navigable view of the world (characters + continuity-bible
     /// attributes, places, artefacts, facts). `↑↓` navigate, `Enter` jumps

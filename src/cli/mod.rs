@@ -3942,6 +3942,22 @@ pub enum TriageCommand {
         #[arg(long)]
         note: Option<String>,
     },
+    /// 3.27 RS-F — record a CANON decision for a finding (offered by `intend`):
+    /// a Committed or Canonical decision stops the readers reporting it;
+    /// retconning it later reopens the finding.
+    Canon {
+        key: String,
+        /// The decision's gist (default: pre-filled from the finding).
+        #[arg(long)]
+        gist: Option<String>,
+        /// world-fact | character-trait | plot-point | reveal | setup
+        /// (default: from the finding's category).
+        #[arg(long)]
+        kind: Option<String>,
+        /// floated | drafted | committed | canonical.
+        #[arg(long, default_value = "drafted")]
+        level: String,
+    },
     /// Forget one judgement, so the finding shows again.
     Reopen { key: String },
     /// Forget judgements in bulk.
@@ -7998,6 +8014,9 @@ impl Cli {
                 }
                 TriageCommand::Snooze { key, days, note } => {
                     triage::snooze(&project, &key, days, note.as_deref()).map_err(Into::into)
+                }
+                TriageCommand::Canon { key, gist, kind, level } => {
+                    triage::canon(&project, &key, gist.as_deref(), kind.as_deref(), &level).map_err(Into::into)
                 }
                 TriageCommand::Reopen { key } => triage::reopen(&project, &key).map_err(Into::into),
                 TriageCommand::Clear { state } => triage::clear_named(&project, &state).map_err(Into::into),
