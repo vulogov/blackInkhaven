@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | **Proposed 2026-12-24 for 3.27.0** · phases RS-A … RS-M in three strands · decisions D1–D10 **confirmed 2026-12-24 as proposed** · RS-A, RS-B built 2026-12-24 |
+| **Status** | **Proposed 2026-12-24 for 3.27.0** · phases RS-A … RS-M in three strands · decisions D1–D10 **confirmed 2026-12-24 as proposed** · RS-A, RS-B built 2026-12-24 · RS-C … RS-E, RS-G, RS-K built 2026-12-25/26 · RS-M, RS-L built 2026-12-26 |
 | **Builds on** | The reader family and the Editorial Pass (SENTINEL, KEN, BONDS, LECTOR, CHORUS/Inner Stylist, CANON reader; `cli::editorial::collect`), CHRONICLE (milestones), CANON (decision ledger), INTENT (`intent::consult_raw`), the Output pane, LANG-PROSE (`#lang` spans, hover card, prosody, eras), the HTML Language appendix (TDOC-4.4), Sources/`sources.bib`, RESRCH-ANSWER (fact card, endnotes, `/drift`, `/anachronism`, `--check`), RESRCH-READ (Zotero, `/claims`, open-access metadata) |
 | **Theme** | Three things Inkhaven knows stop at the edge of the tool. **The readers do not know what changed.** Every run re-reads the whole book, findings have no stable identity, a dismissed finding returns when its wording moves, and nothing can say "this revision broke these three things". **The conlang does not reach the reader.** A `#lang` span keeps its language tag but loses its font in EPUB and HTML, never carries a gloss or pronunciation, leaks as raw markup into the Shunn manuscript, and the Language appendix is HTML-only and lists the whole dictionary. **Research does not reach the reader either.** EPUB has no citations at all, citation style is a Typst-only setting, nothing checks whether a cited paper was retracted, and the editor itself shows only Typst errors in its gutter. REVISE-SHIP makes the readers revision-aware, and makes the conlang and the research ship with the book in every format. |
 | **New runtime crates** | **None downloaded.** `hayagriva` (0.9.1) is already compiled in through `typst-library`; RS-K makes it a direct, pinned dependency at the same version. Everything else reuses existing modules. Network: one new use of an API Inkhaven already calls (OpenAlex, RS-L); a second host only if D8 chooses it. |
@@ -313,7 +313,7 @@
   Bibliography chapter; `inkhaven epub` has no `--citations` flag, it reads the config. Markdown
   `rendered` also applies to the TUI extra formats and `ink.export.markdown`.
 
-#### RS-L — Source health: retractions, errata and Zotero updates
+#### RS-L — Source health: retractions, errata and Zotero updates — **built**
 - **Retraction check.** `inkhaven sources health` and `/sources health` look up every source
   with a DOI. OpenAlex already returns `is_retracted` on the works Inkhaven fetches (D8 decides
   whether Crossref's update relations are added for errata). Results are cached in
@@ -328,7 +328,7 @@
   Zotero. It stays one-way and read-only (READ D5 holds); it records Zotero's
   `dateModified` and prints a field diff.
 
-#### RS-M — Research in the editor
+#### RS-M — Research in the editor — **built**
 - **A gutter-mark API.** The line-number gutter's marker slot becomes generic. Anchored Output
   rows (`research_drift`, `research_stale`, `source_retracted`, `continuity`, `conlang_form`,
   `sourcing`, …) mark the paragraph's first line, with priority Typst error → contradiction →
@@ -341,6 +341,32 @@
 - **Claims meet the citation.** When a paragraph cites a paper that `/claims` read, the fact
   card lists that paper's claims, so the author can see whether the sentence says what the
   paper says.
+
+**As built (RS-M, 2026-12-26).** `tui/app/gutter.rs` computes one mark per line from the
+Typst diagnostics and the active Output rows anchored to the open paragraph (notices excluded,
+Progress excluded), ranked error → contradiction → warning → info; a row is placed by its
+`line`, `sentence`, `excerpt`, `quote`, `word`, `form` or `term` metadata, else the first written
+line. The kind glyphs moved into `pane::output::kind_glyph`, shared with the pane; a glyph wider than
+one cell falls back to the severity icon. D9: the chord is `Ctrl+V !` (Editor scope, free in
+`view_sub`); on an unmarked line it moves to the next mark. `editor.gutter_marks` (default on).
+`/anachronism` findings carry the paragraph id, are kept in `.inkhaven/anachronism-findings.json`
+(merged by scope) and posted as `research_anachronism` rows through the RS-E reconcile (now
+`reconcile_in`, usable headless); the Editorial Pass reads them as reader `research`. The Output
+filter gains a `research` source. `research --check` writes `.inkhaven/research-check.json`; the
+status bar chip reads it (cached on mtime). The fact card lists `/claims` claims of each cited
+fact's paper and adds an entry for a typed-`@key` paper with read claims.
+
+**As built (RS-L, 2026-12-26).** `research/health.rs`: OpenAlex batch lookup by DOI
+(`filter=doi:a|b`, 50 per request, `select=id,doi,is_retracted`), cache with a 30-day TTL,
+`status`/`checked_at` written in place by `sources::set_hjson_field` only when the status changes.
+D8 as proposed — OpenAlex only — so lookups set `retracted` or `ok`; `erratum` is honoured when set
+by hand and never overwritten with `ok`. `source_retracted` rows reconcile by
+`source_retracted:<doi>:<paragraph>`. `inkhaven sources health [--refresh|--offline] [--json]`
+(exit 1 when a cited source is retracted), `/sources health [--refresh]` (lookup on a task), `sources
+check` lists flagged entries, `research --check` gains `retracted` and `--max-retracted`. Zotero
+`--update` diffs the matched entry against the item (empty Zotero fields keep the entry's value; key,
+`note` and Inkhaven fields untouched), writes field by field in place and records `zotero_modified`.
+`BibEntry.to_hjson` now also writes `scheme`, `status`, `checked_at`, `zotero_modified`.
 
 ## Dependency and cost posture
 - No new crates downloaded. `hayagriva` becomes a direct dependency pinned to the version

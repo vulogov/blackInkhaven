@@ -43,6 +43,7 @@ pub const SOURCES: &[&str] = &[
     "knowledge",
     "bonds",
     "canon",
+    "research",
     "other",
 ];
 
@@ -90,6 +91,13 @@ pub fn message_source(msg: &Message) -> &'static str {
         kinds::KNOWLEDGE => "knowledge",
         kinds::BONDS => "bonds",
         kinds::CANON => "canon",
+        // 3.27 RS-M — the research rows, one group.
+        kinds::FACTS_BEHIND
+        | kinds::RESEARCH_STALE
+        | kinds::RESEARCH_DRIFT
+        | kinds::RESEARCH_UPGRADE
+        | kinds::RESEARCH_ANACHRONISM
+        | kinds::SOURCE_RETRACTED => "research",
         _ => "other",
     }
 }

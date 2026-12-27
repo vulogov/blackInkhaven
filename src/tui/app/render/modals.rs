@@ -7767,10 +7767,22 @@ impl super::super::App {
                     ),
                 ]));
             }
+            None if entry.typed_only => {}
             None => lines.push(Line::from(vec![
                 Span::styled("link        ", dim),
                 Span::styled("in step with the paragraph", Style::default().fg(Color::Green)),
             ])),
+        }
+        // 3.27 RS-M — what the cited paper says, as `/claims` read it.
+        if !entry.paper_claims.is_empty() {
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                format!("the paper's claims ({}) — does the sentence say what the paper says?", entry.paper_claims.len()),
+                Style::default().fg(Color::Cyan),
+            )));
+            for c in &entry.paper_claims {
+                lines.push(Line::from(vec![Span::styled("  · ", dim), Span::raw(c.clone())]));
+            }
         }
 
         let body_h = inner.height.saturating_sub(1) as usize;

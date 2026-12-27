@@ -1935,6 +1935,19 @@ pub struct EditorConfig {
     /// `echo-repetition` doctor scan.
     #[serde(default)]
     pub echo_overlay: bool,
+
+    /// 3.27 RS-M — mark a paragraph's lines in the line-number gutter with
+    /// the findings anchored to it (research drift, stale citations,
+    /// retracted sources, continuity, conlang forms, sourcing, …), the most
+    /// severe first: Typst error → contradiction → warning → info. The mark
+    /// is the row kind's glyph; `Ctrl+V !` opens the row on the cursor line.
+    /// `false` keeps the gutter to Typst diagnostics only. Default `true`.
+    #[serde(default = "default_gutter_marks")]
+    pub gutter_marks: bool,
+}
+
+fn default_gutter_marks() -> bool {
+    true
 }
 
 fn default_warn_uncommitted_on_exit() -> bool {
@@ -3162,6 +3175,7 @@ impl Default for EditorConfig {
             disk_warn_mb: default_disk_warn_mb(),
             warn_uncommitted_on_exit: default_warn_uncommitted_on_exit(),
             echo_overlay: false,
+            gutter_marks: default_gutter_marks(),
         }
     }
 }

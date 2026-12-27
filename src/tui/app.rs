@@ -2101,6 +2101,9 @@ pub(crate) struct App {
     /// computed, carries a checkable claim). Recomputed when the node's
     /// `modified_at` moves; capped so a long session does not grow it forever.
     claim_glyph_cache: std::cell::RefCell<std::collections::HashMap<Uuid, (chrono::DateTime<chrono::Utc>, bool)>>,
+    /// 3.27 RS-M — the last `research --check` result as a status chip,
+    /// re-read when the file's mtime changes: `(mtime, (label, failed))`.
+    research_check_chip: std::cell::RefCell<Option<(std::time::SystemTime, Option<(String, bool)>)>>,
     /// ANSWER-A — the claim detector's name lists, built lazily on first use
     /// and dropped on hierarchy reload.
     /// The claim detector with the signature of the Glossary / rosters /
@@ -2797,6 +2800,7 @@ mod threads_impl;
 mod timeline_impl;
 mod tree_impl;
 mod fact_card;
+mod gutter;
 mod gloss_card;
 mod script_input;
 #[cfg(test)]
@@ -4212,6 +4216,7 @@ impl App {
             cited_count_cache: 0,
             cited_paragraphs: std::collections::HashSet::new(),
             claim_glyph_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
+            research_check_chip: std::cell::RefCell::new(None),
             claim_ctx: std::cell::RefCell::new(None),
             glossary_detector_cache: None,
             incoming_events_cache,
@@ -11174,6 +11179,27 @@ impl App {
             self.promote_output_message();
         } else if m.kind == kinds::AI_TASK_COMPLETE {
             self.jump_to_output_target();
+        } else if m.kind == kinds::SOURCE_RETRACTED {
+            // 3.27 RS-L — the fact card on the citing paragraph; a paragraph
+            // that cites the work only by a typed @key (and no claims were
+            // read from it) opens itself instead.
+            let Some(para) = m.source_paragraph_id else {
+                self.status = "no paragraph behind this row".into();
+                return;
+            };
+            let fact = m
+                .metadata
+                .get("target_paragraph")
+                .and_then(|v| v.as_str())
+                .and_then(|s| uuid::Uuid::parse_str(s).ok());
+            self.open_fact_card(para, fact);
+            if matches!(self.modal, Modal::None) {
+                let key = m.metadata.get("key").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                match self.open_paragraph_by_uuid(para) {
+                    Ok(()) => self.status = format!("opened the paragraph citing the retracted @{key}"),
+                    Err(e) => self.status = format!("jump: {e}"),
+                }
+            }
         } else if m.kind == kinds::FACTS_BEHIND || m.kind == kinds::RESEARCH_DRIFT || m.kind == kinds::RESEARCH_STALE {
             // 3.24 RESRCH-ANSWER (ANSWER-A, decision D1) — the evidence rows
             // open the fact card; the jump lives inside the card.
@@ -14836,6 +14862,7 @@ impl App {
             A::ViewShowBreadcrumb => self.show_cursor_breadcrumb(),
             A::ViewRenderParagraph => self.open_rendered_paragraph_preview(),
             A::ViewNextDiagnostic => self.jump_to_next_diagnostic(),
+            A::ViewOpenGutterMark => self.open_gutter_mark(),
             A::ViewStoryGraph => self.open_story_view(),
             A::ViewStoryGraphParagraph => self.open_story_view_paragraph(),
             A::ViewEventPicker => self.open_event_picker(),
@@ -24612,6 +24639,33 @@ impl App {
             ),
             Span::raw(" "),
         ]
+    }
+
+    /// 3.27 RS-M — the last `research --check` result (`.inkhaven/research-check.json`):
+    /// the non-zero gate counts, red when a threshold was exceeded. Hidden
+    /// until a check has run.
+    pub(crate) fn research_check_chip_spans(&self) -> Vec<ratatui::text::Span<'static>> {
+        use ratatui::style::{Color, Style};
+        use ratatui::text::Span;
+        let path = crate::research::check::last_path(&self.layout);
+        let Some(mtime) = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok()) else {
+            return Vec::new();
+        };
+        let mut cache = self.research_check_chip.borrow_mut();
+        if cache.as_ref().map(|(t, _)| *t) != Some(mtime) {
+            let chip = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                .map(|v| crate::research::check::chip_label(&v, chrono::Utc::now()));
+            *cache = Some((mtime, chip));
+        }
+        let Some((_, Some((label, failed)))) = cache.as_ref() else { return Vec::new() };
+        let style = if *failed {
+            Style::default().bg(Color::Red).fg(Color::White)
+        } else {
+            Style::default().bg(Color::DarkGray).fg(Color::White)
+        };
+        vec![Span::styled(format!(" {label} "), style), Span::raw(" ")]
     }
 
     /// 1.3.12 DEEP-1 — a spinner chip shown while a background job (the deep

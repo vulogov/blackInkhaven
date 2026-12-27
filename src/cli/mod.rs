@@ -1293,6 +1293,13 @@ pub enum Command {
         /// With `--zotero`: import only this collection (and its sub-collections).
         #[arg(long, value_name = "NAME", requires = "zotero")]
         collection: Option<String>,
+        /// 3.27 RS-L — with `--zotero`: refresh the metadata of entries the
+        /// library already matched (title, authors, year, journal, pages, DOI,
+        /// …) from Zotero, printing a field diff. Still one-way and read-only:
+        /// nothing is written to Zotero. Records the item's `dateModified`, so
+        /// an unchanged item is skipped next time. Honours `--dry-run`.
+        #[arg(long = "update", requires = "zotero")]
+        zotero_update: bool,
         /// R2-F — with `--batch`, insert facts that clear `--confidence`
         /// (otherwise the report lists candidates only).
         #[arg(long)]
@@ -1442,6 +1449,10 @@ pub enum Command {
         /// With `--check`: fail when more contradiction / tension edges are open.
         #[arg(long, requires = "check", value_name = "N")]
         max_contradictions: Option<usize>,
+        /// 3.27 RS-L — with `--check`: fail when more cited sources are
+        /// retracted (as `inkhaven sources health` last found; no network).
+        #[arg(long, requires = "check", value_name = "N")]
+        max_retracted: Option<usize>,
         /// 3.24 RESRCH-ANSWER — `/upgrade all` from the shell: for every
         /// `model`-origin fact under the Facts book (`all`) or a Facts path,
         /// gather what Wikidata / OpenAlex / arXiv say about the claim, ask the
@@ -3190,6 +3201,24 @@ pub enum SourcesCommand {
         /// LLM provider override for the `--ai` track.
         #[arg(long)]
         provider: Option<String>,
+    },
+    /// 3.27 RS-L — source health: look every entry with a DOI up on OpenAlex
+    /// and report the retracted ones, with every paragraph that cites them
+    /// (a typed `@key`, or a cited fact sourced from the work). A changed
+    /// status is written into the entry (`status`, `checked_at`); the lookups
+    /// are cached for 30 days in `.inkhaven/source-health.json`. Each citing
+    /// paragraph gets a `source_retracted` Output row. Exits non-zero when a
+    /// cited source is retracted.
+    Health {
+        /// Look every DOI up again, ignoring the cache.
+        #[arg(long, conflicts_with = "offline")]
+        refresh: bool,
+        /// No network: report what the cache and the entries say.
+        #[arg(long)]
+        offline: bool,
+        /// Machine-readable JSON report.
+        #[arg(long)]
+        json: bool,
     },
     /// List the citation entries defined in the Sources book.
     List {
@@ -7773,6 +7802,7 @@ impl Cli {
                 fulltext,
                 zotero,
                 collection,
+                zotero_update,
                 claims,
                 section,
                 auto_confirm,
@@ -7816,6 +7846,7 @@ impl Cli {
                 max_stale,
                 max_dead,
                 max_contradictions,
+                max_retracted,
                 upgrade,
                 max,
             } => crate::research::run(
@@ -7834,6 +7865,7 @@ impl Cli {
                     fulltext,
                     zotero,
                     collection,
+                    zotero_update,
                     claims,
                     section,
                     auto_confirm,
@@ -7877,6 +7909,7 @@ impl Cli {
                     max_stale,
                     max_dead,
                     max_contradictions,
+                    max_retracted,
                     upgrade,
                     max,
                 },

@@ -469,6 +469,9 @@ pub(crate) struct Plan {
     pub allowed_seen: BTreeSet<(Uuid, String)>,
     /// 3.25 READ-E — what the `--deep` pass did, when it ran.
     pub deep: Option<super::anachronism_deep::Summary>,
+    /// 3.27 RS-M — every paragraph under the scope (dated or not): a kept
+    /// finding outside it survives a narrower run.
+    pub in_scope: BTreeSet<Uuid>,
 }
 
 impl Plan {
@@ -611,10 +614,12 @@ pub(crate) fn plan(
         ));
     }
     let dated = date_scope(h, cfg, scope)?;
+    let in_scope: BTreeSet<Uuid> =
+        ms::resolve_scan_roots(h, scope)?.into_iter().flat_map(|r| h.collect_subtree(r)).collect();
     let allow = AllowList::load(layout)?;
     let vocab = Vocabulary::build(store, layout, h, &allow);
 
-    let mut out = Plan { scope: scope.to_string(), allow: allow.clone(), exempt: dated.exempt, ..Plan::default() };
+    let mut out = Plan { scope: scope.to_string(), allow: allow.clone(), exempt: dated.exempt, in_scope, ..Plan::default() };
     for dp in dated.paragraphs {
         let (id, span) = (dp.id, dp.span);
         let Some(node) = h.get(id) else { continue };
@@ -654,6 +659,8 @@ pub(crate) enum FindingKind {
 #[derive(Debug, Clone)]
 pub(crate) struct Finding {
     pub kind: FindingKind,
+    /// 3.27 RS-M — the paragraph that names the term.
+    pub paragraph: Uuid,
     pub path: String,
     pub term: String,
     pub source: TermSource,
@@ -728,6 +735,7 @@ pub(crate) fn compare(plan: &Plan, cache: &Cache, now: chrono::DateTime<chrono::
                 };
                 out.findings.push(Finding {
                     kind: k,
+                    paragraph: c.paragraph,
                     path: c.path.clone(),
                     term: t.text.clone(),
                     source: t.source,
@@ -797,6 +805,124 @@ pub(crate) fn language_code(cfg: &Config) -> String {
         "other" => "en".to_string(),
         c => c.to_string(),
     }
+}
+
+// ───────────────────────── kept: the inbox and the gutter ─────────────────────────
+
+/// 3.27 RS-M — one finding as the last run left it, read back by the
+/// Editorial Pass (`.inkhaven/anachronism-findings.json`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Kept {
+    pub paragraph: Uuid,
+    pub path: String,
+    pub term: String,
+    pub dissolved: bool,
+    pub year: i64,
+    pub year_kind: String,
+    #[serde(default)]
+    pub qid: Option<String>,
+    pub scene: String,
+}
+
+impl Kept {
+    fn from_finding(f: &Finding) -> Kept {
+        Kept {
+            paragraph: f.paragraph,
+            path: f.path.clone(),
+            term: f.term.clone(),
+            dissolved: f.kind == FindingKind::Dissolved,
+            year: f.year,
+            year_kind: f.year_kind.clone(),
+            qid: f.qid.clone(),
+            scene: f.span.describe(),
+        }
+    }
+
+    /// The finding's key: the paragraph and the term (lower-cased).
+    pub(crate) fn key(&self) -> String {
+        format!("research_anachronism:{}:{}", self.paragraph, self.term.to_lowercase())
+    }
+
+    pub(crate) fn message(&self) -> String {
+        if self.dissolved {
+            format!("anachronism: “{}” was gone by {} — {}", self.term, self.year, self.scene)
+        } else {
+            format!("anachronism: “{}” — {} {}, {}", self.term, self.year_kind, self.year, self.scene)
+        }
+    }
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct KeptFile {
+    #[serde(default)]
+    findings: Vec<Kept>,
+}
+
+fn kept_path(layout: &ProjectLayout) -> std::path::PathBuf {
+    layout.root.join(".inkhaven").join("anachronism-findings.json")
+}
+
+/// The findings the last runs left (empty when none ran).
+pub(crate) fn load_kept(layout: &ProjectLayout) -> Vec<Kept> {
+    std::fs::read_to_string(kept_path(layout))
+        .ok()
+        .and_then(|s| serde_json::from_str::<KeptFile>(&s).ok())
+        .map(|f| f.findings)
+        .unwrap_or_default()
+}
+
+/// Merge a run into the kept list: findings under the run's scope are
+/// replaced, the rest kept. Pure.
+pub(crate) fn merge_kept(old: Vec<Kept>, in_scope: &BTreeSet<Uuid>, all: bool, fresh: &[Finding]) -> Vec<Kept> {
+    let mut out: Vec<Kept> = old.into_iter().filter(|k| !(all || in_scope.contains(&k.paragraph))).collect();
+    out.extend(fresh.iter().map(Kept::from_finding));
+    out
+}
+
+/// 3.27 RS-M — keep a run's findings for the Editorial Pass and post them as
+/// `research_anachronism` rows anchored to their paragraphs, so they reach
+/// the gutter. Rows keep their state by finding key. Returns the rows posted
+/// or kept; an Output store that cannot be opened is skipped quietly.
+pub(crate) fn remember(layout: &ProjectLayout, store: &Store, plan: &Plan, o: &Outcome) -> Result<usize> {
+    use crate::pane::output::{kinds, reconcile, Severity};
+    let all = plan.scope.trim().is_empty() || plan.scope.trim().eq_ignore_ascii_case("all");
+    let mut kept = merge_kept(load_kept(layout), &plan.in_scope, all, &o.findings);
+    // A paragraph deleted since an earlier, narrower run takes its findings.
+    kept.retain(|k| store.get_content(k.paragraph).ok().flatten().is_some());
+    let dir = layout.root.join(".inkhaven");
+    std::fs::create_dir_all(&dir)?;
+    let json = serde_json::to_string_pretty(&KeptFile { findings: kept })?;
+    crate::io_atomic::write(&kept_path(layout), json.as_bytes())?;
+    let rows: Vec<reconcile::Row> = o
+        .findings
+        .iter()
+        .map(|f| {
+            let k = Kept::from_finding(f);
+            let fp = store
+                .get_content(f.paragraph)
+                .ok()
+                .flatten()
+                .map(|b| crate::editorial::text_fp(&String::from_utf8_lossy(&b)));
+            reconcile::Row {
+                key: k.key(),
+                anchor: Some(f.paragraph),
+                anchor_fp: fp,
+                severity: Severity::Warning,
+                metadata: serde_json::json!({
+                    "text": format!("{} · {}", k.message(), f.path),
+                    "term": f.term,
+                    "path": f.path,
+                    "qid": f.qid,
+                    "category": "anachronism",
+                }),
+            }
+        })
+        .collect();
+    let Some(out) = reconcile::store_for(&layout.root) else { return Ok(rows.len()) };
+    let in_scope = plan.in_scope.clone();
+    Ok(reconcile::reconcile_in(&out, kinds::RESEARCH_ANACHRONISM, rows, move |m| {
+        all || m.source_paragraph_id.is_some_and(|p| in_scope.contains(&p))
+    }))
 }
 
 // ───────────────────────── report ─────────────────────────
@@ -919,6 +1045,7 @@ pub(crate) fn json_report(plan: &Plan, o: &Outcome, errors: &[String]) -> serde_
 fn finding_json(f: &Finding) -> serde_json::Value {
     serde_json::json!({
         "paragraph": f.path,
+        "paragraph_id": f.paragraph.to_string(),
         "term": f.term,
         "source": f.source.label(),
         "year": f.year,
@@ -1065,6 +1192,10 @@ pub(crate) fn anachronism_cli(
         (0, Vec::new())
     };
     let outcome = compare(&plan, &cache, now, looked_up);
+    // 3.27 RS-M — the findings reach the Editorial Pass and the gutter.
+    if let Err(e) = remember(layout, store, &plan, &outcome) {
+        eprintln!("anachronism: findings not kept: {e}");
+    }
     if json {
         println!("{}", serde_json::to_string_pretty(&json_report(&plan, &outcome, &errors))?);
     } else {
@@ -1197,6 +1328,33 @@ mod tests {
         let keys: Vec<&str> = got.iter().map(|t| t.key.as_str()).collect();
         assert_eq!(keys, vec!["steam engine", "royal navy", "telephone", "lord harrow fen"]);
         assert_eq!(got[3].source, TermSource::Phrase);
+    }
+
+    #[test]
+    fn a_narrower_run_keeps_the_findings_outside_its_scope() {
+        let (a, b) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let span = Span { start: 1851, end: 1851, fuzz: 0, inherited: false };
+        let f = |p: Uuid, term: &str| Finding {
+            kind: FindingKind::Hit,
+            paragraph: p,
+            path: "x".into(),
+            term: term.into(),
+            source: TermSource::Curated,
+            year: 1876,
+            year_kind: "first in".into(),
+            qid: None,
+            span,
+        };
+        let old = merge_kept(Vec::new(), &BTreeSet::new(), true, &[f(a, "telephone"), f(b, "radio")]);
+        assert_eq!(old.len(), 2);
+        // A run over `a` alone that finds nothing there clears `a`, keeps `b`.
+        let scope: BTreeSet<Uuid> = [a].into_iter().collect();
+        let kept = merge_kept(old.clone(), &scope, false, &[]);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].paragraph, b);
+        assert_eq!(kept[0].key(), format!("research_anachronism:{b}:radio"));
+        // An `all` run replaces everything.
+        assert!(merge_kept(old, &BTreeSet::new(), true, &[]).is_empty());
     }
 
     #[test]

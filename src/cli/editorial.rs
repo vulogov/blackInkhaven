@@ -75,6 +75,21 @@ pub fn collect_since(
         raw.extend(drift.conflicts.iter().map(editorial::from_drift_conflict));
     }
 
+    // 2c) 3.27 RS-M — `/anachronism` findings, as its last runs left them.
+    raw.extend(crate::research::anachronism::load_kept(&layout).iter().map(|k| {
+        EditorialFinding {
+            category: "anachronism".into(),
+            severity: editorial::Severity::Warn,
+            location: editorial::Location { paragraph: Some(k.paragraph), ..Default::default() },
+            message: k.message(),
+            hint: Some("deliberate? add the term to `allow` in anachronism.hjson, or tag the paragraph #anachronism-ok".into()),
+            source: "research",
+            autofixable: false,
+            id: Default::default(),
+        }
+        .about(k.term.to_lowercase())
+    }));
+
     // 3) `plan check` structural findings (skipped when there's no plan).
     raw.extend(plan_warnings(project, book_name).into_iter().map(|w| editorial::from_plan_warning(&w)));
 

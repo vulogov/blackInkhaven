@@ -1534,6 +1534,29 @@ cite or uncite.
 }
 ```
 
+### `editor.gutter_marks` (3.27+)
+
+Marks in the editor's line-number gutter for
+the findings anchored to the open paragraph —
+research drift, stale citations, retracted
+sources, anachronisms, continuity, conlang
+forms, sourcing and the rest of the Output
+pane's anchored rows. One mark per line, the
+most severe first (Typst error → contradiction
+→ warning → info), drawn with the row kind's
+glyph. `Ctrl+V !` opens the row on the cursor
+line. On by default; `false` keeps the gutter
+to Typst diagnostics (always shown). See
+[`OUTPUT_PANE.md`](OUTPUT_PANE.md).
+
+```hjson
+{
+  editor: {
+    gutter_marks: false
+  }
+}
+```
+
 ### `editor.show_facts_chip` (1.2.21+)
 
 Toggles a Facts chip in the status bar — `⚑<N>`,

@@ -31,6 +31,12 @@ pub fn run(project: &Path, cmd: SourcesCommand) -> Result<()> {
             }
         }
         SourcesCommand::List { book_name, json } => list(project, book_name.as_deref(), json),
+        SourcesCommand::Health { refresh, offline, json } => {
+            let (cfg, store, _h) = open(project)?;
+            let layout = ProjectLayout::new(project);
+            crate::research::health::health_cli(&layout, &cfg, &store, refresh, offline, json)
+                .map_err(|e| Error::Store(e.to_string()))
+        }
         SourcesCommand::Import { file, book_name } => {
             import(project, &file, book_name.as_deref())
         }
@@ -189,6 +195,8 @@ fn check(project: &Path, book_name: Option<&str>, json: bool) -> Result<()> {
 
     let mut missing: Vec<MissingCite> = Vec::new();
     let mut total_cites = 0usize;
+    // 3.27 RS-L — how often each key is cited, for the health lines.
+    let mut cited: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     for book in &user_books {
         // Keys in scope for THIS book = all entries when sources.all, else only
         // the entries whose chapter is named after the book.
@@ -206,6 +214,7 @@ fn check(project: &Path, book_name: Option<&str>, json: bool) -> Result<()> {
             let Some(body) = read_body(&store, node) else { continue };
             for key in sources::extract_cite_keys(&body) {
                 total_cites += 1;
+                *cited.entry(key.clone()).or_default() += 1;
                 if !defined.contains(key.as_str()) {
                     missing.push(MissingCite {
                         book: book.title.clone(),
@@ -217,10 +226,24 @@ fn check(project: &Path, book_name: Option<&str>, json: bool) -> Result<()> {
         }
     }
 
+    // 3.27 RS-L — what `sources health` (or the author) set on the entries.
+    let flagged: Vec<Flagged> = all_entries
+        .iter()
+        .filter_map(|(_, e)| {
+            let st = e.status.as_deref().and_then(sources::SourceStatus::parse)?;
+            (st != sources::SourceStatus::Ok).then(|| Flagged {
+                key: e.key.clone(),
+                status: st.as_str(),
+                checked_at: e.checked_at.clone().unwrap_or_default(),
+                cited: cited.get(&e.key).copied().unwrap_or(0),
+            })
+        })
+        .collect();
     if json {
-        emit_check_json(total_cites, &missing, &problems);
+        emit_check_json(total_cites, &missing, &problems, &flagged);
     } else {
         emit_check_human(total_cites, &missing, &problems, cfg.sources.all);
+        emit_flagged_human(&flagged);
     }
 
     if missing.is_empty() && problems.is_empty() {
@@ -228,6 +251,29 @@ fn check(project: &Path, book_name: Option<&str>, json: bool) -> Result<()> {
     } else {
         // Non-zero exit for CI; the report has already been printed.
         std::process::exit(1);
+    }
+}
+
+/// 3.27 RS-L — an entry whose `status` is not `ok`.
+struct Flagged {
+    key: String,
+    status: &'static str,
+    checked_at: String,
+    cited: usize,
+}
+
+fn emit_flagged_human(flagged: &[Flagged]) {
+    if flagged.is_empty() {
+        return;
+    }
+    println!("sources check: {} source(s) flagged by `sources health`:", flagged.len());
+    for f in flagged {
+        let when = if f.checked_at.is_empty() { String::new() } else { format!(" (checked {})", f.checked_at) };
+        let use_ = match f.cited {
+            0 => "not cited".to_string(),
+            n => format!("cited {n}×"),
+        };
+        println!("  @{}  {}{when} — {use_}", f.key, f.status);
     }
 }
 
@@ -512,10 +558,27 @@ fn emit_check_human(total: usize, missing: &[MissingCite], problems: &[String], 
     }
 }
 
-fn emit_check_json(total: usize, missing: &[MissingCite], problems: &[String]) {
+fn emit_check_json(total: usize, missing: &[MissingCite], problems: &[String], flagged: &[Flagged]) {
     // Hand-rolled JSON — no serde_json dependency on this path.
     let mut s = String::from("{\n");
     s.push_str(&format!("  \"total_citations\": {total},\n"));
+    s.push_str("  \"flagged\": [");
+    for (i, f) in flagged.iter().enumerate() {
+        if i > 0 {
+            s.push(',');
+        }
+        s.push_str(&format!(
+            "\n    {{ \"key\": {}, \"status\": {}, \"checked_at\": {}, \"cited\": {} }}",
+            json_str(&f.key),
+            json_str(f.status),
+            json_str(&f.checked_at),
+            f.cited
+        ));
+    }
+    if !flagged.is_empty() {
+        s.push_str("\n  ");
+    }
+    s.push_str("],\n");
     s.push_str(&format!("  \"missing_count\": {},\n", missing.len()));
     s.push_str("  \"entry_problems\": [");
     for (i, p) in problems.iter().enumerate() {

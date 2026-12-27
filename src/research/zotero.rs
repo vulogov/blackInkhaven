@@ -97,6 +97,17 @@ pub(super) struct Item {
     /// `(creator type, "Last, First")` in order.
     pub creators: Vec<(String, String)>,
     pub attachments: Vec<Attachment>,
+    /// 3.27 RS-L — Zotero's `items.dateModified` (empty when the library
+    /// has no such column).
+    pub date_modified: String,
+}
+
+/// Whether `table` has a column `col`.
+fn column_exists(conn: &Connection, table: &str, col: &str) -> bool {
+    let Ok(mut st) = conn.prepare(&format!("PRAGMA table_info({table})")) else { return false };
+    st.query_map([], |r| r.get::<_, String>(1))
+        .map(|rows| rows.filter_map(|r| r.ok()).any(|c| c.eq_ignore_ascii_case(col)))
+        .unwrap_or(false)
 }
 
 fn table_exists(conn: &Connection, name: &str) -> bool {
@@ -166,6 +177,15 @@ pub(super) fn read_library(conn: &Connection, data_dir: &Path, collection: Optio
         }
     }
     let index: HashMap<i64, usize> = items.iter().enumerate().map(|(i, (id, _))| (*id, i)).collect();
+    if column_exists(conn, "items", "dateModified") {
+        let mut st = conn.prepare("SELECT itemID, dateModified FROM items")?;
+        for row in st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?)))? {
+            let (id, m) = row?;
+            if let (Some(&i), Some(m)) = (index.get(&id), m) {
+                items[i].1.date_modified = m.trim().to_string();
+            }
+        }
+    }
 
     let sql = format!(
         "SELECT itemData.itemID, f.fieldName, v.value FROM itemData \
@@ -415,6 +435,9 @@ pub(super) struct SourcesIndex {
     /// `zotero <item key>` (lowercase) → cite key: the entry an earlier
     /// import made from this item, whatever its title or key became since.
     by_zotero: HashMap<String, String>,
+    /// 3.27 RS-L — cite key (lowercase) → the entry's paragraph and the entry
+    /// as it stands, for `--update`.
+    entries: HashMap<String, (uuid::Uuid, BibEntry)>,
 }
 
 impl SourcesIndex {
@@ -437,6 +460,7 @@ impl SourcesIndex {
             let body = if text.trim_start().starts_with("= ") { text.splitn(2, '\n').nth(1).unwrap_or("") } else { &text };
             if let Some(e) = BibEntry::from_hjson(body).filter(|e| e.is_valid()) {
                 ix.insert(&e);
+                ix.entries.insert(e.key.trim().to_lowercase(), (id, e));
             }
         }
         ix
@@ -597,6 +621,80 @@ pub(super) fn stale_source_names<'a>(item: &Item, names: impl Iterator<Item = &'
         .collect()
 }
 
+/// 3.27 RS-L — the fields `--update` refreshes, with how to read each from
+/// an entry. The key, the `note` (the entry's identity) and Inkhaven's own
+/// fields (`scheme`, `status`, …) are never touched.
+fn updatable(e: &BibEntry) -> Vec<(&'static str, String)> {
+    let o = |v: &Option<String>| v.clone().unwrap_or_default();
+    vec![
+        ("entry_type", e.entry_type.clone()),
+        ("author", e.author.clone()),
+        ("title", e.title.clone()),
+        ("year", e.year.clone()),
+        ("journal", o(&e.journal)),
+        ("volume", o(&e.volume)),
+        ("number", o(&e.number)),
+        ("pages", o(&e.pages)),
+        ("publisher", o(&e.publisher)),
+        ("booktitle", o(&e.booktitle)),
+        ("editor", o(&e.editor)),
+        ("edition", o(&e.edition)),
+        ("url", o(&e.url)),
+        ("doi", o(&e.doi)),
+        ("isbn", o(&e.isbn)),
+        ("abstract", o(&e.abstract_)),
+    ]
+}
+
+/// The fields Zotero's copy changes: `(field, old, new)`. A field Zotero
+/// leaves empty is kept as the entry has it. Pure.
+pub(super) fn field_diff(old: &BibEntry, zotero: &BibEntry) -> Vec<(&'static str, String, String)> {
+    updatable(old)
+        .into_iter()
+        .zip(updatable(zotero))
+        .filter_map(|((name, a), (_, b))| {
+            let (a, b) = (a.trim().to_string(), b.trim().to_string());
+            (!b.is_empty() && a != b).then_some((name, a, b))
+        })
+        .collect()
+}
+
+/// Write `--update`'s changes into the entry's paragraph, field by field, in
+/// place (the author's layout and comments stay).
+fn write_update(store: &Store, node: uuid::Uuid, diff: &[(&'static str, String, String)], modified: &str) -> Result<()> {
+    let h = crate::store::hierarchy::Hierarchy::load(store).map_err(|e| anyhow!("{e}"))?;
+    let n = h.get(node).ok_or_else(|| anyhow!("source paragraph {node} not found"))?.clone();
+    let text = store.get_content(node).map_err(|e| anyhow!("{e}"))?.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    let (head, body) = if text.trim_start().starts_with("= ") {
+        match text.find('\n') {
+            Some(i) => (text[..=i].to_string(), text[i + 1..].to_string()),
+            None => (text.clone(), String::new()),
+        }
+    } else {
+        (String::new(), text.clone())
+    };
+    let mut body = body;
+    for (name, _, new) in diff {
+        body = crate::sources::set_hjson_field(&body, name, new);
+    }
+    if !modified.is_empty() {
+        body = crate::sources::set_hjson_field(&body, "zotero_modified", modified);
+    }
+    let new = format!("{head}{body}");
+    if let Some(rel) = &n.file {
+        crate::io_atomic::write(&store.project_root().join(rel), new.as_bytes())?;
+    }
+    let mut node_mut = n;
+    store.update_paragraph_content(&mut node_mut, new.as_bytes()).map_err(|e| anyhow!("{e}"))?;
+    Ok(())
+}
+
+/// Quote a diff value for the report, shortened.
+fn short(v: &str) -> String {
+    let t: String = v.chars().take(60).collect();
+    if v.chars().count() > 60 { format!("“{t}…”") } else if v.is_empty() { "—".into() } else { format!("“{t}”") }
+}
+
 /// What a run did (or, with `--dry-run`, would do).
 #[derive(Debug, Default)]
 pub(super) struct Report {
@@ -618,6 +716,11 @@ pub(super) struct Report {
     pub failed: Vec<(String, String)>,
     pub chunks: usize,
     pub items_without_pdf: usize,
+    /// 3.27 RS-L — with `--update`: entries whose metadata Zotero changed,
+    /// each with its field diff (`title: "old" → "new"`).
+    pub updated: Vec<(String, Vec<String>)>,
+    /// With `--update`: matched entries Zotero has not changed since.
+    pub up_to_date: usize,
 }
 
 fn mtime_secs(p: &Path) -> Option<i64> {
@@ -635,6 +738,7 @@ pub(super) fn import(
     db: &Path,
     collection: Option<&str>,
     dry_run: bool,
+    update: bool,
 ) -> Result<Report> {
     let conn = open_readonly(db)?;
     let data_dir = db.parent().unwrap_or(Path::new("."));
@@ -671,8 +775,36 @@ pub(super) fn import(
                     rep.duplicate_key += 1;
                 }
             }
-            Placement::DuplicateDoi(_) => rep.duplicate_doi += 1,
-            Placement::DuplicateKey(_) => rep.duplicate_key += 1,
+            Placement::DuplicateDoi(ref k) | Placement::DuplicateKey(ref k) => {
+                if matches!(placement, Placement::DuplicateDoi(_)) {
+                    rep.duplicate_doi += 1;
+                } else {
+                    rep.duplicate_key += 1;
+                }
+                // 3.27 RS-L — `--update`: Zotero's metadata into the matched
+                // entry. Still one-way: Zotero is only read.
+                if update {
+                    if let Some((node, existing)) = ix.entries.get(&k.to_lowercase()).cloned() {
+                        let seen = existing.zotero_modified.as_deref().map(str::trim).unwrap_or("");
+                        if !item.date_modified.is_empty() && seen == item.date_modified {
+                            rep.up_to_date += 1;
+                        } else {
+                            let diff = field_diff(&existing, &item.to_bibentry(&existing.key));
+                            if diff.is_empty() {
+                                rep.up_to_date += 1;
+                            } else {
+                                rep.updated.push((
+                                    existing.key.clone(),
+                                    diff.iter().map(|(f, a, b)| format!("{f}: {} → {}", short(a), short(b))).collect(),
+                                ));
+                            }
+                            if !dry_run && (!diff.is_empty() || seen != item.date_modified) {
+                                write_update(store, node, &diff, &item.date_modified)?;
+                            }
+                        }
+                    }
+                }
+            }
         }
         if item.attachments.is_empty() {
             rep.items_without_pdf += 1;
@@ -795,6 +927,17 @@ pub(super) fn render(r: &Report) -> String {
             if r.dry_run { "would be replaced" } else { "replaced" }
         ));
     }
+    // 3.27 RS-L — `--update`.
+    if !r.updated.is_empty() || r.up_to_date > 0 {
+        let verb = if r.dry_run { "would update" } else { "updated" };
+        out.push_str(&format!("  --update: {verb} {} entr(ies) from Zotero, {} up to date\n", r.updated.len(), r.up_to_date));
+        for (key, diff) in &r.updated {
+            out.push_str(&format!("    @{key}\n"));
+            for d in diff {
+                out.push_str(&format!("      {d}\n"));
+            }
+        }
+    }
     for (n, why) in &r.missing {
         out.push_str(&format!("  missing  {n} — {why}\n"));
     }
@@ -817,6 +960,9 @@ pub(super) fn status_line(r: &Report) -> String {
     if r.unchanged > 0 {
         s.push_str(&format!(", {} unchanged", r.unchanged));
     }
+    if !r.updated.is_empty() {
+        s.push_str(&format!(", {} entr(ies) {}", r.updated.len(), if r.dry_run { "to update" } else { "updated" }));
+    }
     if !r.missing.is_empty() {
         s.push_str(&format!(", {} missing", r.missing.len()));
     }
@@ -833,19 +979,32 @@ pub(super) fn json_report(r: &Report) -> serde_json::Value {
         "added": r.added, "duplicate_doi": r.duplicate_doi, "duplicate_key": r.duplicate_key,
         "read": r.read, "unchanged": r.unchanged, "missing": pairs(&r.missing), "failed": pairs(&r.failed),
         "chunks": r.chunks, "items_without_pdf": r.items_without_pdf, "retired": r.retired,
+        "updated": r.updated.iter().map(|(k, d)| json!({ "key": k, "changes": d })).collect::<Vec<_>>(),
+        "up_to_date": r.up_to_date,
     })
 }
 
 /// Parse `/import zotero` arguments: `[path] [--collection NAME] [--dry-run]`.
 /// A collection name runs to the next ` --` flag, so it may hold spaces.
+#[cfg(test)]
 pub(super) fn parse_args(rest: &str) -> (Option<String>, Option<String>, bool) {
+    let (path, coll, dry, _) = parse_args_update(rest);
+    (path, coll, dry)
+}
+
+/// [`parse_args`] plus 3.27 RS-L's `--update`.
+pub(super) fn parse_args_update(rest: &str) -> (Option<String>, Option<String>, bool, bool) {
     let mut path: Vec<&str> = Vec::new();
     let mut coll: Vec<&str> = Vec::new();
-    let (mut dry, mut in_coll) = (false, false);
+    let (mut dry, mut in_coll, mut update) = (false, false, false);
     for tok in rest.split_whitespace() {
         match tok {
             "--dry-run" => {
                 dry = true;
+                in_coll = false;
+            }
+            "--update" => {
+                update = true;
                 in_coll = false;
             }
             "--collection" => in_coll = true,
@@ -854,7 +1013,7 @@ pub(super) fn parse_args(rest: &str) -> (Option<String>, Option<String>, bool) {
         }
     }
     let join = |v: Vec<&str>| (!v.is_empty()).then(|| v.join(" "));
-    (join(path), join(coll), dry)
+    (join(path), join(coll), dry, update)
 }
 
 /// `inkhaven research --zotero [path] [--collection NAME] [--dry-run] [--json]`.
@@ -865,10 +1024,11 @@ pub(crate) fn zotero_cli(
     path: &str,
     collection: Option<&str>,
     dry_run: bool,
+    update: bool,
     as_json: bool,
 ) -> Result<()> {
     let db = resolve_db_path(Some(path))?;
-    let rep = import(layout, cfg, store, &db, collection, dry_run)?;
+    let rep = import(layout, cfg, store, &db, collection, dry_run, update)?;
     if as_json {
         println!("{}", serde_json::to_string_pretty(&json_report(&rep))?);
     } else {
@@ -1120,6 +1280,15 @@ mod tests {
     }
 
     #[test]
+    fn update_diffs_only_what_zotero_changed() {
+        let old = BibEntry { key: "smith2020".into(), title: "A study".into(), year: "2020".into(), pages: Some("1-9".into()), ..Default::default() };
+        let new = BibEntry { key: "smith2020".into(), title: "A study, revised".into(), year: "2020".into(), ..Default::default() };
+        let d = field_diff(&old, &new);
+        assert_eq!(d, vec![("title", "A study".to_string(), "A study, revised".to_string())]);
+        assert_eq!(parse_args_update("~/Zotero --update --dry-run"), (Some("~/Zotero".into()), None, true, true));
+    }
+
+    #[test]
     fn args_parse() {
         assert_eq!(parse_args(""), (None, None, false));
         assert_eq!(parse_args("~/Zotero --dry-run"), (Some("~/Zotero".into()), None, true));
@@ -1162,13 +1331,13 @@ mod tests {
             store.raw().list_metadata().unwrap().into_iter().filter(|(_, m)| m["origin"] == "library").collect::<Vec<_>>()
         };
 
-        let dry = import(&layout, &cfg, &store, &db, None, true).unwrap();
+        let dry = import(&layout, &cfg, &store, &db, None, true, false).unwrap();
         assert_eq!((dry.items, dry.added.len(), dry.read.len(), dry.missing.len()), (2, 2, 1, 1), "{dry:?}");
         assert!(SourcesIndex::load(&store).by_doi.is_empty(), "dry run adds no entry");
         assert!(imports::Imports::load(&layout).sources.is_empty(), "dry run embeds nothing");
         assert!(library_chunks(&store).is_empty());
 
-        let run = import(&layout, &cfg, &store, &db, None, false).unwrap();
+        let run = import(&layout, &cfg, &store, &db, None, false, false).unwrap();
         assert_eq!(run.added, vec!["smith2012".to_string(), "hodge1999".to_string()]);
         assert_eq!(run.read, vec!["Roman Harbours (zotero:AAAA1111)".to_string()]);
         assert!(run.missing[0].1.contains("not on disk"), "{run:?}");
@@ -1188,14 +1357,14 @@ mod tests {
         assert!(before.mtime.is_some());
         assert_eq!(before.identity, "doi:10.1000/Harbor");
 
-        let again = import(&layout, &cfg, &store, &db, None, false).unwrap();
+        let again = import(&layout, &cfg, &store, &db, None, false, false).unwrap();
         assert_eq!((again.added.len(), again.duplicate_doi, again.duplicate_key), (0, 1, 1), "{again:?}");
         assert_eq!((again.read.len(), again.unchanged), (0, 1));
         assert_eq!(imports::Imports::load(&layout).sources[&before.name].doc_ids, before.doc_ids);
 
         let later = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
         std::fs::File::options().write(true).open(&pdf).unwrap().set_modified(later).unwrap();
-        let touched = import(&layout, &cfg, &store, &db, None, false).unwrap();
+        let touched = import(&layout, &cfg, &store, &db, None, false, false).unwrap();
         assert_eq!((touched.read.len(), touched.unchanged), (1, 0));
         assert_eq!(library_chunks(&store).len(), chunks.len(), "old chunks replaced, not added");
     }

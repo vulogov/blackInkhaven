@@ -102,8 +102,16 @@ fn identity(m: &Message) -> Existing {
 /// Reconcile one kind's rows with a new run. Returns how many rows the run
 /// has (kept or posted). A no-op outside the editor (no Output store).
 pub fn reconcile(kind: &str, rows: Vec<Row>, owned: impl Fn(&Message) -> bool) -> usize {
+    match super::active() {
+        Some(store) => reconcile_in(&store, kind, rows, owned),
+        None => rows.len(),
+    }
+}
+
+/// [`reconcile`] against a given store — for a headless run (the shell, the
+/// research console) that opens the project's Output store itself.
+pub fn reconcile_in(store: &super::OutputStore, kind: &str, rows: Vec<Row>, owned: impl Fn(&Message) -> bool) -> usize {
     let n = rows.len();
-    let Some(store) = super::active() else { return n };
     let existing: Vec<Existing> = store
         .all_of_kind(kind)
         .unwrap_or_default()
@@ -129,9 +137,15 @@ pub fn reconcile(kind: &str, rows: Vec<Row>, owned: impl Fn(&Message) -> bool) -
         if let Some(a) = r.anchor {
             msg = msg.with_source_paragraph(a);
         }
-        super::emit(&msg);
+        let _ = store.emit(&msg);
     }
     n
+}
+
+/// The Output store a headless run posts to: the installed one (inside the
+/// editor), else the project's own `output.db`.
+pub fn store_for(project_root: &std::path::Path) -> Option<super::OutputStore> {
+    super::active().or_else(|| super::OutputStore::open_for_project(project_root).ok())
 }
 
 /// Whether a row with this finding key already exists (in any state) — so an

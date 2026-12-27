@@ -163,6 +163,13 @@ pub(super) struct GeonamesState {
 
 /// RESRCH-5 (R5-F) — an in-flight `/deadsources` sweep. `checked` is the number
 /// of sources examined, for the summary line.
+/// 3.27 RS-L — an in-flight `/sources health` lookup.
+pub(super) struct HealthState {
+    rx: mpsc::UnboundedReceiver<anyhow::Result<super::health::Found>>,
+    refresh: bool,
+    preview_idx: usize,
+}
+
 pub(super) struct DeadLinksState {
     rx: mpsc::UnboundedReceiver<std::result::Result<Vec<super::deadlinks::DeadLink>, String>>,
     checked: usize,
@@ -578,6 +585,7 @@ pub(crate) struct ResearchApp {
     wikidata_state: Option<WikidataState>,
     geonames_state: Option<GeonamesState>,
     deadlinks_state: Option<DeadLinksState>,
+    health_state: Option<HealthState>,
     gutenberg_state: Option<GutenbergState>,
     archive_state: Option<ArchiveState>,
     wikisource_state: Option<WikisourceState>,
@@ -747,6 +755,7 @@ impl ResearchApp {
             wikidata_state: None,
             geonames_state: None,
             deadlinks_state: None,
+            health_state: None,
             gutenberg_state: None,
             archive_state: None,
             wikisource_state: None,
@@ -808,6 +817,7 @@ impl ResearchApp {
             || self.wikisource_state.is_some()
             || self.scripture_state.is_some()
             || self.deadlinks_state.is_some()
+            || self.health_state.is_some()
             || self.scholarly_state.is_some()
             || self.fulltext_state.is_some()
             || self.claims.is_some()
@@ -876,6 +886,7 @@ impl ResearchApp {
         self.poll_wikidata();
         self.poll_geonames();
         self.poll_deadlinks();
+        self.poll_health();
         self.poll_gutenberg();
         self.poll_archive();
         self.poll_wikisource();
@@ -1336,6 +1347,7 @@ impl ResearchApp {
             Command::About(name) => self.run_about(&name),
             Command::DeadSources => self.start_deadlinks(),
             Command::Sources => self.run_sources(),
+            Command::SourcesHealth { refresh } => self.start_health(refresh),
             Command::Promote { note, path } => self.start_promote(note, path),
             Command::Import(path) => match path {
                 Some(p) => self.run_import(&p),
@@ -1877,7 +1889,11 @@ impl ResearchApp {
         if pending.is_empty() || !enabled {
             let outcome = anachronism::compare(&plan, &cache, now, 0);
             let hits = outcome.findings.iter().filter(|f| f.kind == anachronism::FindingKind::Hit).count();
-            let body = anachronism::render_report(&plan, &outcome, &[], enabled);
+            let mut body = anachronism::render_report(&plan, &outcome, &[], enabled);
+            // 3.27 RS-M — kept for the Editorial Pass, posted for the gutter.
+            if let Err(e) = anachronism::remember(&self.layout, &self.store, &plan, &outcome) {
+                body.push_str(&format!("\nfindings not kept: {e}\n"));
+            }
             match preview_idx.and_then(|i| self.chat_history.get_mut(i)) {
                 Some(t) => {
                     t.response = body;
@@ -2036,7 +2052,10 @@ impl ResearchApp {
         }
         let outcome = anachronism::compare(&plan, &cache, chrono::Utc::now(), looked_up);
         let hits = outcome.findings.iter().filter(|f| f.kind == anachronism::FindingKind::Hit).count();
-        let body = anachronism::render_report(&plan, &outcome, &errors, true);
+        let mut body = anachronism::render_report(&plan, &outcome, &errors, true);
+        if let Err(e) = anachronism::remember(&self.layout, &self.store, &plan, &outcome) {
+            body.push_str(&format!("\nfindings not kept: {e}\n"));
+        }
         if let Some(t) = self.chat_history.get_mut(preview_idx) {
             t.response = body;
             t.streaming = false;
@@ -3555,6 +3574,71 @@ impl ResearchApp {
         self.status_message = Some(format!("Checking {checked} source(s) for link rot…"));
     }
 
+    /// 3.27 RS-L — `/sources health`: look the cited works up on OpenAlex
+    /// (on a task), then write statuses and post rows here.
+    fn start_health(&mut self, refresh: bool) {
+        if self.health_state.is_some() {
+            self.status_message = Some("a health check is already running".to_string());
+            return;
+        }
+        let prompt = format!("/sources health{}", if refresh { " --refresh" } else { "" });
+        let pending = super::health::pending(&self.layout, &self.store, refresh);
+        if pending.is_empty() || !super::scholarly::available(&self.cfg.research.scholarly) {
+            self.finish_health(prompt, None, refresh, |_, _| Ok(super::health::Found::new()));
+            return;
+        }
+        let mut turn = ChatTurn::new(prompt);
+        turn.response = format!("Looking {} DOI(s) up on OpenAlex…\n", pending.len());
+        turn.streaming = true;
+        self.chat_history.push(turn);
+        let preview_idx = self.chat_history.len() - 1;
+        self.chat_scroll = 0;
+        let sc = self.cfg.research.scholarly.clone();
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let _ = tx.send(super::health::lookup(sc, pending).await);
+        });
+        self.health_state = Some(HealthState { rx, refresh, preview_idx });
+        self.status_message = Some("sources health: looking up…".to_string());
+    }
+
+    fn poll_health(&mut self) {
+        let Some(st) = self.health_state.as_mut() else { return };
+        let found = match st.rx.try_recv() {
+            Ok(r) => r,
+            Err(mpsc::error::TryRecvError::Empty) => return,
+            Err(mpsc::error::TryRecvError::Disconnected) => Err(anyhow::anyhow!("the lookup ended without a result")),
+        };
+        let HealthState { refresh, preview_idx, .. } = self.health_state.take().unwrap();
+        let prompt = self.chat_history.get(preview_idx).map(|t| t.prompt.clone()).unwrap_or_default();
+        self.finish_health(prompt, Some(preview_idx), refresh, move |_, _| found);
+    }
+
+    fn finish_health(
+        &mut self,
+        prompt: String,
+        preview_idx: Option<usize>,
+        refresh: bool,
+        look: impl FnOnce(crate::config::ScholarlyConfig, Vec<String>) -> anyhow::Result<super::health::Found>,
+    ) {
+        let (body, status) = match super::health::run_with(&self.layout, &self.cfg, &self.store, refresh, false, look) {
+            Ok(r) => {
+                let cited = r.retracted.iter().filter(|x| !x.cited_by.is_empty()).count();
+                (super::health::render(&r), format!("sources health: {} retracted, {cited} cited", r.retracted.len()))
+            }
+            Err(e) => (format!("sources health: {e}"), "sources health failed".to_string()),
+        };
+        match preview_idx.and_then(|i| self.chat_history.get_mut(i)) {
+            Some(t) => {
+                t.response = body;
+                t.streaming = false;
+            }
+            None => self.chat_history.push(ChatTurn::with_response(prompt, body)),
+        }
+        self.chat_scroll = 0;
+        self.status_message = Some(status);
+    }
+
     /// Drain the in-flight dead-source sweep and report.
     fn poll_deadlinks(&mut self) {
         let Some(st) = self.deadlinks_state.as_mut() else { return };
@@ -3909,9 +3993,9 @@ impl ResearchApp {
     /// book and the corpus. Synchronous, as a folder `/import` is: embedding
     /// goes through the store this screen owns.
     fn run_import_zotero(&mut self, rest: &str) {
-        let (path, collection, dry_run) = super::zotero::parse_args(rest);
+        let (path, collection, dry_run, update) = super::zotero::parse_args_update(rest);
         let result = super::zotero::resolve_db_path(path.as_deref()).and_then(|db| {
-            super::zotero::import(&self.layout, &self.cfg, &self.store, &db, collection.as_deref(), dry_run)
+            super::zotero::import(&self.layout, &self.cfg, &self.store, &db, collection.as_deref(), dry_run, update)
         });
         match result {
             Ok(rep) => {

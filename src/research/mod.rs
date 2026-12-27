@@ -74,6 +74,7 @@ pub(crate) mod anachronism;
 pub(crate) mod anachronism_deep;
 pub(crate) mod anachronism_lang;
 pub(crate) mod check;
+pub(crate) mod health;
 mod scholar_report;
 mod socrates;
 
@@ -177,6 +178,8 @@ pub(crate) struct ResearchInvocation {
     /// `--json`): read the Zotero library read-only into Sources and the corpus.
     pub zotero: Option<String>,
     pub collection: Option<String>,
+    /// 3.27 RS-L — `--update` with `--zotero`: refresh matched entries.
+    pub zotero_update: bool,
     /// 3.25 READ-C — `--claims <source>` (+ `--section`, `--max`, `--dry-run`, `--json`).
     pub claims: Option<String>,
     pub section: Option<String>,
@@ -256,6 +259,8 @@ pub(crate) struct ResearchInvocation {
     pub max_stale: Option<usize>,
     pub max_dead: Option<usize>,
     pub max_contradictions: Option<usize>,
+    /// 3.27 RS-L — `--max-retracted` with `--check`.
+    pub max_retracted: Option<usize>,
     /// 3.24 RESRCH-ANSWER-E — `--upgrade [all|PATH]` (+ `--max N`, `--dry-run`, `--json`).
     pub upgrade: Option<String>,
     pub max: Option<usize>,
@@ -295,7 +300,7 @@ pub(crate) fn run(project: &Path, inv: ResearchInvocation) -> Result<()> {
     }
     if let Some(path) = inv.zotero.as_deref() {
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
-        return zotero::zotero_cli(&layout, &cfg, &store, path, inv.collection.as_deref(), inv.dry_run, inv.json);
+        return zotero::zotero_cli(&layout, &cfg, &store, path, inv.collection.as_deref(), inv.dry_run, inv.zotero_update, inv.json);
     }
     if let Some(query) = inv.gutenberg.as_deref() {
         let store = Store::open(layout.clone(), &cfg).map_err(anyhow::Error::from)?;
@@ -391,6 +396,7 @@ pub(crate) fn run(project: &Path, inv: ResearchInvocation) -> Result<()> {
             stale: inv.max_stale,
             dead: inv.max_dead,
             contradictions: inv.max_contradictions,
+            retracted: inv.max_retracted,
         };
         return check::check_cli(&layout, &cfg, &store, inv.probe, inv.aging_days.unwrap_or(check::DEFAULT_AGING_DAYS), thresholds, inv.json);
     }

@@ -30,6 +30,8 @@ pub(crate) struct Thresholds {
     pub stale: Option<usize>,
     pub dead: Option<usize>,
     pub contradictions: Option<usize>,
+    /// 3.27 RS-L — `--max-retracted`.
+    pub retracted: Option<usize>,
 }
 
 /// How a count was obtained, for the summary.
@@ -65,6 +67,9 @@ pub(crate) struct Report {
     pub doi_facts_without_page: usize,
     /// READ-F — every fact citing a `doi:`, for the "of N" in the summary.
     pub doi_facts: usize,
+    /// 3.27 RS-L — sources `sources health` found retracted (its cache and
+    /// the entries' `status`; never network).
+    pub retracted: usize,
     pub elapsed_ms: u128,
 }
 
@@ -83,6 +88,7 @@ impl Report {
         test("stale", self.stale_links, t.stale);
         test("dead", self.dead_sources, t.dead);
         test("contradictions", self.open_contradictions, t.contradictions);
+        test("retracted", self.retracted, t.retracted);
         out
     }
 
@@ -112,6 +118,7 @@ impl Report {
             if self.anachronism_pending > 0 { format!("  (+{} term(s) not yet looked up)", self.anachronism_pending) } else { String::new() },
             basis(&self.anachronism_basis)
         ));
+        s.push_str(&format!("retracted sources        {:>5}{}  [sources health]\n", self.retracted, lim(t.retracted)));
         s.push_str(&format!(
             "doi facts without a page {:>5}  of {} citing a doi  (informational)\n",
             self.doi_facts_without_page, self.doi_facts
@@ -132,7 +139,8 @@ impl Report {
             obj.insert(
                 "thresholds".into(),
                 serde_json::json!({
-                    "unsupported": t.unsupported, "stale": t.stale, "dead": t.dead, "contradictions": t.contradictions
+                    "unsupported": t.unsupported, "stale": t.stale, "dead": t.dead, "contradictions": t.contradictions,
+                    "retracted": t.retracted
                 }),
             );
         }
@@ -211,6 +219,8 @@ pub(crate) fn run(layout: &ProjectLayout, cfg: &Config, store: &Store, probe: bo
     };
     // 7. READ-F — doi facts with no page (informational).
     let (doi_facts_without_page, doi_facts) = doi_page_counts(&prov, &h);
+    // 8. 3.27 RS-L — retracted sources, as the last health check left them.
+    let retracted = super::health::retracted_count(layout, store);
     Ok(Report {
         unsupported,
         paragraphs_with_claims: with_claims,
@@ -226,8 +236,56 @@ pub(crate) fn run(layout: &ProjectLayout, cfg: &Config, store: &Store, probe: bo
         anachronism_basis,
         doi_facts_without_page,
         doi_facts,
+        retracted,
         elapsed_ms: started.elapsed().as_millis(),
     })
+}
+
+/// Where the last `--check` result is kept.
+pub(crate) fn last_path(layout: &ProjectLayout) -> std::path::PathBuf {
+    layout.root.join(".inkhaven").join("research-check.json")
+}
+
+/// 3.27 RS-M — keep the report (with its thresholds, what it exceeded and
+/// when it ran) for the editor's status bar.
+pub(crate) fn save_last(layout: &ProjectLayout, report: &Report, t: &Thresholds) -> Result<()> {
+    let mut v = report.json(t);
+    if let Some(obj) = v.as_object_mut() {
+        obj.insert("checked_at".into(), serde_json::json!(chrono::Utc::now().to_rfc3339()));
+    }
+    std::fs::create_dir_all(layout.root.join(".inkhaven"))?;
+    crate::io_atomic::write(&last_path(layout), serde_json::to_string_pretty(&v)?.as_bytes())?;
+    Ok(())
+}
+
+/// The status-bar text for a kept result: `(label, failed)`. Only the
+/// non-zero gate counts are named; a clean run reads `research ✓`.
+pub(crate) fn chip_label(v: &serde_json::Value, now: chrono::DateTime<chrono::Utc>) -> (String, bool) {
+    let n = |k: &str| v.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
+    let mut parts: Vec<String> = Vec::new();
+    for (key, label) in [
+        ("unsupported", "unsupported"),
+        ("stale_links", "stale"),
+        ("dead_sources", "dead"),
+        ("open_contradictions", "contradicted"),
+        ("anachronisms", "anachronism"),
+        ("retracted", "retracted"),
+    ] {
+        if n(key) > 0 {
+            parts.push(format!("{} {label}", n(key)));
+        }
+    }
+    let failed = v.get("exceeded").and_then(|x| x.as_array()).is_some_and(|a| !a.is_empty());
+    let age = v
+        .get("checked_at")
+        .and_then(|x| x.as_str())
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|t| (now - t.with_timezone(&chrono::Utc)).num_days())
+        .filter(|d| *d >= 1)
+        .map(|d| format!(" · {d}d ago"))
+        .unwrap_or_default();
+    let body = if parts.is_empty() { "research ✓".to_string() } else { format!("research {}", parts.join(" · ")) };
+    (format!("{body}{}{age}", if failed { " ✗" } else { "" }), failed)
 }
 
 fn short_reason(why: &str) -> String {
@@ -249,6 +307,11 @@ pub(crate) fn check_cli(
     json: bool,
 ) -> Result<()> {
     let report = run(layout, cfg, store, probe, aging_days)?;
+    // 3.27 RS-M — remembered: the editor's status bar shows the counts until
+    // the next run.
+    if let Err(e) = save_last(layout, &report, &thresholds) {
+        eprintln!("research check: result not kept: {e}");
+    }
     if json {
         println!("{}", serde_json::to_string_pretty(&report.json(&thresholds))?);
     } else {
@@ -280,24 +343,41 @@ mod tests {
             anachronism_basis: Basis::Live,
             doi_facts_without_page: 4,
             doi_facts: 9,
+            retracted: 0,
             elapsed_ms: 12,
         }
+    }
+
+    #[test]
+    fn the_kept_result_reads_as_a_status_chip() {
+        let r = report();
+        let t = Thresholds { stale: Some(0), ..Thresholds::default() };
+        let mut v = r.json(&t);
+        v["checked_at"] = serde_json::json!("2026-12-20T10:00:00Z");
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-26T10:00:00Z").unwrap().with_timezone(&chrono::Utc);
+        let (label, failed) = chip_label(&v, now);
+        assert!(failed, "{label}");
+        assert!(label.starts_with("research "), "{label}");
+        assert!(label.ends_with("✗ · 6d ago"), "{label}");
+        let clean = serde_json::json!({"unsupported": 0, "exceeded": []});
+        assert_eq!(chip_label(&clean, now), ("research ✓".to_string(), false));
     }
 
     #[test]
     fn threshold_table() {
         let r = report();
         assert!(r.exceeded(&Thresholds::default()).is_empty(), "unset never fails");
-        let t = Thresholds { unsupported: Some(3), stale: Some(2), dead: Some(1), contradictions: Some(0) };
+        let t = Thresholds { unsupported: Some(3), stale: Some(2), dead: Some(1), contradictions: Some(0), retracted: None };
         assert!(r.exceeded(&t).is_empty(), "equal is within the limit");
-        let t = Thresholds { unsupported: Some(2), stale: Some(1), dead: Some(0), contradictions: Some(0) };
+        let t = Thresholds { unsupported: Some(2), stale: Some(1), dead: Some(0), contradictions: Some(0), retracted: None };
         assert_eq!(r.exceeded(&t), vec!["unsupported 3 > 2", "stale 2 > 1", "dead 1 > 0"]);
         let text = r.render(&t);
         assert!(text.contains("research check: FAIL — unsupported 3 > 2, stale 2 > 1, dead 1 > 0"), "{text}");
         assert!(text.contains("[cached 2026-12-01]"), "{text}");
         assert!(text.contains("(+2 term(s) not yet looked up)"), "{text}");
         assert!(text.contains("doi facts without a page     4  of 9 citing a doi  (informational)\n"), "{text}");
-        assert_eq!(text.lines().count(), 8, "seven counts and a verdict:\n{text}");
+        assert_eq!(text.lines().count(), 9, "eight counts and a verdict:\n{text}");
+        assert!(text.contains("retracted sources            0  [sources health]\n"), "{text}");
         let ok = r.render(&Thresholds::default());
         assert!(ok.ends_with("research check: ok (12 ms)\n"), "{ok}");
     }
@@ -334,7 +414,7 @@ mod tests {
         assert_eq!(r.anachronism_basis, Basis::NotApplicable { why: "fictional calendar".into() });
         assert_eq!((r.doi_facts_without_page, r.doi_facts), (0, 0));
         assert!(r.elapsed_ms < 1000, "{} ms", r.elapsed_ms);
-        assert!(r.exceeded(&Thresholds { unsupported: Some(0), stale: Some(0), dead: Some(0), contradictions: Some(0) }).is_empty());
+        assert!(r.exceeded(&Thresholds { unsupported: Some(0), stale: Some(0), dead: Some(0), contradictions: Some(0), retracted: None }).is_empty());
     }
 
     /// READ-F — the seventh count: a `doi:` fact with no page counts, one with
@@ -380,7 +460,7 @@ mod tests {
         assert_eq!(doi_page_counts(&p, &h), (3, 4));
         let r = run(&layout, &cfg, &store, false, DEFAULT_AGING_DAYS).unwrap();
         assert_eq!((r.doi_facts_without_page, r.doi_facts), (3, 4));
-        let strict = Thresholds { unsupported: Some(0), stale: Some(0), dead: Some(0), contradictions: Some(0) };
+        let strict = Thresholds { unsupported: Some(0), stale: Some(0), dead: Some(0), contradictions: Some(0), retracted: None };
         assert!(!r.exceeded(&strict).iter().any(|e| e.starts_with("doi")), "informational, never a threshold");
     }
 }

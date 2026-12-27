@@ -248,6 +248,13 @@ pub(super) struct FactCardEntry {
     pub via: String,
     /// RFC 3339 when the paragraph was saved with different text (LOOP-D).
     pub stale_since: Option<String>,
+    /// 3.27 RS-M — the claims `/claims` read from the paper this fact (or
+    /// typed `@key`) cites, as `"p. 12 · first line"`.
+    pub paper_claims: Vec<String>,
+    /// 3.27 RS-M — the entry stands for a paper cited only by a typed
+    /// `@key` (no fact link): `fact` is its first claim, and there is
+    /// nothing to re-cite or uncite.
+    pub typed_only: bool,
 }
 
 pub(super) enum Modal {

@@ -72,6 +72,80 @@ pub struct BibEntry {
     /// not a BibTeX field — never emitted into the `.bib`.
     #[serde(deserialize_with = "de_opt_string")]
     pub scheme: Option<String>,
+    /// 3.27 RS-L — the work's health as `sources health` last found it:
+    /// `retracted`, `erratum` or `ok`. Inkhaven metadata — exporters ignore
+    /// it; `sources check` reports it.
+    #[serde(deserialize_with = "de_opt_string")]
+    pub status: Option<String>,
+    /// 3.27 RS-L — the day (`YYYY-MM-DD`) `status` was found.
+    #[serde(deserialize_with = "de_opt_string")]
+    pub checked_at: Option<String>,
+    /// 3.27 RS-L — Zotero's `dateModified` for the item this entry came from,
+    /// as `--zotero --update` last read it.
+    #[serde(deserialize_with = "de_opt_string")]
+    pub zotero_modified: Option<String>,
+}
+
+/// 3.27 RS-L — what a source's `status` says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceStatus {
+    Ok,
+    Erratum,
+    Retracted,
+}
+
+impl SourceStatus {
+    pub fn parse(s: &str) -> Option<SourceStatus> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "ok" => Some(SourceStatus::Ok),
+            "erratum" | "corrected" => Some(SourceStatus::Erratum),
+            "retracted" => Some(SourceStatus::Retracted),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SourceStatus::Ok => "ok",
+            SourceStatus::Erratum => "erratum",
+            SourceStatus::Retracted => "retracted",
+        }
+    }
+}
+
+/// 3.27 RS-L — set one top-level field of an HJSON entry body, keeping every
+/// other line (the author's comments and layout) as it is: an existing
+/// `name:` line is replaced, else the field goes in before the closing `}`
+/// (or at the end of a brace-less body).
+pub fn set_hjson_field(body: &str, name: &str, value: &str) -> String {
+    let line = |indent: &str| format!("{indent}{name}: {}", hjson_quote(value));
+    let mut lines: Vec<String> = body.lines().map(str::to_string).collect();
+    let is_field = |l: &str| {
+        let t = l.trim_start();
+        t.strip_prefix(name).is_some_and(|rest| rest.trim_start().starts_with(':'))
+    };
+    if let Some(i) = lines.iter().position(|l| is_field(l)) {
+        let indent: String = lines[i].chars().take_while(|c| c.is_whitespace()).collect();
+        lines[i] = line(&indent);
+    } else {
+        let close = lines.iter().rposition(|l| l.trim() == "}");
+        let indent = lines
+            .iter()
+            .take(close.unwrap_or(lines.len()))
+            .rev()
+            .find(|l| l.contains(':'))
+            .map(|l| l.chars().take_while(|c| c.is_whitespace()).collect::<String>())
+            .unwrap_or_else(|| "  ".to_string());
+        match close {
+            Some(c) => lines.insert(c, line(&indent)),
+            None => lines.push(line(&indent)),
+        }
+    }
+    let mut out = lines.join("\n");
+    if body.ends_with('\n') {
+        out.push('\n');
+    }
+    out
 }
 
 /// A serde visitor that coerces any scalar (string / number / bool) to a
@@ -210,6 +284,10 @@ impl BibEntry {
         push("note", self.note.as_deref().unwrap_or(""));
         push("abstract", self.abstract_.as_deref().unwrap_or(""));
         push("keywords", self.keywords.as_deref().unwrap_or(""));
+        push("scheme", self.scheme.as_deref().unwrap_or(""));
+        push("status", self.status.as_deref().unwrap_or(""));
+        push("checked_at", self.checked_at.as_deref().unwrap_or(""));
+        push("zotero_modified", self.zotero_modified.as_deref().unwrap_or(""));
         out.push_str("}\n");
         out
     }
@@ -921,6 +999,22 @@ mod tests {
         assert!(s_pinker > s_cook, "pinker {s_pinker} should beat cook {s_cook}");
         assert!(s_pinker >= 3, "matched homicide/warfare/peace/decline: {s_pinker}");
         assert_eq!(s_cook, 0);
+    }
+
+    #[test]
+    fn a_status_field_is_set_in_place_and_round_trips() {
+        let body = "{\n  // my note\n  key: smith2020\n  title: \"A study\"\n}\n";
+        let once = set_hjson_field(body, "status", "retracted");
+        assert!(once.contains("// my note"), "{once}");
+        assert!(once.contains("  status: \"retracted\"\n}"), "{once}");
+        let twice = set_hjson_field(&set_hjson_field(&once, "checked_at", "2026-12-26"), "status", "ok");
+        assert_eq!(twice.matches("status:").count(), 1, "{twice}");
+        let e = BibEntry::from_hjson(&twice).unwrap();
+        assert_eq!(e.status.as_deref(), Some("ok"));
+        assert_eq!(e.checked_at.as_deref(), Some("2026-12-26"));
+        assert_eq!(SourceStatus::parse("Retracted"), Some(SourceStatus::Retracted));
+        // Exporters ignore it.
+        assert!(!e.to_bibtex().contains("status"));
     }
 
     #[test]
