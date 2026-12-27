@@ -291,7 +291,10 @@ pub(crate) fn print_trace_body(report: &crate::conlang::trace::TraceReport) {
 }
 
 /// LANG-1 P4.1 — derive a daughter lexicon from its proto.
-pub(crate) fn derive_lexicon_cmd(project: &Path, language: &str, yes: bool) -> Result<()> {
+/// 3.27 RS-J — `--at` applies only the rules dated up to that point (the
+/// daughter's eras); the forms are written in the daughter's orthography, and
+/// stress and tone carry where its phonology allows.
+pub(crate) fn derive_lexicon_cmd(project: &Path, language: &str, yes: bool, at: Option<&str>) -> Result<()> {
     let (store, hierarchy, daughter_book) = open_lang_book(project, language)?;
     let dia = load_diachronics(&store, &hierarchy, &daughter_book)?.ok_or_else(|| {
         Error::Config(format!("language `{language}` has no diachronics block"))
@@ -301,41 +304,265 @@ pub(crate) fn derive_lexicon_cmd(project: &Path, language: &str, yes: bool) -> R
     if proto_entries.is_empty() {
         eprintln!("note: proto `{proto_name}` has no dictionary entries to derive from");
     }
-    let derived =
-        crate::conlang::diachronic::apply::derive_lexicon(&proto_phon, &dia.rules, &proto_entries);
+    let daughter = crate::conlang::model::LanguageModel::load(&store, &hierarchy, &daughter_book)?;
+    let eras = crate::conlang::dating::Eras::new(&daughter.overview.as_ref().map(|o| o.eras.clone()).unwrap_or_default());
+    let rules = rules_as_of(&dia.rules, &eras, at, &daughter_book.title)?;
+    let daughter_phon = daughter.phonology.as_ref().filter(|p| !p.phonemes.is_empty());
+    let derived = crate::conlang::diachronic::apply::derive_lexicon_in(&proto_phon, &rules, &proto_entries, daughter_phon);
 
+    let at_label = at.map(|a| format!(" · as of {a}")).unwrap_or_default();
     println!(
-        "derive {language} from {proto_name} · {} · {}:",
-        super::wording::plural(dia.rules.len(), "rule", "rules"),
+        "derive {language} from {proto_name} · {}{at_label} · {}:",
+        super::wording::plural(rules.len(), "rule", "rules"),
         super::wording::entries(derived.len())
     );
+    if rules.len() < dia.rules.len() {
+        println!("  ({} dated after {} left out)", super::wording::plural(dia.rules.len() - rules.len(), "rule", "rules"), at.unwrap_or(""));
+    }
     for d in &derived {
         println!("  {:<14} > {:<14} {}", d.proto_form, d.form, d.gloss);
     }
 
     if yes {
-        let cfg = Config::load_layered(&ProjectLayout::new(project).config_path())?;
-        let mut added = 0usize;
-        let mut writer = DictionaryWriter::open(&store, &cfg, &daughter_book)?;
-        for d in &derived {
-            let entry = ImportEntry {
-                word: d.form.clone(),
-                pos: d.pos.clone(),
-                translation: d.gloss.clone(),
-                etymology: format!("from {proto_name} {} via sound change", d.proto_form),
-                ..Default::default()
-            };
-            match writer.add_imported(&entry) {
-                Ok(_) => added += 1,
-                Err(e) => eprintln!("  skipped {}: {e}", d.form),
-            }
-        }
-        writer.finish()?;
+        let added = write_derived(project, &store, &daughter_book, &derived, &proto_name, at)?;
         eprintln!("\nadded {} derived to {language}'s Dictionary", super::wording::entries(added));
     } else {
         eprintln!("\n(dry run — re-run with --yes to add the {} derived)", super::wording::entries(derived.len()));
     }
     Ok(())
+}
+
+/// 3.27 RS-J — the chain as of `at` (a year or an era of `eras`), or the
+/// whole chain.
+fn rules_as_of(
+    rules: &[crate::conlang::types::AllophonyRule],
+    eras: &crate::conlang::dating::Eras,
+    at: Option<&str>,
+    language: &str,
+) -> Result<Vec<crate::conlang::types::AllophonyRule>> {
+    let Some(at) = at else { return Ok(rules.to_vec()) };
+    let year = eras.start_of(at).ok_or_else(|| {
+        Error::Config(format!("`{at}` is not a year, a range or an era of {language} (Meta/overview `eras`)"))
+    })?;
+    Ok(crate::conlang::history::rules_at(rules, eras, year))
+}
+
+/// Add derived entries to a daughter's Dictionary; returns how many.
+fn write_derived(
+    project: &Path,
+    store: &Store,
+    daughter_book: &crate::store::node::Node,
+    derived: &[crate::conlang::diachronic::apply::DerivedEntry],
+    proto_name: &str,
+    at: Option<&str>,
+) -> Result<usize> {
+    let cfg = Config::load_layered(&ProjectLayout::new(project).config_path())?;
+    let mut added = 0usize;
+    let mut writer = DictionaryWriter::open(store, &cfg, daughter_book)?;
+    let when = at.map(|a| format!(" (as of {a})")).unwrap_or_default();
+    for d in derived {
+        let entry = ImportEntry {
+            word: d.form.clone(),
+            pos: d.pos.clone(),
+            translation: d.gloss.clone(),
+            etymology: format!("from {proto_name} *{} via sound change{when}", d.proto_form),
+            stress: d.stress,
+            tone: d.tone.clone(),
+            ..Default::default()
+        };
+        match writer.add_imported(&entry) {
+            Ok(_) => added += 1,
+            Err(e) => eprintln!("  skipped {}: {e}", d.form),
+        }
+    }
+    writer.finish()?;
+    Ok(added)
+}
+
+/// A `--rule` argument: SPE, optionally `@since`.
+fn parse_rule_arg(arg: &str) -> Result<crate::conlang::types::AllophonyRule> {
+    let (spe, since) = match arg.rsplit_once('@') {
+        Some((r, s)) if !s.trim().is_empty() => (r.trim(), Some(s.trim().to_string())),
+        _ => (arg.trim(), None),
+    };
+    let mut rule = crate::conlang::types::AllophonyRule::parse(spe)
+        .map_err(|e| Error::Config(format!("--rule `{arg}`: {e} (use `X > Y / A _ B`)")))?;
+    rule.since = since;
+    Ok(rule)
+}
+
+fn hjson_str(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// The `{ diachronics: … }` paragraph body.
+fn diachronics_body(proto: &str, rules: &[crate::conlang::types::AllophonyRule]) -> String {
+    let mut s = format!("{{ diachronics: {{\n    proto: {}\n    rules: [\n", hjson_str(proto));
+    for r in rules {
+        match &r.since {
+            Some(since) => s.push_str(&format!("      {{ rule: {}, since: {} }}\n", hjson_str(&r.source), hjson_str(since))),
+            None => s.push_str(&format!("      {{ rule: {} }}\n", hjson_str(&r.source))),
+        }
+    }
+    s.push_str("    ]\n} }\n");
+    s
+}
+
+/// The daughter's Meta/overview: the scaffold's, pointing at the proto, with
+/// the proto's eras (so `since` and `--at` mean the same years).
+fn daughter_overview(
+    body: &str,
+    proto: &str,
+    proto_family: &str,
+    eras: &std::collections::BTreeMap<String, crate::conlang::dating::EraSpan>,
+    at: Option<&str>,
+) -> String {
+    let family = if proto_family.trim().is_empty() { proto.to_string() } else { format!("{} › {proto}", proto_family.trim()) };
+    let mut out = crate::sources::set_hjson_field(body, "family", &family);
+    let when = at.map(|a| format!(" as of {a}")).unwrap_or_default();
+    out = crate::sources::set_hjson_field(
+        &out,
+        "notes",
+        &format!("Daughter of {proto}{when}: its words derive from {proto}'s through the diachronics block in Phonology."),
+    );
+    if !eras.is_empty() {
+        let items: Vec<String> = eras
+            .iter()
+            .map(|(k, v)| {
+                let mut parts = Vec::new();
+                if let Some(f) = v.from {
+                    parts.push(format!("from: {f}"));
+                }
+                if let Some(t) = v.to {
+                    parts.push(format!("to: {t}"));
+                }
+                format!("{k}: {{ {} }}", parts.join(", "))
+            })
+            .collect();
+        let line = format!("  eras: {{ {} }}", items.join(", "));
+        let mut lines: Vec<&str> = out.lines().collect();
+        if let Some(close) = lines.iter().rposition(|l| l.trim() == "}") {
+            lines.insert(close, &line);
+            let mut joined = lines.join("\n");
+            joined.push('\n');
+            out = joined;
+        }
+    }
+    out
+}
+
+/// 3.27 RS-J — `inkhaven language new-daughter <proto> <name> [--at] [--rule …]`.
+pub(crate) fn new_daughter(project: &Path, proto: &str, name: &str, at: Option<&str>, rule_args: &[String]) -> Result<()> {
+    let layout = ProjectLayout::new(project);
+    layout.require_initialized()?;
+    let cfg = Config::load_layered(&layout.config_path())?;
+    let store = Store::open(layout, &cfg)?;
+    let hierarchy = Hierarchy::load(&store)?;
+    let proto_book = all_language_books(&hierarchy)
+        .into_iter()
+        .find(|b| b.title.eq_ignore_ascii_case(proto.trim()))
+        .ok_or_else(|| super::wording::proto_language_not_found(proto))?;
+    let proto_model = crate::conlang::model::LanguageModel::load(&store, &hierarchy, &proto_book)?;
+    let proto_phon = proto_model.phon().clone();
+    if proto_phon.phonemes.is_empty() {
+        return Err(Error::Config(format!(
+            "`{}` has no phoneme inventory — a daughter's sounds are derived from the proto's",
+            proto_book.title
+        )));
+    }
+    let rules: Vec<_> = rule_args.iter().map(|r| parse_rule_arg(r)).collect::<Result<_>>()?;
+    let proto_overview = proto_model.overview.clone().unwrap_or_default();
+    let eras = crate::conlang::dating::Eras::new(&proto_overview.eras);
+    let effective = rules_as_of(&rules, &eras, at, &proto_book.title)?;
+
+    // The book, its overview, the inventory after the chain, the chain.
+    let book = init_language(&store, &cfg, name)?;
+    let h = Hierarchy::load(&store)?;
+    let overview = h
+        .children_of(Some(book.id))
+        .into_iter()
+        .find(|n| n.kind == NodeKind::Chapter && n.title.eq_ignore_ascii_case("Meta"))
+        .and_then(|meta| h.children_of(Some(meta.id)).into_iter().find(|n| n.title.eq_ignore_ascii_case("overview")))
+        .cloned();
+    if let Some(mut node) = overview {
+        let body = store.get_content(node.id)?.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        let body = crate::sources::set_hjson_field(&body, "name", name);
+        let new = daughter_overview(&body, &proto_book.title, &proto_overview.family, &proto_overview.eras, at);
+        // The paragraph file and the store both (a later `reindex` reads the file).
+        if let Some(rel) = &node.file {
+            crate::io_atomic::write(&store.project_root().join(rel), new.as_bytes()).map_err(Error::Io)?;
+        }
+        store.update_paragraph_content(&mut node, new.as_bytes())?;
+    }
+    let inventory = crate::conlang::diachronic::apply::inventory_after(&proto_phon, &effective, &proto_model.entries);
+    let inv_body = serde_json::to_string_pretty(&serde_json::json!({ "phonemes": inventory }))
+        .map_err(|e| Error::Store(format!("serialising the inventory: {e}")))?;
+    create_chapter_paragraph(&store, &cfg, &book, "Phonology", "inventory", &format!("{inv_body}\n"))?;
+    create_chapter_paragraph(&store, &cfg, &book, "Phonology", "diachronics", &diachronics_body(&proto_book.title, &rules))?;
+
+    // The derivation, in the daughter's orthography.
+    let daughter_phon = crate::conlang::Phonology { phonemes: inventory.clone(), ..Default::default() };
+    let derived =
+        crate::conlang::diachronic::apply::derive_lexicon_in(&proto_phon, &effective, &proto_model.entries, Some(&daughter_phon));
+    let added = if derived.is_empty() { 0 } else { write_derived(project, &store, &book, &derived, &proto_book.title, at)? };
+
+    let at_label = at.map(|a| format!(" as of {a}")).unwrap_or_default();
+    println!("new daughter `{name}` of {}{at_label}", proto_book.title);
+    println!(
+        "  inventory: {} ({})",
+        super::wording::plural(inventory.len(), "phoneme", "phonemes"),
+        inventory.iter().map(|p| p.ipa.as_str()).collect::<Vec<_>>().join(" ")
+    );
+    if rules.is_empty() {
+        let arg = if name.contains(char::is_whitespace) { format!("\"{name}\"") } else { name.to_string() };
+        println!("  diachronics: empty — add rules to `{name}/Phonology/diachronics`, then `inkhaven language derive-lexicon {arg} --yes`");
+    } else {
+        println!(
+            "  diachronics: {} ({} in effect)",
+            super::wording::plural(rules.len(), "rule", "rules"),
+            effective.len()
+        );
+    }
+    println!("  dictionary: {} derived from {}", super::wording::entries(added), proto_book.title);
+    for d in derived.iter().take(12) {
+        println!("    {:<14} > {:<14} {}", d.proto_form, d.form, d.gloss);
+    }
+    if derived.len() > 12 {
+        println!("    … {} more", derived.len() - 12);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod daughter_tests {
+    use super::*;
+
+    #[test]
+    fn a_rule_argument_parses_with_its_date_and_the_block_round_trips() {
+        let r = parse_rule_arg("k > h / V _ V@late_age").unwrap();
+        assert_eq!(r.since.as_deref(), Some("late_age"));
+        assert_eq!(r.source.trim(), "k > h / V _ V");
+        assert!(parse_rule_arg("not a rule").is_err());
+        let body = diachronics_body("Proto Kel", &[r, parse_rule_arg("p > f / _ #").unwrap()]);
+        let d = crate::conlang::types::diachronic::Diachronics::from_hjson(&body).unwrap().unwrap();
+        assert_eq!(d.proto.as_deref(), Some("Proto Kel"));
+        assert_eq!(d.rules.len(), 2);
+        assert_eq!(d.rules[0].since.as_deref(), Some("late_age"));
+        let empty = crate::conlang::types::diachronic::Diachronics::from_hjson(&diachronics_body("Proto Kel", &[])).unwrap();
+        assert!(empty.is_some_and(|d| d.rules.is_empty()), "a proto with no rules yet is still a history");
+    }
+
+    #[test]
+    fn the_overview_points_at_the_proto_and_carries_its_eras() {
+        let mut eras = std::collections::BTreeMap::new();
+        eras.insert("late_age".to_string(), crate::conlang::dating::EraSpan { from: Some(1450), to: None });
+        let body = "{\n  name: \"Low Kel\"\n  family: \"\"\n  notes: \"\"\n}\n";
+        let out = daughter_overview(body, "Kel", "Coastal", &eras, Some("late_age"));
+        let o = crate::language_entry::parse_meta_overview(&out).unwrap().unwrap();
+        assert_eq!(o.family, "Coastal › Kel");
+        assert_eq!(o.eras.get("late_age").and_then(|e| e.from), Some(1450));
+        assert!(out.contains("Daughter of Kel as of late_age"), "{out}");
+    }
 }
 
 /// 3.26 LP-E — one word as it stood in `at`: its proto form run through the

@@ -569,6 +569,38 @@ SPE notation as allophony), declared in a `diachronics` block in the
 The proto's inventory drives segmentation and the rule classes (the changes are
 defined on proto sounds).
 
+**Daughter languages (3.27).**
+
+- `inkhaven language derive-lexicon Eldar --at late_age [--yes]` applies only
+  the rules dated up to that point (a year, a range or an era of the daughter's
+  `Meta/overview`; undated rules always apply), so a daughter can be derived as
+  it stood mid-history. The derived forms are written in the **daughter's**
+  orthography: its default romanization scheme when it declares one, else each
+  phoneme's grapheme in its own inventory (a sound it does not list falls back
+  to the proto's spelling). A proto entry's lexical `stress` carries over when
+  the daughter still has that syllable and declares no stress rule of its own;
+  its `tone` carries when the daughter has a tone system and the word kept its
+  syllable count. Before 3.27 every rule applied regardless of `since`, and the
+  forms came out in the proto's spelling.
+- `inkhaven language new-daughter ProtoEldarin Sindarin [--at <year|era>]
+  [--rule "p > f / _ #"] [--rule "k > h / V _ V@late_age"]` scaffolds the
+  daughter in one step:
+  - the language book with the usual chapters;
+  - a `Meta/overview` whose `family` names the proto (`<proto family> ›
+    <proto>`), with the proto's `eras` copied so `since` and `--at` mean the
+    same years, and a note that it is a daughter;
+  - a `Phonology/inventory` of the sounds the derived lexicon uses (the proto's
+    definitions, new sounds classed vowel or consonant by their IPA);
+  - a `Phonology/diachronics` block naming the proto, with the `--rule`s in
+    order (`rule@since` dates one), or empty;
+  - the derived Dictionary, each entry's etymology naming its proto form.
+
+  With no rules the daughter starts as a copy of the proto's lexicon: add rules
+  to `Phonology/diachronics`, then re-run `derive-lexicon --yes`. A
+  diachronics block that names its proto but has no rules yet is read as the
+  language's history (before 3.27 it was ignored). `family-tree` and
+  `cognates` pick the daughter up unchanged.
+
 - `inkhaven language family-tree` prints the genealogical tree (each language
   under its declared `proto`).
 - `inkhaven language cognates ProtoEldarin --form takap` traces a proto-form's
@@ -1683,7 +1715,8 @@ Every `inkhaven language` subcommand, one line each, generated from the CLI's ow
 - `import` — Import a dictionary from another conlang/linguistics tool
 - `export` — Export a language's content to a portable artefact · `-o`
 - `generate-lexicon` — AI-assisted dictionary generation
-- `derive-lexicon` — Derive a daughter language's lexicon from its proto by applying the daughter's diachronic sound-change chain to every proto dictionary entry
+- `derive-lexicon` — Derive a daughter language's lexicon from its proto by applying the daughter's diachronic sound-change chain to every proto dictionary entry · (3.27) `--at <year|era>` applies only the rules dated by then; forms are written in the daughter's orthography
+- `new-daughter` — (3.27) Scaffold a daughter language of a proto: the book, an overview pointing at the proto, the inventory after the chain, the diachronics block, then the derived lexicon · `--at`, `--rule` (repeatable)
 - `derive` — Propose derived lexemes for a root: apply the language's derivational rules (agent nouns, diminutives, …) to the root, with allophony, and print the new word + sense + POS for each rule that fires
 - `gaps` — Semantic-gap finder · `--json`
 - `audit` — Audit a language's dictionary for consistency: headwords that break the phonotactics, homophones (entries sharing a surface form), and duplicate meanings (accidental synonyms) · `--json`

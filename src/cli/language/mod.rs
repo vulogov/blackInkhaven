@@ -660,8 +660,11 @@ pub fn run(project: &Path, cmd: LanguageCommand) -> Result<()> {
         LanguageCommand::SoundChange { language, form, json } => {
             sound_change(project, &language, &form, json)
         }
-        LanguageCommand::DeriveLexicon { language, yes } => {
-            derive_lexicon_cmd(project, &language, yes)
+        LanguageCommand::DeriveLexicon { language, yes, at } => {
+            derive_lexicon_cmd(project, &language, yes, at.as_deref())
+        }
+        LanguageCommand::NewDaughter { proto, name, at, rules } => {
+            diachronic::new_daughter(project, &proto, &name, at.as_deref(), &rules)
         }
         LanguageCommand::Derive {
             language,

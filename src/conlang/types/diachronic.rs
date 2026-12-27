@@ -22,7 +22,8 @@ pub struct Diachronics {
 
 impl Diachronics {
     /// Parse a `{ diachronics: { proto, rules } }` block. `None` when there
-    /// are no rules (so the loader skips unrelated Phonology paragraphs).
+    /// are no rules and no proto (so the loader skips unrelated Phonology
+    /// paragraphs).
     pub fn from_hjson(body: &str) -> Result<Option<Self>, String> {
         if body.trim().is_empty() {
             return Ok(None);
@@ -34,7 +35,11 @@ impl Diachronics {
         }
         let block = crate::language_entry::extract_hjson_block(body).unwrap_or(body);
         match crate::hjson_guard::from_str::<Wrapper>(block) {
-            Ok(w) if !w.diachronics.rules.is_empty() => Ok(Some(w.diachronics)),
+            // 3.27 RS-J — a block naming its proto with no rules yet (what
+            // `language new-daughter` writes) is still the language's history.
+            Ok(w) if !w.diachronics.rules.is_empty() || w.diachronics.proto.as_deref().is_some_and(|p| !p.trim().is_empty()) => {
+                Ok(Some(w.diachronics))
+            }
             Ok(_) => Ok(None),
             Err(e) => Err(format!("diachronics HJSON parse failed: {e}")),
         }

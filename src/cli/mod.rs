@@ -5263,6 +5263,31 @@ pub enum LanguageCommand {
         /// Add the derived forms to the daughter's Dictionary.
         #[arg(long)]
         yes: bool,
+        /// 3.27 RS-J — apply only the rules dated up to this point (a Timeline
+        /// year or an era of the daughter's Meta/overview); undated rules
+        /// always apply.
+        #[arg(long)]
+        at: Option<String>,
+    },
+
+    /// 3.27 RS-J — scaffold a daughter language of `proto`: the book, a Meta
+    /// overview pointing at the proto (with its eras), the inventory after the
+    /// sound-change chain, the diachronics block (empty unless `--rule` is
+    /// given), then the derived lexicon. `family-tree` and `cognates` pick it
+    /// up.
+    NewDaughter {
+        /// The proto language (a language book).
+        proto: String,
+        /// The new daughter's name.
+        name: String,
+        /// Apply only the rules dated up to this point (a year or an era of
+        /// the proto's Meta/overview).
+        #[arg(long)]
+        at: Option<String>,
+        /// A sound change, SPE (`p > f / _ #`); repeat in order. `rule@since`
+        /// dates it (`k > h / V _ V@late_age`).
+        #[arg(long = "rule")]
+        rules: Vec<String>,
     },
 
     /// LANG-1 P3.5 — add an idiom (a phrase with a literal word-by-word gloss
@@ -7336,6 +7361,8 @@ fn command_mutates(command: &Command) -> bool {
                     | LanguageCommand::MetaphorAdd { .. }
                     | LanguageCommand::LinkPlace { .. }
                     | LanguageCommand::LinkCharacter { .. }
+                    | LanguageCommand::DeriveLexicon { yes: true, .. }
+                    | LanguageCommand::NewDaughter { .. }
             )
     )
 }

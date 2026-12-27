@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | **Proposed 2026-12-24 for 3.27.0** · phases RS-A … RS-M in three strands · decisions D1–D10 **confirmed 2026-12-24 as proposed** · RS-A, RS-B built 2026-12-24 · RS-C … RS-E, RS-G, RS-K built 2026-12-25/26 · RS-M, RS-L built 2026-12-26 · RS-H, RS-I, RS-F built 2026-12-27 |
+| **Status** | **Proposed 2026-12-24 for 3.27.0** · phases RS-A … RS-M in three strands · decisions D1–D10 **confirmed 2026-12-24 as proposed** · RS-A, RS-B built 2026-12-24 · RS-C … RS-E, RS-G, RS-K built 2026-12-25/26 · RS-M, RS-L built 2026-12-26 · RS-H, RS-I, RS-F, RS-J built 2026-12-27 — track complete |
 | **Builds on** | The reader family and the Editorial Pass (SENTINEL, KEN, BONDS, LECTOR, CHORUS/Inner Stylist, CANON reader; `cli::editorial::collect`), CHRONICLE (milestones), CANON (decision ledger), INTENT (`intent::consult_raw`), the Output pane, LANG-PROSE (`#lang` spans, hover card, prosody, eras), the HTML Language appendix (TDOC-4.4), Sources/`sources.bib`, RESRCH-ANSWER (fact card, endnotes, `/drift`, `/anachronism`, `--check`), RESRCH-READ (Zotero, `/claims`, open-access metadata) |
 | **Theme** | Three things Inkhaven knows stop at the edge of the tool. **The readers do not know what changed.** Every run re-reads the whole book, findings have no stable identity, a dismissed finding returns when its wording moves, and nothing can say "this revision broke these three things". **The conlang does not reach the reader.** A `#lang` span keeps its language tag but loses its font in EPUB and HTML, never carries a gloss or pronunciation, leaks as raw markup into the Shunn manuscript, and the Language appendix is HTML-only and lists the whole dictionary. **Research does not reach the reader either.** EPUB has no citations at all, citation style is a Typst-only setting, nothing checks whether a cited paper was retracted, and the editor itself shows only Typst errors in its gutter. REVISE-SHIP makes the readers revision-aware, and makes the conlang and the research ship with the book in every format. |
 | **New runtime crates** | **None downloaded.** `hayagriva` (0.9.1) is already compiled in through `typst-library`; RS-K makes it a direct, pinned dependency at the same version. Everything else reuses existing modules. Network: one new use of an API Inkhaven already calls (OpenAlex, RS-L); a second host only if D8 chooses it. |
@@ -304,7 +304,7 @@
   read `Kel — katan` in `inkhaven index` and the HTML index page. The heading is localised
   (en/ru/fr/de/es).
 
-#### RS-J — Daughter languages
+#### RS-J — Daughter languages — **built**
 - `language derive-lexicon` gains `--at <year|era>`, which applies only the rules dated up
   to that point (the LP-E `since`). It writes the daughter's own orthography, re-romanizing the
   derived phonemes through the daughter's writing system. Stress and tone carry over where
@@ -313,6 +313,15 @@
   inventory after the chain, a Meta overview pointing at the proto, an empty diachronics
   block if none is given, then the derivation. `family-tree` and `cognates` pick it up
   unchanged.
+- *As built:* `apply::derive_lexicon_in` renders the derived phonemes through the daughter's
+  default romanization (else its graphemes, else the proto's, else the IPA); lexical stress
+  carries when the syllable still exists and the daughter has no stress rule, tone when the
+  daughter has a tone system and the syllable count held. `--at` resolves against the
+  daughter's eras (`derive-lexicon`) or the proto's (`new-daughter`, which copies them into
+  the daughter's overview). `new-daughter` takes `--rule` (repeatable, `rule@since`); with
+  none it writes a proto-only diachronics block, which the loader now accepts. The inventory
+  is the set of sounds the derived lexicon uses, in the proto's order; with no proto lexicon,
+  the proto inventory run through the chain sound by sound.
 
 ### Strand 3 — Research reaches the reader
 

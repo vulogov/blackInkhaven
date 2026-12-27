@@ -647,6 +647,10 @@ pub(crate) struct ImportEntry {
     pub notes: String,
     /// LANG-1 P2.4/P2.5 — semantic-domain tags.
     pub domain: Vec<String>,
+    /// 3.27 RS-J — lexical stress (0-based syllable), carried by a derivation.
+    pub stress: Option<usize>,
+    /// 3.27 RS-J — lexical tone, carried by a derivation.
+    pub tone: Option<String>,
 }
 
 /// Add a fully-populated dictionary entry from an
@@ -1200,6 +1204,12 @@ pub(crate) fn build_imported_entry_body(entry: &ImportEntry) -> String {
             .collect::<Vec<_>>()
             .join(", ");
         out.push_str(&format!("  domain:       [{items}]\n"));
+    }
+    if let Some(i) = entry.stress {
+        out.push_str(&format!("  stress:       {i}\n"));
+    }
+    if let Some(t) = &entry.tone {
+        out.push_str(&format!("  tone:         \"{}\"\n", escape_hjson(t)));
     }
     out.push_str("}\n");
     out

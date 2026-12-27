@@ -24,7 +24,7 @@ pub const GROUPS: &[(&str, &[&str])] = &[
     ("Set-up and lexicon", &[
         "init", "list", "doctor", "scaffold", "suggest-phonemes", "define-rule", "grammar",
         "add-word", "remove-word", "query", "sort-dictionary", "import", "export",
-        "generate-lexicon", "derive-lexicon", "derive", "gaps", "audit", "stats", "scan-manuscript",
+        "generate-lexicon", "derive-lexicon", "new-daughter", "derive", "gaps", "audit", "stats", "scan-manuscript",
     ]),
     ("Phonology", &[
         "generate-word", "syllabify", "ipa", "stress", "romanize", "tone", "scan", "trace", "rules",
