@@ -27,7 +27,18 @@ pub fn run(project: &Path, book_name: Option<&str>, format: &str, out: Option<&P
     let lexicon: Vec<LexTerm> = lex_entries.iter().map(to_lex_term).collect();
 
     let (usages, sense_usages) = harvest_usages(&layout, &h, book_name, &lex_entries)?;
-    let entries = index_verborum::build(&lexicon, &usages, &sense_usages);
+    let mut entries = index_verborum::build(&lexicon, &usages, &sense_usages);
+    // 3.27 RS-I — `sources.index_verborum_conlang`: the conlang headwords the
+    // prose uses, under their language.
+    if cfg.sources.index_verborum_conlang {
+        let only = match book_name {
+            Some(_) => Some(super::resolve_user_book(&h, book_name, "index-verborum").map_err(Error::Store)?.id),
+            None => None,
+        };
+        let apps = crate::conlang::appendix::for_store_mode(crate::conlang::appendix::AppendixMode::Used, &store, &h, only);
+        entries.extend(crate::conlang::appendix::verborum_entries(&apps));
+        entries.sort_by(|a, b| a.term.to_lowercase().cmp(&b.term.to_lowercase()));
+    }
     let heading = index_verborum::heading_for_language(&cfg.language);
 
     let rendered = match format.to_ascii_lowercase().as_str() {

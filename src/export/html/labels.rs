@@ -16,6 +16,8 @@ pub struct Labels {
     pub notes: &'static str,
     /// 3.25 READ-F — title of the generated page of cited works.
     pub bibliography: &'static str,
+    /// 3.27 RS-I — title of the Language appendix.
+    pub language: &'static str,
 }
 
 impl Labels {
@@ -29,6 +31,7 @@ impl Labels {
                 built_with: "Сделано с помощью",
                 notes: "Примечания",
                 bibliography: "Библиография",
+                language: "Язык",
             },
             "fr" | "french" | "français" | "francais" => Labels {
                 contents: "Sommaire",
@@ -38,6 +41,7 @@ impl Labels {
                 built_with: "Réalisé avec",
                 notes: "Notes",
                 bibliography: "Bibliographie",
+                language: "Langue",
             },
             "de" | "german" | "deutsch" => Labels {
                 contents: "Inhalt",
@@ -47,6 +51,7 @@ impl Labels {
                 built_with: "Erstellt mit",
                 notes: "Anmerkungen",
                 bibliography: "Literaturverzeichnis",
+                language: "Sprache",
             },
             "es" | "spanish" | "español" | "espanol" => Labels {
                 contents: "Contenido",
@@ -56,6 +61,7 @@ impl Labels {
                 built_with: "Hecho con",
                 notes: "Notas",
                 bibliography: "Bibliografía",
+                language: "Lengua",
             },
             _ => Labels {
                 contents: "Contents",
@@ -65,6 +71,7 @@ impl Labels {
                 built_with: "Built with",
                 notes: "Notes",
                 bibliography: "Bibliography",
+                language: "Language",
             },
         }
     }

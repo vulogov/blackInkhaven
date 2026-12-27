@@ -31,14 +31,26 @@ pub fn run(project: &Path, book_name: Option<&str>, format: &str, out: Option<&P
         }
     }
     terms.extend(cfg.docs.index.terms.iter().cloned());
-    if terms.is_empty() {
+    // 3.27 RS-I — `docs.index.conlang`: the conlang headwords the prose uses.
+    let conlang = if cfg.docs.index.conlang {
+        let only = match book_name {
+            Some(_) => Some(super::resolve_user_book(&h, book_name, "index").map_err(Error::Store)?.id),
+            None => None,
+        };
+        let apps = crate::conlang::appendix::for_store_mode(crate::conlang::appendix::AppendixMode::Used, &store, &h, only);
+        crate::conlang::appendix::index_entries(&apps, &|c| c.to_string())
+    } else {
+        Vec::new()
+    };
+    if terms.is_empty() && conlang.is_empty() {
         return Err(Error::Config(
             "index: no terms to index — add Glossary entries or list them in `docs.index.terms`".into(),
         ));
     }
 
     let units = gather_units(&layout, &h, book_name)?;
-    let entries = book_index::build(&terms, &see_refs, &units);
+    let mut entries = book_index::build(&terms, &see_refs, &units);
+    crate::conlang::appendix::merge_index(&mut entries, conlang);
 
     let rendered = match format.to_ascii_lowercase().as_str() {
         "md" | "markdown" => render_md(&entries),

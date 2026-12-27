@@ -830,6 +830,13 @@ Both keys are overridden per run by
       // pandoc | rendered
       citations: "pandoc"
     }
+    // 3.27 — how the conlang travels with the book
+    conlang: {
+      // footnote | gloss | none
+      first_use: "footnote",
+      // used | full | off
+      appendix: "used"
+    }
   }
 }
 ```
@@ -855,6 +862,19 @@ Both keys are overridden per run by
   whose paragraph changed after citing with
   `(stale)` (not in `keys` mode, where a bare
   `@key` has nowhere to carry it).
+- `conlang.first_use` (3.27) — the first use of a
+  conlang word per chapter: `footnote` (default:
+  pronunciation, gloss, root and cell), `gloss`
+  (the gloss in parentheses) or `none`. Typst, PDF
+  and EPUB footnotes; the HTML site's page Notes
+  plus a `title` tooltip. `#lang("kel", gloss:
+  "…")[…]` gives the author's gloss, `note: false`
+  suppresses it. See [CONLANG.md](CONLANG.md).
+- `conlang.appendix` (3.27) — the Language
+  appendix: `used` (default: the headwords the prose
+  uses), `full` (the whole dictionary) or `off`. In
+  the assembled Typst book, `export typst|pdf`, the
+  EPUB and the HTML Language page.
 
 ## `manuscript` (3.27+)
 
@@ -3288,6 +3308,7 @@ docs: {
   index: {
     from_glossary: true
     terms:         []
+    conlang:       false    // 3.27 — add the conlang words the prose uses
   }
 }
 ```
@@ -3301,6 +3322,7 @@ docs: {
 | `variables` | map<string, string> | `{}` | TDOC-3 `{{key}}` substitutions applied at assembly across every export. |
 | `index.from_glossary` | bool | `true` | Include every Glossary canonical term (synonyms become `see`-refs). |
 | `index.terms` | list of strings | `[]` | Extra index terms (names, topics) beyond the Glossary. |
+| `index.conlang` | bool | `false` | (3.27) Add the conlang headwords the prose uses (inside `#lang` spans), as `<Language> — <headword>`. |
 
 ### `html`
 

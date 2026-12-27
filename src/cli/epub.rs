@@ -151,6 +151,7 @@ fn collect_chapters(
         renderer: crate::assemble::ExportRenderer::new(store.layout(), h),
         langs: crate::conlang::span::LangTable::load(store, h),
         used_langs: Default::default(),
+        glosser: std::cell::RefCell::new(crate::conlang::span_notes::Glosser::for_store(cfg, store, h)),
         plan: citation_plan(store, h, cfg, book),
         linker: std::cell::RefCell::new({
             let entries = crate::export::bundle::collect_bib_entries(store.layout(), h);
@@ -168,6 +169,7 @@ fn collect_chapters(
         }
         let mut body = String::new();
         let mut images = Vec::new();
+        prose.glosser.borrow_mut().reset();
         append_branch_prose(&prose, chapter, &mut body, &mut images, false, paragraph_headings)?;
         // A3 — promote all footnote placeholders in one pass so ids are unique
         // across the whole chapter and the notes collect into a single section.
@@ -192,6 +194,15 @@ fn collect_chapters(
             body_xhtml: body,
             images: Vec::new(),
         });
+    }
+    // 3.27 RS-I — the Language appendix (`export.conlang.appendix`) as the
+    // last chapter; a language with a script ships its font.
+    let apps = crate::conlang::appendix::for_store(cfg, store, h, Some(book.id));
+    if !apps.is_empty() {
+        let title = crate::export::html::labels::Labels::for_language(&cfg.language).language.to_string();
+        let body = format!("<h1>{}</h1>\n{}", epub::escape_xml(&title), crate::conlang::appendix::render_html(&apps, true, false));
+        prose.used_langs.borrow_mut().extend(apps.iter().filter(|a| a.rows.iter().any(|r| r.script.is_some())).map(|a| a.info.name.clone()));
+        chapters.push(EpubChapter { title, body_xhtml: body, images: Vec::new() });
     }
     let fonts = epub_fonts(store.project_root(), &prose.langs, &prose.used_langs.borrow());
     Ok((chapters, fonts))
@@ -265,6 +276,9 @@ struct ProseCtx<'a> {
     plan: crate::export::citations::CitationPlan,
     /// 3.27 RS-K — `@key` → citation, linked to the Bibliography chapter.
     linker: std::cell::RefCell<crate::export::html::cites::CiteLinker>,
+    /// 3.27 RS-H — first-use notes (the EPUB's popup footnotes), reset per
+    /// chapter.
+    glosser: std::cell::RefCell<crate::conlang::span_notes::Glosser<'a>>,
 }
 
 impl ProseCtx<'_> {
@@ -327,7 +341,7 @@ fn append_branch_prose(
                 // 3.26 LP-D — `#lang` spans carry `lang` / `xml:lang`.
                 let cited = ctx.cite(child, &raw);
                 let mut spans = crate::conlang::span::HtmlSpans::default();
-                let stashed = spans.stash(&cited, &ctx.langs);
+                let stashed = spans.stash_with(&cited, &ctx.langs, Some(&mut ctx.glosser.borrow_mut()));
                 let xhtml = spans.restore(&epub::typst_to_xhtml_pending(&stashed), true);
                 ctx.used_langs.borrow_mut().extend(spans.languages());
                 body.push_str(&xhtml);

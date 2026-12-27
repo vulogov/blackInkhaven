@@ -44,6 +44,10 @@ pub struct LangSpan {
     pub inner_end: usize,
     /// Just past the closing `]`.
     pub end: usize,
+    /// 3.27 RS-H — the author's own gloss (`#lang("kel", gloss: "…")[…]`).
+    pub gloss: Option<String>,
+    /// 3.27 RS-H — `note: false` keeps the export from adding a first-use note.
+    pub note: Option<bool>,
 }
 
 impl LangSpan {
@@ -77,7 +81,8 @@ fn find(body: &str, allow_blank_lines: bool) -> Vec<LangSpan> {
         if start > 0 && bytes[start - 1] == b'\\' {
             continue;
         }
-        let Some((key, after_paren)) = parse_key(body, start + HEAD.len()) else { continue };
+        let Some(head) = parse_head(body, start + HEAD.len()) else { continue };
+        let after_paren = head.after;
         let mut i = after_paren;
         while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
             i += 1;
@@ -91,14 +96,25 @@ fn find(body: &str, allow_blank_lines: bool) -> Vec<LangSpan> {
         if !allow_blank_lines && has_blank_line(inner) {
             continue;
         }
-        out.push(LangSpan { key, start, inner_start, inner_end, end: inner_end + 1 });
+        out.push(LangSpan { key: head.key, start, inner_start, inner_end, end: inner_end + 1, gloss: head.gloss, note: head.note });
         from = inner_end + 1;
     }
     out
 }
 
-/// `"key")` from `at` (just past `#lang(`): the key and the offset past `)`.
-fn parse_key(body: &str, at: usize) -> Option<(String, usize)> {
+/// The parsed head of a span.
+struct Head {
+    key: String,
+    gloss: Option<String>,
+    note: Option<bool>,
+    /// The offset past `)`.
+    after: usize,
+}
+
+/// `"key")` from `at` (just past `#lang(`), or — 3.27 RS-H — `"key", gloss:
+/// "…", note: false)`. Unknown named arguments are skipped (a string or a
+/// boolean); anything else makes the head no span.
+fn parse_head(body: &str, at: usize) -> Option<Head> {
     let rest = &body[at..];
     let q = rest.trim_start().strip_prefix('"')?;
     let close = q.find('"')?;
@@ -106,11 +122,67 @@ fn parse_key(body: &str, at: usize) -> Option<(String, usize)> {
     if key.is_empty() || key.contains('\n') {
         return None;
     }
-    let after_quote = &q[close + 1..];
-    let after_trim = after_quote.trim_start();
-    let paren = after_trim.strip_prefix(')')?;
-    let consumed = rest.len() - paren.len();
-    Some((key, at + consumed))
+    let mut tail = &q[close + 1..];
+    let (mut gloss, mut note) = (None, None);
+    loop {
+        let t = tail.trim_start();
+        if let Some(p) = t.strip_prefix(')') {
+            tail = p;
+            break;
+        }
+        let t = t.strip_prefix(',')?.trim_start();
+        if let Some(p) = t.strip_prefix(')') {
+            tail = p;
+            break;
+        }
+        let colon = t.find(':')?;
+        let name = t[..colon].trim();
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            return None;
+        }
+        let v = t[colon + 1..].trim_start();
+        if let Some(sv) = v.strip_prefix('"') {
+            let (text, after) = typst_string(sv)?;
+            if name == "gloss" {
+                gloss = Some(text).filter(|g: &String| !g.trim().is_empty());
+            }
+            tail = after;
+        } else if let Some(after) = v.strip_prefix("true") {
+            if name == "note" {
+                note = Some(true);
+            }
+            tail = after;
+        } else if let Some(after) = v.strip_prefix("false") {
+            if name == "note" {
+                note = Some(false);
+            }
+            tail = after;
+        } else {
+            return None;
+        }
+    }
+    let consumed = rest.len() - tail.len();
+    Some(Head { key, gloss, note, after: at + consumed })
+}
+
+/// A Typst string literal's text from just past its opening quote, and the
+/// rest after its closing quote. `\"`, `\\`, `\n` and `\t` are unescaped.
+fn typst_string(s: &str) -> Option<(String, &str)> {
+    let mut out = String::new();
+    let mut chars = s.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '"' => return Some((out, &s[i + 1..])),
+            '\n' => return None,
+            '\\' => match chars.next()?.1 {
+                'n' => out.push(' '),
+                't' => out.push(' '),
+                o => out.push(o),
+            },
+            o => out.push(o),
+        }
+    }
+    None
 }
 
 /// The `]` that closes the `[` just before `from`: nesting, backslash escapes
@@ -135,12 +207,12 @@ pub fn span_at(body: &str, at: usize) -> Option<LangSpan> {
 
 /// `body` with every span replaced by its inner text (recursively).
 pub fn unwrap(body: &str) -> String {
-    rewrite(body, false, &mut |_, inner| inner.to_string())
+    rewrite(body, false, &mut |_, _, inner| inner.to_string())
 }
 
 /// Replace every span (outermost first, inner spans rewritten before their
 /// parent sees them) by what `f(span, rewritten inner)` returns.
-fn rewrite(body: &str, allow_blank_lines: bool, f: &mut dyn FnMut(&LangSpan, &str) -> String) -> String {
+fn rewrite(body: &str, allow_blank_lines: bool, f: &mut dyn FnMut(&LangSpan, &str, &str) -> String) -> String {
     let spans = find(body, allow_blank_lines);
     if spans.is_empty() {
         return body.to_string();
@@ -150,7 +222,7 @@ fn rewrite(body: &str, allow_blank_lines: bool, f: &mut dyn FnMut(&LangSpan, &st
     for s in &spans {
         out.push_str(&body[last..s.start]);
         let inner = rewrite(s.inner(body), allow_blank_lines, f);
-        out.push_str(&f(s, &inner));
+        out.push_str(&f(s, s.inner(body), &inner));
         last = s.end;
     }
     out.push_str(&body[last..]);
@@ -166,7 +238,7 @@ pub fn texts(body: &str) -> Vec<(String, String)> {
 /// `body` with every span's text blanked out (the markup and the inner text
 /// both), so what remains is the prose *outside* the spans.
 pub fn outside(body: &str) -> String {
-    rewrite(body, false, &mut |_, _| " ".to_string())
+    rewrite(body, false, &mut |_, _, _| " ".to_string())
 }
 
 /// LP-E — a key may name a variety after a `/` (`kel/lowland`): the language
@@ -190,6 +262,9 @@ pub struct LangInfo {
     pub iso: String,
     /// The writing system's font block, when the language has one.
     pub font: Option<FontConfig>,
+    /// 3.27 RS-H — the language book (the exporters load its model for
+    /// first-use notes and the appendix).
+    pub book: Option<uuid::Uuid>,
 }
 
 impl LangInfo {
@@ -287,7 +362,7 @@ impl LangTable {
                 .into_iter()
                 .filter_map(fetch)
                 .find_map(|b| FontConfig::from_hjson(&b).ok().flatten());
-            langs.push(LangInfo { name: book.title.clone(), iso, font });
+            langs.push(LangInfo { name: book.title.clone(), iso, font, book: Some(book.id) });
         }
         Self { langs }
     }
@@ -321,10 +396,26 @@ impl LangTable {
 /// language's script font (glyph fallback on, so romanized text still renders)
 /// and hyphenation off. An unknown key still compiles (hyphenation off only).
 pub fn expand_for_typst(body: &str, table: &LangTable) -> String {
+    expand_for_typst_with(body, table, None)
+}
+
+/// 3.27 RS-H — [`expand_for_typst`] with first-use notes (`glosser`) and the
+/// `para:igt` blocks as Typst grids. The caller resets the glosser at each
+/// chapter.
+pub fn expand_for_typst_with(
+    body: &str,
+    table: &LangTable,
+    mut glosser: Option<&mut crate::conlang::span_notes::Glosser<'_>>,
+) -> String {
+    let body = if body.contains("// igt:") {
+        std::borrow::Cow::Owned(crate::conlang::span_notes::igt_to_typst(body, table))
+    } else {
+        std::borrow::Cow::Borrowed(body)
+    };
     if !body.contains(HEAD) {
-        return body.to_string();
+        return body.into_owned();
     }
-    rewrite(body, true, &mut |s, inner| {
+    rewrite(&body, true, &mut |s, raw, inner| {
         let info = table.resolve(&s.key);
         let font = info
             .and_then(LangInfo::font_family)
@@ -337,8 +428,41 @@ pub fn expand_for_typst(body: &str, table: &LangTable) -> String {
             Some((l, None)) => format!("lang: \"{l}\", "),
             None => String::new(),
         };
-        format!("#text({font}{lang}hyphenate: false)[{inner}]")
+        let note = glosser.as_deref_mut().and_then(|g| g.note(s, &unwrap(raw), table)).map(|n| n.typst).unwrap_or_default();
+        format!("#text({font}{lang}hyphenate: false)[{inner}]{note}")
     })
+}
+
+/// 3.27 RS-H — a whole book's Typst source (the combined export): spans and
+/// interlinears expanded, the glosser reset at every level-1 heading so a
+/// word is noted once per chapter.
+pub fn expand_book_for_typst(
+    body: &str,
+    table: &LangTable,
+    glosser: &mut crate::conlang::span_notes::Glosser<'_>,
+) -> String {
+    let mut out = String::with_capacity(body.len() + 256);
+    for chunk in chapter_chunks(body) {
+        if chunk.starts_with("= ") {
+            glosser.reset();
+        }
+        out.push_str(&expand_for_typst_with(chunk, table, Some(glosser)));
+    }
+    out
+}
+
+/// `body` cut before every line that starts a level-1 heading.
+fn chapter_chunks(body: &str) -> Vec<&str> {
+    let mut cuts = vec![0];
+    let mut at = 0;
+    for line in body.split_inclusive('\n') {
+        if at > 0 && line.starts_with("= ") {
+            cuts.push(at);
+        }
+        at += line.len();
+    }
+    cuts.push(body.len());
+    cuts.windows(2).map(|w| &body[w[0]..w[1]]).filter(|c| !c.is_empty()).collect()
 }
 
 fn typst_str(s: &str) -> String {
@@ -526,46 +650,108 @@ pub fn font_css(fonts: &[ShippedFont], dir: &str) -> String {
 const H_OPEN: char = '\u{E010}';
 const H_MID: char = '\u{E011}';
 const H_CLOSE: char = '\u{E012}';
+/// 3.27 RS-H — an interlinear block's marker (`H_BLOCK n H_BLOCK_END`).
+const H_BLOCK: char = '\u{E013}';
+const H_BLOCK_END: char = '\u{E014}';
 
 /// The HTML / EPUB carrier: [`HtmlSpans::stash`] before the Typst → HTML
 /// chain, [`HtmlSpans::restore`] after it.
 #[derive(Debug, Default)]
 pub struct HtmlSpans {
-    tags: Vec<(String, String)>,
+    /// (BCP 47 tag, language name, tooltip).
+    tags: Vec<(String, String, Option<String>)>,
+    /// 3.27 RS-H — interlinear blocks: (language name, HTML table, XHTML table).
+    blocks: Vec<(String, String, String)>,
 }
 
 impl HtmlSpans {
     /// 3.27 RS-G — the language names stashed so far (the ones whose fonts
     /// the export ships).
     pub fn languages(&self) -> std::collections::BTreeSet<String> {
-        self.tags.iter().map(|(_, n)| n.clone()).collect()
+        self.tags.iter().map(|(_, n, _)| n.clone()).chain(self.blocks.iter().map(|(n, _, _)| n.clone())).collect()
     }
 
     /// Replace every span's head with an open marker and its `]` with a close
     /// marker; the inner text stays in place for the converters.
+    #[cfg(test)]
     pub fn stash(&mut self, body: &str, table: &LangTable) -> String {
+        self.stash_with(body, table, None)
+    }
+
+    /// 3.27 RS-H — [`Self::stash`] with first-use notes: the note's
+    /// `#footnote[…]` (or ` (gloss)`) follows the span for the converters, and
+    /// the span's gloss becomes its `title`. Interlinear blocks are stashed
+    /// whole and come back as tables.
+    pub fn stash_with(
+        &mut self,
+        body: &str,
+        table: &LangTable,
+        glosser: Option<&mut crate::conlang::span_notes::Glosser<'_>>,
+    ) -> String {
+        self.stash_noted(body, table, glosser, &mut |n| n.typst.clone())
+    }
+
+    /// [`Self::stash_with`], with `sink` deciding what follows a noted span
+    /// (the HTML site turns a footnote into a page endnote and its marker).
+    pub fn stash_noted(
+        &mut self,
+        body: &str,
+        table: &LangTable,
+        mut glosser: Option<&mut crate::conlang::span_notes::Glosser<'_>>,
+        sink: &mut dyn FnMut(&crate::conlang::span_notes::SpanNote) -> String,
+    ) -> String {
+        let body = self.stash_igt(body, table);
         if !body.contains(HEAD) {
-            return body.to_string();
+            return body;
         }
-        rewrite(body, false, &mut |s, inner| {
+        rewrite(&body, false, &mut |s, raw, inner| {
             let (tag, name) = match table.resolve(&s.key) {
                 Some(l) => (l.bcp47(), l.name.clone()),
                 None => (LangInfo { name: s.key.clone(), ..Default::default() }.bcp47(), s.key.clone()),
             };
+            let plain = unwrap(raw);
+            let (title, note) = match glosser.as_deref_mut() {
+                Some(g) => (g.title(s, &plain, table), g.note(s, &plain, table).map(|n| sink(&n)).unwrap_or_default()),
+                None => (None, String::new()),
+            };
             let n = self.tags.len();
-            self.tags.push((tag, name));
-            format!("{H_OPEN}{n}{H_MID}{inner}{H_CLOSE}")
+            self.tags.push((tag, name, title));
+            format!("{H_OPEN}{n}{H_MID}{inner}{H_CLOSE}{note}")
         })
     }
 
+    fn stash_igt(&mut self, body: &str, table: &LangTable) -> String {
+        if !body.contains("// igt:") {
+            return body.to_string();
+        }
+        let blocks = crate::conlang::span_notes::find_igt(body);
+        if blocks.is_empty() {
+            return body.to_string();
+        }
+        let mut out = String::with_capacity(body.len());
+        let mut last = 0;
+        for (start, end, b) in blocks {
+            out.push_str(&body[last..start]);
+            let n = self.blocks.len();
+            let name = table.resolve(&b.language).map(|l| l.name.clone()).unwrap_or_else(|| b.language.clone());
+            self.blocks.push((name, b.to_html(table, false), b.to_html(table, true)));
+            out.push_str(&format!("\n{H_BLOCK}{n}{H_BLOCK_END}\n\n"));
+            last = end;
+        }
+        out.push_str(&body[last..]);
+        out
+    }
+
     /// Put `<span lang="…">` (and `xml:lang` for XHTML) in place of the
-    /// markers of a rendered page.
+    /// markers of a rendered page, and the interlinear tables in place of
+    /// their markers (dropping the `<p>` a converter wrapped them in).
     pub fn restore(&self, html: &str, xhtml: bool) -> String {
+        let html = self.restore_blocks(html, xhtml);
         if !html.contains(H_OPEN) {
-            return html.to_string();
+            return html;
         }
         let mut out = String::with_capacity(html.len() + 64);
-        let mut rest = html;
+        let mut rest = html.as_str();
         loop {
             let Some(i) = rest.find([H_OPEN, H_CLOSE]) else {
                 out.push_str(rest);
@@ -584,14 +770,31 @@ impl HtmlSpans {
             };
             let idx: Option<usize> = rest[..m].parse().ok();
             rest = &rest[m + H_MID.len_utf8()..];
-            let (tag, name) = idx.and_then(|n| self.tags.get(n)).cloned().unwrap_or_default();
+            let (tag, name, title) = idx.and_then(|n| self.tags.get(n)).cloned().unwrap_or_default();
             let esc = |s: &str| s.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;");
             let xml = if xhtml { format!(" xml:lang=\"{}\"", esc(&tag)) } else { String::new() };
+            let title = title.map(|t| format!(" title=\"{}\"", esc(&t))).unwrap_or_default();
             out.push_str(&format!(
-                "<span lang=\"{}\"{xml} class=\"conlang\" data-language=\"{}\">",
+                "<span lang=\"{}\"{xml} class=\"conlang\" data-language=\"{}\"{title}>",
                 esc(&tag),
                 esc(&name)
             ));
+        }
+        out
+    }
+
+    fn restore_blocks(&self, html: &str, xhtml: bool) -> String {
+        if !html.contains(H_BLOCK) {
+            return html.to_string();
+        }
+        let mut out = html.to_string();
+        for (n, (_, plain, x)) in self.blocks.iter().enumerate() {
+            let marker = format!("{H_BLOCK}{n}{H_BLOCK_END}");
+            let table = if xhtml { x } else { plain };
+            for wrapped in [format!("<p>{marker}</p>"), format!("<p>{marker}\n</p>")] {
+                out = out.replace(&wrapped, table);
+            }
+            out = out.replace(&marker, table);
         }
         out
     }
@@ -659,8 +862,8 @@ mod tests {
         };
         LangTable {
             langs: vec![
-                LangInfo { name: "Kel".into(), iso: String::new(), font: Some(font) },
-                LangInfo { name: "Quenya".into(), iso: "qya".into(), font: None },
+                LangInfo { name: "Kel".into(), iso: String::new(), font: Some(font), book: None },
+                LangInfo { name: "Quenya".into(), iso: "qya".into(), font: None, book: None },
             ],
         }
     }
@@ -672,7 +875,7 @@ mod tests {
         assert_eq!(t.resolve("qya").map(|l| l.name.as_str()), Some("Quenya"));
         assert_eq!(t.resolve("Quenya").map(|l| l.bcp47()), Some("qya".into()));
         assert!(t.resolve("sjn").is_none());
-        assert_eq!(LangInfo { name: "Old Kel 2".into(), iso: "not a tag!".into(), font: None }.bcp47(), "x-oldkel2");
+        assert_eq!(LangInfo { name: "Old Kel 2".into(), iso: "not a tag!".into(), font: None, book: None }.bcp47(), "x-oldkel2");
     }
 
     #[test]
@@ -707,7 +910,7 @@ mod tests {
     #[test]
     fn a_real_iso_code_reaches_typst_and_a_private_one_does_not() {
         let mut t = table();
-        t.langs.push(LangInfo { name: "Sindarin".into(), iso: "sjn-GB".into(), font: None });
+        t.langs.push(LangInfo { name: "Sindarin".into(), iso: "sjn-GB".into(), font: None, book: None });
         let out = expand_for_typst("#lang(\"qya\")[nai] #lang(\"Sindarin\")[mae] #lang(\"kel\")[ka]", &t);
         assert!(out.contains("#text(lang: \"qya\", hyphenate: false)[nai]"), "{out}");
         assert!(out.contains("#text(lang: \"sjn\", region: \"GB\", hyphenate: false)[mae]"), "{out}");

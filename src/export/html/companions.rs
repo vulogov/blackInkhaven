@@ -50,7 +50,7 @@ pub fn build(layout: &ProjectLayout, store: &Store, h: &Hierarchy, cfg: &Config)
         let content = if *tag == SYSTEM_TAG_SOURCES {
             render_sources(layout, h, book.id, cfg)
         } else if *tag == SYSTEM_TAG_LANGUAGES {
-            render_language(store, h, book.id)
+            render_language(store, h, book.id, cfg)
         } else if *tag == SYSTEM_TAG_WORLD {
             render_world(layout, h, book.id)
         } else {
@@ -111,7 +111,7 @@ fn render_generic(layout: &ProjectLayout, h: &Hierarchy, book_id: uuid::Uuid, ti
 
 /// TDOC-4.4 — the Language book: a sortable/filterable lexicon table per invented
 /// language, plus any grammar / sample prose. Returns `""` when nothing is defined.
-fn render_language(store: &Store, h: &Hierarchy, lang_root_id: uuid::Uuid) -> String {
+fn render_language(store: &Store, h: &Hierarchy, lang_root_id: uuid::Uuid, cfg: &Config) -> String {
     use crate::cli::language::{
         load_dictionary, load_expressions, load_grammar_spec, load_morphology, load_phonology,
         load_samples,
@@ -122,14 +122,18 @@ fn render_language(store: &Store, h: &Hierarchy, lang_root_id: uuid::Uuid) -> St
 
     let mut body = String::new();
     let mut any_table = false;
+    // 3.27 RS-I — `export.conlang.appendix`: the words the prose uses
+    // (default), the whole dictionary, or no word table at all; with an IPA
+    // column and `lang` on the headword cells.
+    let appendix = crate::conlang::appendix::for_store(cfg, store, h, None);
     for lang in h
         .children_of(Some(lang_root_id))
         .into_iter()
         .filter(|n| n.kind == NodeKind::Book)
     {
         let entries = load_dictionary(store, h, lang).unwrap_or_default();
-        if !entries.is_empty() {
-            body.push_str(&lexicon_table(&lang.title, &entries));
+        if let Some(app) = appendix.iter().find(|a| a.info.name == lang.title) {
+            body.push_str(&crate::conlang::appendix::render_html(std::slice::from_ref(app), false, true));
             any_table = true;
         }
 
@@ -187,39 +191,6 @@ fn render_language(store: &Store, h: &Hierarchy, lang_root_id: uuid::Uuid) -> St
         body.push_str(LEXICON_SCRIPT);
     }
     format!("<h1>Language</h1>\n{body}")
-}
-
-/// A sortable, filterable HTML table for one language's dictionary.
-fn lexicon_table(lang: &str, entries: &[crate::language_entry::DictionaryEntry]) -> String {
-    let mut s = format!(
-        "<h2 id=\"{}\">{} — Dictionary</h2>\n<p class=\"lexicon-count\">{} entries · click a column to sort, type to filter</p>\n",
-        slugify(&format!("{lang}-dictionary")),
-        escape_html(lang),
-        entries.len()
-    );
-    s.push_str("<input type=\"search\" class=\"lexicon-filter\" placeholder=\"Filter the dictionary…\" aria-label=\"Filter dictionary\">\n");
-    s.push_str("<table class=\"lexicon\"><thead><tr>");
-    for head in ["Word", "Part of speech", "Meaning", "Registers", "Domain", "Era", "Etymology"] {
-        s.push_str(&format!("<th>{head}</th>"));
-    }
-    s.push_str("</tr></thead><tbody>\n");
-    for e in entries {
-        s.push_str("<tr>");
-        s.push_str(&td(&e.word));
-        s.push_str(&td(&e.pos));
-        s.push_str(&td(&e.translation));
-        s.push_str(&td(&e.registers.join(", ")));
-        s.push_str(&td(&e.domain.join(", ")));
-        s.push_str(&td(e.era.as_deref().unwrap_or("")));
-        s.push_str(&td(e.etymology.as_deref().unwrap_or("")));
-        s.push_str("</tr>\n");
-    }
-    s.push_str("</tbody></table>\n");
-    s
-}
-
-fn td(text: &str) -> String {
-    format!("<td>{}</td>", escape_html(text))
 }
 
 /// Self-contained (inline) vanilla-JS: click a header to sort, type in the filter

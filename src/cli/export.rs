@@ -128,16 +128,30 @@ pub fn run(
 
     // 3.26 LP-D — Typst and PDF get the `#lang` spans as `#text(…)` calls with
     // the script font (TeX gets the inner text, Markdown keeps the markup).
+    // 3.27 RS-H — with first-use notes once per chapter and `para:igt`
+    // blocks as grids.
     let typst_spans = |src: &str| {
-        if src.contains("#lang(") {
-            crate::conlang::span::expand_for_typst(src, &crate::conlang::span::LangTable::load(&store, &h))
+        if src.contains("#lang(") || src.contains("// igt:") {
+            let mut glosser = crate::conlang::span_notes::Glosser::for_store(&cfg, &store, &h);
+            crate::conlang::span::expand_book_for_typst(src, &crate::conlang::span::LangTable::load(&store, &h), &mut glosser)
         } else {
             src.to_string()
         }
     };
+    // 3.27 RS-I — the Language appendix closes the Typst / PDF book.
+    let with_language = |src: String| -> String {
+        let apps = crate::conlang::appendix::for_store(&cfg, &store, &h, scope.root_id);
+        let heading = crate::export::html::labels::Labels::for_language(&cfg.language).language;
+        let chapter = crate::conlang::appendix::render_typst(&apps, heading);
+        if chapter.is_empty() {
+            src
+        } else {
+            format!("{src}\n#pagebreak(weak: true)\n{chapter}")
+        }
+    };
     match format {
-        ExportFormat::Typst => write_typst(&typst_spans(&with_front(&combined)), output),
-        ExportFormat::Pdf => write_pdf(project, &typst_spans(&with_front(&combined)), output),
+        ExportFormat::Typst => write_typst(&with_language(typst_spans(&with_front(&combined))), output),
+        ExportFormat::Pdf => write_pdf(project, &with_language(typst_spans(&with_front(&combined))), output),
         ExportFormat::Markdown => {
             let (md, notes) = export::build_markdown_for(&combined, &layout, &h, &cfg);
             for n in notes {

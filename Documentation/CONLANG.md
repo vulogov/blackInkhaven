@@ -1255,6 +1255,61 @@ case. A span is inline: it may break across lines but not across a blank line.
   The font is found as `<family-slug>.ttf` (or `.otf`) in the language's own
   folder, then in `exports/fonts/`, else the only font file in the language's
   folder. A language with no glyphs, or no built font, exports as before.
+- **The gloss and the pronunciation travel with the span (3.27).** The first
+  time a conlang word appears in a chapter, the export adds a note
+  (`export.conlang.first_use`):
+
+  | Value | What the first use gets |
+  | ----- | ----------------------- |
+  | `footnote` (default) | a note with the word, its `[surface]` pronunciation (stress and tone marked), its gloss, and for an inflected form the root and the cell: _sinoi_ [ˈsi.noi] “stone” (sino, PL) |
+  | `gloss` | the gloss in parentheses after the span: katan sino (river stone) |
+  | `none` | nothing (the appendix only) |
+
+  Typst and PDF get a real `#footnote`, the EPUB its popup footnotes. The HTML
+  site has no footnotes, so the note joins the page's numbered Notes section
+  (with the cited facts) behind a superscript marker, and every occurrence of
+  the span carries its gloss as a `title` tooltip. A word is noted once per
+  chapter: the export forgets at each chapter. Words the dictionary does not
+  know get no note. Markdown, TeX, the manuscript and the audiobook get none.
+
+  Two arguments on the span override it:
+
+  ```typst
+  #lang("kel", gloss: "the low river")[katan sino]   // the author's gloss
+  #lang("kel", note: false)[katan]                    // no note here
+  ```
+
+  The author's gloss replaces the dictionary glosses (the pronunciation is still
+  added). Both arguments are optional and the editor, the checks and the gloss
+  card read the span as before.
+- **Interlinear blocks export aligned (3.27).** A `para:igt` paragraph (the
+  `// igt: Kel` line and the ```` ```text ```` block that `Ctrl+B ;` inserts)
+  used to export as a raw monospace block. Now the surface, gloss and `'free'`
+  lines become a Typst grid (the surface line in the language's font, italic,
+  with `lang:` for a real ISO code), an HTML / EPUB `<table class="igt">` with
+  `lang` (and `xml:lang`) on the source row, and stay a plain block in
+  Markdown. Columns are split on whitespace, so keep one word per column.
+- **A Language appendix in every format (3.27).** `export.conlang.appendix`:
+
+  | Value | What it lists |
+  | ----- | ------------- |
+  | `used` (default) | the headwords the prose uses: the words inside `#lang` spans, each inflected form resolved to its root, listed once |
+  | `full` | the whole dictionary |
+  | `off` | no appendix |
+
+  Each row has the headword, the script form (when the language has glyphs, in
+  its font), `/IPA/`, the meaning, the part of speech and the chapter of first
+  use. It closes the assembled Typst book (`language.typ`, after the Glossary),
+  `inkhaven export typst|pdf`, and the EPUB (a last *Language* chapter; a script
+  ships its font). The HTML site's Language page (`docs.html.include.language`)
+  uses the same rows, with an IPA column and `lang` on the headword cells,
+  instead of the whole dictionary.
+  - **Indexes (opt-in).** `sources.index_verborum_conlang: true` adds the used
+    headwords to the Index Verborum, each with the language's name, its gloss
+    and its chapters (it works with `index_verborum` off too).
+    `docs.index.conlang: true` adds them to the back-of-book index (`inkhaven
+    index` and the HTML index page) as `Kel — katan`, so a language's words sort
+    together under its name.
 - **Who speaks what.** A span inside a line of dialogue that the dialogue
   engine attributes to a character with certainty counts toward that
   character's language mix. The ConLang hub (`Ctrl+B X`) and

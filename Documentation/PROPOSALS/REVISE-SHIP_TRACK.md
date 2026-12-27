@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | **Proposed 2026-12-24 for 3.27.0** · phases RS-A … RS-M in three strands · decisions D1–D10 **confirmed 2026-12-24 as proposed** · RS-A, RS-B built 2026-12-24 · RS-C … RS-E, RS-G, RS-K built 2026-12-25/26 · RS-M, RS-L built 2026-12-26 |
+| **Status** | **Proposed 2026-12-24 for 3.27.0** · phases RS-A … RS-M in three strands · decisions D1–D10 **confirmed 2026-12-24 as proposed** · RS-A, RS-B built 2026-12-24 · RS-C … RS-E, RS-G, RS-K built 2026-12-25/26 · RS-M, RS-L built 2026-12-26 · RS-H, RS-I built 2026-12-27 |
 | **Builds on** | The reader family and the Editorial Pass (SENTINEL, KEN, BONDS, LECTOR, CHORUS/Inner Stylist, CANON reader; `cli::editorial::collect`), CHRONICLE (milestones), CANON (decision ledger), INTENT (`intent::consult_raw`), the Output pane, LANG-PROSE (`#lang` spans, hover card, prosody, eras), the HTML Language appendix (TDOC-4.4), Sources/`sources.bib`, RESRCH-ANSWER (fact card, endnotes, `/drift`, `/anachronism`, `--check`), RESRCH-READ (Zotero, `/claims`, open-access metadata) |
 | **Theme** | Three things Inkhaven knows stop at the edge of the tool. **The readers do not know what changed.** Every run re-reads the whole book, findings have no stable identity, a dismissed finding returns when its wording moves, and nothing can say "this revision broke these three things". **The conlang does not reach the reader.** A `#lang` span keeps its language tag but loses its font in EPUB and HTML, never carries a gloss or pronunciation, leaks as raw markup into the Shunn manuscript, and the Language appendix is HTML-only and lists the whole dictionary. **Research does not reach the reader either.** EPUB has no citations at all, citation style is a Typst-only setting, nothing checks whether a cited paper was retracted, and the editor itself shows only Typst errors in its gutter. REVISE-SHIP makes the readers revision-aware, and makes the conlang and the research ship with the book in every format. |
 | **New runtime crates** | **None downloaded.** `hayagriva` (0.9.1) is already compiled in through `typst-library`; RS-K makes it a direct, pinned dependency at the same version. Everything else reuses existing modules. Network: one new use of an API Inkhaven already calls (OpenAlex, RS-L); a second host only if D8 chooses it. |
@@ -255,7 +255,7 @@
   font built while the TUI runs is used by the next compile; `export pdf` passes them as
   `--font-path`. HTML and EPUB ship only the fonts of languages the prose actually used.
 
-#### RS-H — Gloss and pronunciation travel with the span
+#### RS-H — Gloss and pronunciation travel with the span — **built**
 - **First-use notes.** `export.conlang.first_use: footnote|gloss|none` (D6). With
   `footnote`, the first occurrence of each conlang word per chapter gets a note: gloss,
   `[surface]` pronunciation from `pronounce_with`, and the root and cell for an inflected
@@ -265,8 +265,18 @@
   gloss; `note: false` suppresses it.
 - **Real interlinear blocks.** `para:igt` exports as an aligned interlinear: a Typst grid,
   an HTML/EPUB table with `lang` on the source line, and a plain block in Markdown.
+- *As built:* `conlang::span_notes` holds the `Glosser` (per-chapter memory keyed by language
+  and lowercase word, reset by each exporter at a chapter: the assembled book by the first
+  directory under `book/`, the combined export at each level-1 heading, HTML per page, EPUB
+  per chapter) and the interlinear parser. A note covers the span's words that are new in the
+  chapter; words the dictionary does not know get none. The HTML site has no footnotes, so a
+  note joins the page's numbered Notes (shared with cited facts) behind a superscript, and
+  every occurrence carries its gloss as `title`. Typst escaping is minimal (brackets only when
+  unbalanced) because the home-made Markdown and XHTML converters do not unescape. The
+  interlinear is found by content (`// igt:` at a line start, then a fence), so it works in
+  the combined source and assembled files without tags; columns split on whitespace.
 
-#### RS-I — A Language appendix in every format, of the words the book uses
+#### RS-I — A Language appendix in every format, of the words the book uses — **built**
 - **Used words only (default).** Collect the words inside spans, resolve inflected forms to
   their root, and list each headword once with script form, romanization, `/IPA/`, gloss,
   POS and first chapter. `export.conlang.appendix: used|full|off`.
@@ -276,6 +286,15 @@
 - **Indexes (opt-in).** `sources.index_verborum_conlang` and
   `docs.index.conlang` add used conlang headwords to Index Verborum and the back-of-book
   index, under the language's name.
+- *As built:* `conlang::appendix` builds the rows once (`used` resolves each written form
+  through `hover::explain` to its root; `full` adds the rest of the dictionary). The assembled
+  book writes `language.typ` after the Glossary; `export typst|pdf` appends the chapter after a
+  weak page break; the EPUB adds a last chapter and ships the font of a language with a script
+  column; the HTML Language page replaces the whole-dictionary table with these rows (the
+  sort/filter script still applies). Index Verborum entries carry the language's name as the
+  original-form line, in the assembled book and `inkhaven index-verborum`; back-of-book entries
+  read `Kel — katan` in `inkhaven index` and the HTML index page. The heading is localised
+  (en/ru/fr/de/es).
 
 #### RS-J — Daughter languages
 - `language derive-lexicon` gains `--at <year|era>`, which applies only the rules dated up

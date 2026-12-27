@@ -30,7 +30,7 @@ pub fn iso_code(working_language: &str) -> String {
 /// tag the prose spans export under (`conlang::span::LangInfo::bcp47`); before
 /// 3.27 XLIFF wrote `art-x-<slug>`, which no span used.
 fn conlang_tag(language: &str, iso: &str) -> String {
-    crate::conlang::span::LangInfo { name: language.to_string(), iso: iso.to_string(), font: None }.bcp47()
+    crate::conlang::span::LangInfo { name: language.to_string(), iso: iso.to_string(), font: None, book: None }.bcp47()
 }
 
 fn xml_escape(s: &str) -> String {

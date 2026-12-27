@@ -3893,6 +3893,10 @@ pub struct SourcesConfig {
     /// lexicon term used in the book — its original-language form, senses, and the
     /// chapters that use it) after the Index Locorum. Off by default.
     pub index_verborum: bool,
+    /// 3.27 RS-I — `true`: Index Verborum also lists the conlang headwords the
+    /// prose uses (inside `#lang` spans), under the language's name. Off by
+    /// default; works with `index_verborum` off too.
+    pub index_verborum_conlang: bool,
     /// LEXICON — `true`: the assembler emits a **Glossary** chapter (every defined
     /// term, alphabetical — a lexicon term shows its original-language form and its
     /// distinct senses; an ordinary term shows its definition). Off by default.
@@ -3927,6 +3931,7 @@ impl Default for SourcesConfig {
             auto_bibliography: true,
             index_locorum: false,
             index_verborum: false,
+            index_verborum_conlang: false,
             glossary: false,
             ref_schemes: std::collections::BTreeMap::new(),
         }
@@ -4244,11 +4249,37 @@ pub struct ExportConfig {
     pub strict_citations: bool,
     /// 3.27 RS-K — Markdown export settings.
     pub markdown: MarkdownExportConfig,
+    /// 3.27 RS-H / RS-I — how the conlang travels with the book.
+    pub conlang: ConlangExportConfig,
 }
 
 impl Default for ExportConfig {
     fn default() -> Self {
-        Self { citations: "off".into(), strict_citations: false, markdown: MarkdownExportConfig::default() }
+        Self {
+            citations: "off".into(),
+            strict_citations: false,
+            markdown: MarkdownExportConfig::default(),
+            conlang: ConlangExportConfig::default(),
+        }
+    }
+}
+
+/// 3.27 RS-H / RS-I — `export.conlang`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConlangExportConfig {
+    /// RS-H — the first use of a conlang word in a chapter: `footnote`
+    /// (default: gloss, `[surface]` pronunciation, root and cell), `gloss`
+    /// (a short gloss in parentheses) or `none`.
+    pub first_use: String,
+    /// RS-I — the Language appendix: `used` (default: the headwords the prose
+    /// uses), `full` (the whole dictionary) or `off`.
+    pub appendix: String,
+}
+
+impl Default for ConlangExportConfig {
+    fn default() -> Self {
+        Self { first_use: "footnote".into(), appendix: "used".into() }
     }
 }
 
@@ -4850,11 +4881,14 @@ pub struct DocsIndexConfig {
     pub from_glossary: bool,
     /// Extra index terms (names, topics) beyond the Glossary.
     pub terms: Vec<String>,
+    /// 3.27 RS-I — add the conlang headwords the prose uses, as
+    /// `<Language> — <headword>`. Off by default.
+    pub conlang: bool,
 }
 
 impl Default for DocsIndexConfig {
     fn default() -> Self {
-        Self { from_glossary: true, terms: Vec::new() }
+        Self { from_glossary: true, terms: Vec::new(), conlang: false }
     }
 }
 
