@@ -18,6 +18,8 @@ pub const NOTABLE_FLAGS: &[(&str, &[&str])] = &[
     ("sentence", &["tense", "aspect", "mood", "evidential", "indirect", "oblique", "subject-possessor"]),
     ("eval", &["from", "variety"]),
     ("translate", &["from", "variety", "at", "trace"]),
+    ("derive-lexicon", &["at"]),
+    ("new-daughter", &["at", "rule"]),
 ];
 
 pub const GROUPS: &[(&str, &[&str])] = &[

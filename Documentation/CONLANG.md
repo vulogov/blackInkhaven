@@ -1715,8 +1715,8 @@ Every `inkhaven language` subcommand, one line each, generated from the CLI's ow
 - `import` — Import a dictionary from another conlang/linguistics tool
 - `export` — Export a language's content to a portable artefact · `-o`
 - `generate-lexicon` — AI-assisted dictionary generation
-- `derive-lexicon` — Derive a daughter language's lexicon from its proto by applying the daughter's diachronic sound-change chain to every proto dictionary entry · (3.27) `--at <year|era>` applies only the rules dated by then; forms are written in the daughter's orthography
-- `new-daughter` — (3.27) Scaffold a daughter language of a proto: the book, an overview pointing at the proto, the inventory after the chain, the diachronics block, then the derived lexicon · `--at`, `--rule` (repeatable)
+- `derive-lexicon` — Derive a daughter language's lexicon from its proto by applying the daughter's diachronic sound-change chain to every proto dictionary entry · `--at`
+- `new-daughter` — Scaffold a daughter language of `proto`: the book, a Meta overview pointing at the proto (with its eras), the inventory after the sound-change chain, the diachronics block (empty unless `--rule` is given), then the derived lexicon · `--at`, `--rule`
 - `derive` — Propose derived lexemes for a root: apply the language's derivational rules (agent nouns, diminutives, …) to the root, with allophony, and print the new word + sense + POS for each rule that fires
 - `gaps` — Semantic-gap finder · `--json`
 - `audit` — Audit a language's dictionary for consistency: headwords that break the phonotactics, homophones (entries sharing a surface form), and duplicate meanings (accidental synonyms) · `--json`
