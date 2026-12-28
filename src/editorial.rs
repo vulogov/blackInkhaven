@@ -170,6 +170,25 @@ pub fn normalise_message(m: &str) -> String {
     out
 }
 
+/// [`normalise_message`], keeping a number that follows a word naming a place
+/// in the book (`act 2`, `chapter 7`, `part 3`, `beat 4`, `scene 5`, `book 2`,
+/// `ch. 7`).
+pub fn normalise_message_keeping_places(m: &str) -> String {
+    const PLACES: [&str; 8] = ["act", "chapter", "ch", "ch.", "part", "beat", "scene", "book"];
+    let mut out: Vec<String> = Vec::new();
+    let mut prev = String::new();
+    for w in m.split_whitespace() {
+        let lw = w.to_lowercase();
+        let keep = PLACES.contains(&prev.trim_end_matches([',', ':']));
+        let word: String = if keep { lw.clone() } else { lw.chars().filter(|c| !c.is_ascii_digit()).collect() };
+        if !word.is_empty() {
+            out.push(word);
+        }
+        prev = lw;
+    }
+    out.join(" ")
+}
+
 /// Fill every finding's `key`, and the `anchor_fp` of each anchored one from
 /// `text_of(paragraph)`. Run once, after locations are resolved.
 pub fn stamp_ids(findings: &mut [EditorialFinding], mut text_of: impl FnMut(Uuid) -> Option<String>) {
@@ -205,6 +224,11 @@ impl EditorialFinding {
         };
         let subject = match &self.id.subject {
             Some(s) => s.clone(),
+            // With no anchor, the numbers that name a place in the book are
+            // all that tells two findings apart: "Act 1 is long" and "Act 2 is
+            // long" are two findings (audit 3.27 C8). An anchored finding
+            // drops them all, as before.
+            None if anchor == "-" => format!("~{}", normalise_message_keeping_places(&self.message)),
             None => format!("~{}", normalise_message(&self.message)),
         };
         format!("{}|{}|{}|{}", self.source, self.category, anchor, subject)
@@ -564,6 +588,18 @@ pub fn is_judged(f: &EditorialFinding) -> bool {
     matches!(f.id.triage, Some("dismissed" | "intended" | "snoozed"))
 }
 
+/// A report collected with judged findings included, as a plain run shows it:
+/// judged findings dropped, the deferred / returned counts recomputed (the
+/// same view the TUI's pass builds).
+pub fn open_view(full: &EditorialReport) -> EditorialReport {
+    let mut r = aggregate(full.findings.iter().filter(|f| !is_judged(f)).cloned().collect());
+    r.deferred = full.findings.iter().filter(|f| is_judged(f)).count();
+    r.returned = full.findings.iter().filter(|f| f.id.triage == Some("returned")).count();
+    r.stale = full.stale.clone();
+    r.since = full.since.clone();
+    r
+}
+
 impl PassFilters {
     pub fn keeps(&self, f: &EditorialFinding) -> bool {
         self.source.as_deref().is_none_or(|s| f.source == s)
@@ -605,7 +641,8 @@ pub fn matches_pass(
 pub fn mark_new(findings: &mut [EditorialFinding], seen: &std::collections::HashSet<String>) {
     for f in findings.iter_mut() {
         let key = if f.id.key.is_empty() { f.key() } else { f.id.key.clone() };
-        f.id.new = !seen.contains(&key);
+        // A judged finding is never "new" (audit 3.27 C26).
+        f.id.new = !is_judged(f) && !seen.contains(&key);
     }
 }
 
@@ -861,7 +898,12 @@ pub(crate) fn from_editor_finding(
 /// worklist. `kind` (premature_knowledge / leaked_secret / dropped_reveal) routes
 /// it (all Decision — the author chooses: fix the leak, move the reveal, or add a
 /// grant). `anchor` is the offending paragraph.
-pub(crate) fn from_knowledge_finding(f: &crate::ken::KnowledgeFinding) -> EditorialFinding {
+pub(crate) fn from_knowledge_finding(
+    f: &crate::ken::KnowledgeFinding,
+    h: &crate::store::hierarchy::Hierarchy,
+    book: &crate::store::node::Node,
+) -> EditorialFinding {
+    let (chapter, first) = book_chapter(h, book, f.chapter);
     use crate::ken::Severity as KS;
     EditorialFinding {
         category: f.kind.to_string(),
@@ -870,7 +912,7 @@ pub(crate) fn from_knowledge_finding(f: &crate::ken::KnowledgeFinding) -> Editor
             KS::Notice => Severity::Warn,
             KS::Info => Severity::Info,
         },
-        location: Location { chapter: chapter_label(f.chapter), paragraph: f.anchor, ..Default::default() },
+        location: Location { chapter, paragraph: f.anchor.or(first), ..Default::default() },
         message: f.message.clone(),
         hint: None,
         source: "knowledge",
@@ -885,7 +927,12 @@ pub(crate) fn from_knowledge_finding(f: &crate::ken::KnowledgeFinding) -> Editor
 /// [`from_knowledge_finding`] exactly; the `category` is the finding kind so
 /// [`response_kind`] can route `unearned_shift` to a Decision (the others stay
 /// Brief). BONDS shares KEN's `Severity`, so the mapping is identical.
-pub(crate) fn from_bonds_finding(f: &crate::bonds::BondFinding) -> EditorialFinding {
+pub(crate) fn from_bonds_finding(
+    f: &crate::bonds::BondFinding,
+    h: &crate::store::hierarchy::Hierarchy,
+    book: &crate::store::node::Node,
+) -> EditorialFinding {
+    let (chapter, first) = book_chapter(h, book, f.chapter);
     use crate::ken::Severity as KS;
     EditorialFinding {
         category: f.kind.to_string(),
@@ -894,7 +941,7 @@ pub(crate) fn from_bonds_finding(f: &crate::bonds::BondFinding) -> EditorialFind
             KS::Notice => Severity::Warn,
             KS::Info => Severity::Info,
         },
-        location: Location { chapter: chapter_label(f.chapter), paragraph: f.anchor, ..Default::default() },
+        location: Location { chapter, paragraph: f.anchor.or(first), ..Default::default() },
         message: f.message.clone(),
         hint: None,
         source: "bonds",
@@ -979,8 +1026,35 @@ fn pair(a: &str, b: &str) -> String {
 }
 
 /// `"ch. N"` for a 1-based chapter ordinal, or `None` for book-level (0).
+/// A chapter's display label for a finding whose caller resolved its anchor.
 fn chapter_label(chapter: u32) -> Option<String> {
     (chapter > 0).then(|| format!("ch. {chapter}"))
+}
+
+/// The `ord`-th (1-based) top-level chapter of `book`, as KEN and BONDS
+/// number them: its title (the location label) and its first paragraph (the
+/// anchor of a finding that names no paragraph). Audit 3.27 C9: the old
+/// `ch. N` label keyed a finding by the chapter's position, so inserting a
+/// chapter re-keyed it, and `ch. 3` of two books collided.
+fn book_chapter(
+    h: &crate::store::hierarchy::Hierarchy,
+    book: &crate::store::node::Node,
+    ord: u32,
+) -> (Option<String>, Option<Uuid>) {
+    use crate::store::node::NodeKind;
+    if ord == 0 {
+        return (None, None);
+    }
+    let Some(ch) = h
+        .children_of(Some(book.id))
+        .into_iter()
+        .filter(|n| n.kind == NodeKind::Chapter)
+        .nth(ord as usize - 1)
+    else {
+        return (Some(format!("ch. {ord}")), None);
+    };
+    let first = h.collect_subtree(ch.id).into_iter().find(|id| h.get(*id).is_some_and(|n| n.kind == NodeKind::Paragraph));
+    (Some(ch.title.clone()), first)
 }
 
 /// Rank + dedup a flat list of findings into the report: sort by severity
@@ -1625,11 +1699,26 @@ mod tests {
 
     #[test]
     fn without_a_subject_the_key_uses_the_message_minus_its_numbers() {
-        let a = keyed("plan", "tension", None, "tension: chapter 7 sags for 3 scenes");
-        let b = keyed("plan", "tension", None, "tension: chapter 8 sags for 4 scenes");
-        let c = keyed("plan", "tension", None, "tension: the climax arrives too early");
-        assert_eq!(a.key(), b.key());
+        // Plan warnings carry no location at all.
+        let a = from_plan_warning("tension: chapter 7 sags for 3 scenes");
+        let a2 = from_plan_warning("tension: chapter 7 sags for 4 scenes");
+        let b = from_plan_warning("tension: chapter 8 sags for 4 scenes");
+        let c = from_plan_warning("tension: the climax arrives too early");
+        // Counts drop out; the place stays (audit 3.27 C8: chapters 7 and 8
+        // shared one key, so dismissing one hid both).
+        assert_eq!(a.key(), a2.key());
+        assert_ne!(a.key(), b.key());
         assert_ne!(a.key(), c.key());
+        assert_ne!(
+            from_plan_warning("pacing: Act 1 is 40% of the book").key(),
+            from_plan_warning("pacing: Act 2 is 38% of the book").key()
+        );
+        // An anchored finding still drops every number.
+        let p = Some(Uuid::from_u128(5));
+        assert_eq!(
+            keyed("doctor", "echo", p, "7 echoes in chapter 3").key(),
+            keyed("doctor", "echo", p, "8 echoes in chapter 4").key()
+        );
         assert_eq!(normalise_message("  Seven  ECHOES in ch. 12 "), "seven echoes in ch.");
         // An empty subject is no subject.
         assert_eq!(keyed("plan", "tension", None, "m").about("  ").id.subject, None);

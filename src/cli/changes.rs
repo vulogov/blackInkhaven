@@ -10,19 +10,16 @@ use crate::revision::{self, Baseline, ChangeSet};
 pub fn resolve_baseline(project: &Path, since: Option<&str>, book_name: Option<&str>) -> Result<Baseline> {
     let book_slug = revision::book_slug(project, book_name)?;
     let chronicle = crate::chronicle::store::ChronicleStore::open_for_project(project).ok();
-    let is_milestone = |l: &str| {
-        chronicle
-            .as_ref()
-            .and_then(|c| c.by_label(l, book_slug.as_deref()).ok().flatten())
-            .is_some()
-    };
+    // A label marked in any scope parses as a milestone; resolving it then
+    // insists on this scope and names the right one (audit 3.27 C5).
+    let is_milestone = |l: &str| chronicle.as_ref().and_then(|c| c.by_label(l, None).ok().flatten()).is_some();
     match since {
         Some(s) => revision::parse_since(s, chrono::Utc::now(), is_milestone, |r| {
             revision::git_ref_exists(project, r)
         })
         .map_err(|e| Error::Store(format!("changes: {e}"))),
         None => {
-            if let Some(m) = chronicle.as_ref().and_then(|c| c.latest(book_slug.as_deref()).ok().flatten()) {
+            if let Some(m) = chronicle.as_ref().and_then(|c| c.latest_in(book_slug.as_deref()).ok().flatten()) {
                 return Ok(Baseline::Milestone(m.label));
             }
             if revision::load_last_run(project).is_some() {
@@ -91,6 +88,15 @@ pub fn report(
         }
     }
     if let Some(sev) = fail_on {
+        // Audit 3.27 C7: no recorded findings means nothing was compared —
+        // a gate must not pass on that.
+        if r.findings_from.is_none() {
+            return Err(Error::Store(format!(
+                "changes: --fail-on-introduced has nothing to compare: {} recorded no findings — \
+                 mark a milestone (`inkhaven chronicle mark <label>`) or run a full `inkhaven edit` first",
+                r.since
+            )));
+        }
         let n = r.introduced_at_least(sev);
         if n > 0 {
             return Err(Error::Store(format!("changes: {n} finding(s) at or above `{sev}` introduced since {}", r.since)));

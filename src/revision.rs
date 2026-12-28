@@ -310,14 +310,16 @@ pub fn parse_since(
 }
 
 fn parse_time(s: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    // Checked arithmetic: `99999999999h` is not a date (audit 3.27 C33).
+    let back = |d: Option<chrono::TimeDelta>| d.and_then(|d| now.checked_sub_signed(d));
     if let Some(n) = s.strip_suffix('h').and_then(|n| n.parse::<i64>().ok()) {
-        return Some(now - chrono::Duration::hours(n));
+        return back(chrono::TimeDelta::try_hours(n));
     }
     if let Some(n) = s.strip_suffix('d').and_then(|n| n.parse::<i64>().ok()) {
-        return Some(now - chrono::Duration::days(n));
+        return back(chrono::TimeDelta::try_days(n));
     }
     if let Some(n) = s.strip_suffix('w').and_then(|n| n.parse::<i64>().ok()) {
-        return Some(now - chrono::Duration::weeks(n));
+        return back(chrono::TimeDelta::try_weeks(n));
     }
     if let Ok(t) = DateTime::parse_from_rfc3339(s) {
         return Some(t.with_timezone(&Utc));
@@ -401,6 +403,9 @@ struct LastRun {
     /// introduced and cleared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     findings: Option<Vec<crate::chronicle::FindingRef>>,
+    /// The book the run covered (`None` = every book) — audit 3.27 C5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    book: Option<String>,
 }
 
 fn last_run_path(root: &Path) -> PathBuf {
@@ -414,6 +419,17 @@ pub fn save_last_run_with(
     now: &[Current],
     report: Option<&crate::editorial::EditorialReport>,
 ) -> std::io::Result<()> {
+    save_last_run_full(root, now, report.map(|r| crate::chronicle::summarise(r).1), None)
+}
+
+/// Record a run as the next `last-run` baseline: the paragraphs it covered,
+/// its findings (`None` = not recorded) and the book it covered.
+pub fn save_last_run_full(
+    root: &Path,
+    now: &[Current],
+    findings: Option<Vec<crate::chronicle::FindingRef>>,
+    book: Option<&str>,
+) -> std::io::Result<()> {
     let path = last_run_path(root);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -421,7 +437,8 @@ pub fn save_last_run_with(
     let body = serde_json::to_vec(&LastRun {
         at: Utc::now().timestamp(),
         paragraphs: now.iter().map(|c| c.stamp.clone()).collect(),
-        findings: report.map(|r| crate::chronicle::summarise(r).1),
+        findings,
+        book: book.map(str::to_string),
     })
     .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     crate::io_atomic::write(&path, &body)
@@ -440,7 +457,19 @@ pub fn load_last_run_findings(root: &Path) -> Option<Vec<crate::chronicle::Findi
     lr.findings
 }
 
-/// Whether `r` names a commit in the project's git repository.
+/// The book the last run covered (`Some(None)` = every book; `None` = no
+/// last run).
+pub fn load_last_run_book(root: &Path) -> Option<Option<String>> {
+    let lr: LastRun = serde_json::from_slice(&std::fs::read(last_run_path(root)).ok()?).ok()?;
+    Some(lr.book)
+}
+
+/// Whether a last run over `recorded` can stand for a run over `wanted`: the
+/// same book, or every book (narrowed to the one asked for).
+pub fn last_run_covers(recorded: Option<&str>, wanted: Option<&str>) -> bool {
+    recorded.is_none() || recorded == wanted
+}
+
 /// A git ref as the user or a script gave it, before it goes on a git command
 /// line: never an option (audit 3.27 S1: `git:--output=/path` made `git diff`
 /// write a file), no whitespace or control characters, a sane length.
@@ -451,6 +480,7 @@ pub fn check_git_ref(r: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether `r` names a commit in the project's git repository.
 pub fn git_ref_exists(project: &Path, r: &str) -> bool {
     if check_git_ref(r).is_err() {
         return false;
@@ -504,9 +534,24 @@ pub fn changes_since(
     let stamps: Vec<Stamp> = now.iter().map(|c| c.stamp.clone()).collect();
     match baseline {
         Baseline::LastRun => {
-            let (at, before) = load_last_run(project).ok_or_else(|| {
+            let (at, mut before) = load_last_run(project).ok_or_else(|| {
                 Error::Store("no last run recorded yet — open the Editorial Pass or run `inkhaven edit` first".into())
             })?;
+            // Audit 3.27 C5: a run over one book cannot stand for another (or
+            // for all); a run over every book is narrowed to the one asked for.
+            let recorded = load_last_run_book(project).flatten();
+            let wanted = book_slug(project, book_name)?;
+            if !last_run_covers(recorded.as_deref(), wanted.as_deref()) {
+                return Err(Error::Store(format!(
+                    "the last run covered book `{}` only — pass --book {0}",
+                    recorded.unwrap_or_default()
+                )));
+            }
+            if recorded.is_none() && wanted.is_some() {
+                let ids: std::collections::HashSet<Uuid> = stamps.iter().map(|s| s.id).collect();
+                let chapters: std::collections::HashSet<Uuid> = stamps.iter().filter_map(|s| s.chapter).collect();
+                before.retain(|s| ids.contains(&s.id) || s.chapter.is_some_and(|c| chapters.contains(&c)));
+            }
             Ok(diff_exact(&before, &stamps, &format!("the last Editorial Pass ({})", at.format("%Y-%m-%d %H:%M")), "last-run"))
         }
         Baseline::Milestone(label) => {
@@ -514,7 +559,7 @@ pub fn changes_since(
                 .map_err(|e| Error::Store(e.to_string()))?;
             let book_slug = book_slug(project, book_name)?;
             let m = store
-                .by_label(label, book_slug.as_deref())
+                .by_label_in(label, book_slug.as_deref())
                 .map_err(|e| Error::Store(e.to_string()))?
                 .ok_or_else(|| Error::Store(format!("no milestone labelled `{label}`")))?;
             let before = store.paragraphs_for(m.id).map_err(|e| Error::Store(e.to_string()))?;
@@ -629,6 +674,9 @@ mod tests {
         assert!(parse_since("git:--output=/tmp/x", now, ms, git).is_err());
         assert!(parse_since("git:a b", now, ms, git).is_err());
         assert!(parse_since("git:", now, ms, git).is_err());
+        // Audit 3.27 C33: a huge duration is an error, not a panic.
+        assert!(parse_since("99999999999h", now, ms, git).is_err());
+        assert!(parse_since("9223372036854775807w", now, ms, git).is_err());
         assert_eq!(parse_since("milestone:x", now, ms, git), Ok(Baseline::Milestone("x".into())));
         assert!(parse_since("nonsense", now, ms, git).is_err());
         assert!(parse_since("date:nonsense", now, ms, git).is_err());

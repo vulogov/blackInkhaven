@@ -3552,7 +3552,7 @@ fn run_knowledge_check(store: &Store, cfg: &Config, layout: &ProjectLayout) -> s
     let h = crate::store::hierarchy::Hierarchy::load(store).map_err(|e| e.to_string())?;
     let Ok(book) = crate::cli::resolve_user_book(&h, None, "knowledge") else { return Ok(0) };
     let findings: Vec<_> =
-        crate::ken::check::run(layout, &h, cfg, book).iter().map(crate::editorial::from_knowledge_finding).collect();
+        crate::ken::check::run(layout, &h, cfg, book).iter().map(|f| crate::editorial::from_knowledge_finding(f, &h, book)).collect();
     let rows = editorial_rows(store, "knowledge", findings);
     Ok(crate::pane::output::reconcile::reconcile(crate::pane::output::kinds::KNOWLEDGE, rows, |_| true))
 }
@@ -3565,7 +3565,7 @@ fn run_bonds_check(store: &Store, cfg: &Config, layout: &ProjectLayout) -> std::
             Ok(book) => editorial_rows(
                 store,
                 "bonds",
-                crate::bonds::check::run(layout, &h, cfg, book).iter().map(crate::editorial::from_bonds_finding).collect(),
+                crate::bonds::check::run(layout, &h, cfg, book).iter().map(|f| crate::editorial::from_bonds_finding(f, &h, book)).collect(),
             ),
             Err(_) => Vec::new(),
         }
@@ -15582,15 +15582,11 @@ impl App {
         }
         match crate::cli::editorial::collect(&self.layout.root, None, None, true) {
             Ok(mut report) => {
-                // 3.27 RS-B — this pass is the next `--since last-run` baseline
-                // (with its findings, for the RS-D regression report — the
-                // open ones, as a plain run records them).
+                // 3.27 RS-B — this pass is the next `--since last-run` baseline,
+                // with every finding, judged ones included (audit 3.27 C38,
+                // C26: the regression report drops what is judged now).
                 let now = crate::revision::current(&self.store, &self.hierarchy, None);
-                let open_only = crate::editorial::EditorialReport {
-                    findings: report.findings.iter().filter(|f| !crate::editorial::is_judged(f)).cloned().collect(),
-                    ..report.clone()
-                };
-                if let Err(e) = crate::revision::save_last_run_with(&self.layout.root, &now, Some(&open_only)) {
+                if let Err(e) = crate::revision::save_last_run_with(&self.layout.root, &now, Some(&report)) {
                     tracing::warn!("editorial pass: could not record the last run: {e}");
                 }
                 if let Some(Some(seen)) = &self.editorial_seen {
@@ -19886,7 +19882,7 @@ impl App {
     /// milestone (headline + changed categories), the cleared/introduced summary,
     /// and the itemised introduced list (each row anchored to its paragraph).
     fn build_chronicle_rows(&self) -> (Vec<String>, Vec<Option<Uuid>>) {
-        use crate::chronicle::{capture, diff_findings, diff_vectors};
+        use crate::chronicle::{capture_all, diff_findings, diff_vectors};
         let mut rows: Vec<String> = Vec::new();
         let mut anchors: Vec<Option<Uuid>> = Vec::new();
         let mut push = |text: String, anchor: Option<Uuid>| {
@@ -19901,7 +19897,7 @@ impl App {
                 return (rows, anchors);
             }
         };
-        let base = match store.latest(None) {
+        let base = match store.latest_in(None) {
             Ok(Some(b)) => b,
             Ok(None) => {
                 push("◆ Chronicle".into(), None);
@@ -19914,16 +19910,19 @@ impl App {
                 return (rows, anchors);
             }
         };
-        let (current, current_refs) = match capture(project, None) {
+        let (current, current_refs, judged) = match capture_all(project, None) {
             Ok(x) => x,
             Err(e) => {
                 push(format!("chronicle capture failed: {e}"), None);
                 return (rows, anchors);
             }
         };
+        let open = |fs: &[crate::chronicle::FindingRef]| -> Vec<crate::chronicle::FindingRef> {
+            fs.iter().filter(|f| f.key.as_ref().is_none_or(|k| !judged.contains(k))).cloned().collect()
+        };
         let base_refs = store.findings_for(base.id).unwrap_or_default();
         let t = diff_vectors(&base.metrics, &current);
-        let fd = diff_findings(&base_refs, &current_refs);
+        let fd = diff_findings(&open(&base_refs), &open(&current_refs));
 
         push(format!("◆ Chronicle — since “{}”", base.label), None);
         push(String::new(), None);
@@ -19942,7 +19941,7 @@ impl App {
         // introduced / cleared finding marked by-your-edits or elsewhere, the
         // threads opened and closed, the voices that moved.
         let baseline = crate::revision::Baseline::Milestone(base.label.clone());
-        match crate::revision::report::build_with(project, &baseline, None, &current_refs) {
+        match crate::revision::report::build_with(project, &baseline, None, &current_refs, &judged) {
             Ok(r) => {
                 let by = |rows: &[crate::revision::report::Row]| rows.iter().filter(|x| x.by_edits).count();
                 push(

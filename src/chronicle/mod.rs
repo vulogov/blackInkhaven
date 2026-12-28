@@ -156,8 +156,28 @@ fn finding_ref(f: &EditorialFinding) -> FindingRef {
 /// [`MetricVector`] + finding set. Deterministic (no live AI); the LECTOR
 /// `mean_intensity` enrichment is folded in at CH-P2.
 pub fn capture(project: &Path, book_name: Option<&str>) -> crate::error::Result<(MetricVector, Vec<FindingRef>)> {
-    let report = crate::cli::editorial::collect(project, book_name, None, false)?;
-    Ok(summarise(&report))
+    let (metrics, all, judged) = capture_all(project, book_name)?;
+    Ok((metrics, all.into_iter().filter(|f| f.key.as_ref().is_none_or(|k| !judged.contains(k))).collect()))
+}
+
+/// [`capture`] with the judged findings kept in the set, and their keys apart
+/// (audit 3.27 C38): a milestone records everything, so a finding whose
+/// snooze runs out later is *persisted*, not *introduced*; the comparison
+/// drops what is judged now from both sides. The metrics count open findings.
+pub fn capture_all(
+    project: &Path,
+    book_name: Option<&str>,
+) -> crate::error::Result<(MetricVector, Vec<FindingRef>, std::collections::HashSet<String>)> {
+    let full = crate::cli::editorial::collect(project, book_name, None, true)?;
+    let (metrics, _) = summarise(&crate::editorial::open_view(&full));
+    let (_, all) = summarise(&full);
+    let judged = full
+        .findings
+        .iter()
+        .filter(|f| crate::editorial::is_judged(f))
+        .map(|f| if f.id.key.is_empty() { f.key() } else { f.id.key.clone() })
+        .collect();
+    Ok((metrics, all, judged))
 }
 
 /// Capture and persist a milestone now, returning its metric vector. The no-IO
@@ -172,7 +192,7 @@ pub fn record(
     book_slug: Option<String>,
     git_ref: Option<String>,
 ) -> crate::error::Result<MetricVector> {
-    let (mut metrics, findings) = capture(project, book_name)?;
+    let (mut metrics, findings, _) = capture_all(project, book_name)?;
     // 3.27 RS-D — the voices and open threads, for the regression report.
     let (voices, threads) = crate::revision::report::capture_extras(project, book_name)?;
     metrics.voices = Some(voices.into_iter().map(|v| (v.key, v.snap)).collect());

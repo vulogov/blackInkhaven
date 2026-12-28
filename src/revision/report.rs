@@ -174,6 +174,7 @@ pub fn compare(
     set: &ChangeSet,
     base: Option<&Recorded>,
     now_findings: &[FindingRef],
+    judged: &HashSet<String>,
     now_threads: &[String],
     now_voices: &[VoiceNow],
     changed_chapter: &dyn Fn(Uuid, u32) -> Option<String>,
@@ -193,7 +194,13 @@ pub fn compare(
     let mut edited = set.touched();
     edited.extend(set.removed.iter().filter_map(|c| c.id));
 
-    let fd = diff_findings(&base.findings, now_findings);
+    // What is judged now is out of both sides (audit 3.27 C38): a snooze
+    // that ran out since the baseline is not an introduced finding, and a
+    // finding dismissed since is not a cleared one.
+    let open = |fs: &[FindingRef]| -> Vec<FindingRef> {
+        fs.iter().filter(|f| f.key.as_ref().is_none_or(|k| !judged.contains(k))).cloned().collect()
+    };
+    let fd = diff_findings(&open(&base.findings), &open(now_findings));
     report.introduced = fd.introduced.iter().map(|f| row(f, &edited)).collect();
     report.cleared = fd.cleared.iter().map(|f| row(f, &edited)).collect();
     report.persisted = fd.persisted.len();
@@ -213,7 +220,11 @@ pub fn compare(
     if let Some(then) = &base.voices {
         let mut shifts = Vec::new();
         for v in now_voices {
-            let Some(old) = then.get(&v.key) else { continue };
+            // Keys are `book/name`; a milestone from before 3.27.1 with one
+            // book in scope keyed the bare name (audit 3.27 C36).
+            let Some(old) = then.get(&v.key).or_else(|| v.key.split_once('/').and_then(|(_, n)| then.get(n))) else {
+                continue;
+            };
             if !(old.comparable && v.snap.comparable) {
                 continue;
             }
@@ -297,7 +308,7 @@ pub fn capture_extras(project: &Path, book_name: Option<&str>) -> crate::error::
             let profiles = crate::chorus::voices::character_profiles(&pstore, &ds, &cfg, book, None, &now)
                 .map_err(|e| Error::Store(e.to_string()))?;
             for v in profiles {
-                let key = if books.len() == 1 { v.name.clone() } else { format!("{}/{}", book.slug, v.name) };
+                let key = format!("{}/{}", book.slug, v.name);
                 let per_chapter = v
                     .per_chapter
                     .iter()
@@ -350,24 +361,38 @@ fn recorded(project: &Path, baseline: &Baseline, book_name: Option<&str>) -> cra
     let book_slug = super::book_slug(project, book_name)?;
     let nearest_before = |ts: i64| -> crate::error::Result<Option<crate::chronicle::Milestone>> {
         let store = ChronicleStore::open_for_project(project).map_err(serr)?;
-        let mut ms = store.list_milestones(book_slug.as_deref()).map_err(serr)?;
+        let mut ms = store.list_in_scope(book_slug.as_deref()).map_err(serr)?;
         ms.retain(|m| m.ts <= ts);
         Ok(ms.into_iter().max_by_key(|m| m.ts))
     };
     match baseline {
         Baseline::Milestone(label) => {
             let store = ChronicleStore::open_for_project(project).map_err(serr)?;
-            match store.by_label(label, book_slug.as_deref()).map_err(serr)? {
+            match store.by_label_in(label, book_slug.as_deref()).map_err(serr)? {
                 Some(m) => Ok(Some(from_milestone(m, format!("milestone \"{label}\""))?)),
                 None => Ok(None),
             }
         }
-        Baseline::LastRun => Ok(super::load_last_run_findings(project).map(|findings| Recorded {
-            label: "the last Editorial Pass".into(),
-            findings,
-            voices: None,
-            open_threads: None,
-        })),
+        Baseline::LastRun => {
+            // Audit 3.27 C5: only a run over this book (or every book,
+            // narrowed to it) stands as its baseline.
+            let recorded = super::load_last_run_book(project).flatten();
+            if !super::last_run_covers(recorded.as_deref(), book_slug.as_deref()) {
+                return Ok(None);
+            }
+            let narrow: Option<HashSet<Uuid>> = match (&recorded, &book_slug) {
+                (None, Some(_)) => Some(
+                    super::current_for_project(project, book_name)?.into_iter().map(|c| c.stamp.id).collect(),
+                ),
+                _ => None,
+            };
+            Ok(super::load_last_run_findings(project).map(|mut findings| {
+                if let Some(ids) = &narrow {
+                    findings.retain(|f| f.paragraph.is_none_or(|p| ids.contains(&p)));
+                }
+                Recorded { label: "the last Editorial Pass".into(), findings, voices: None, open_threads: None }
+            }))
+        }
         Baseline::Time(t) => match nearest_before(t.timestamp())? {
             Some(m) => {
                 let label = format!("milestone \"{}\" (the latest mark before it)", m.label);
@@ -410,8 +435,8 @@ pub fn recorded_keys(
 
 /// Build the report for a project.
 pub fn build(project: &Path, baseline: &Baseline, book_name: Option<&str>) -> crate::error::Result<Report> {
-    let (_, now_findings) = crate::chronicle::capture(project, book_name)?;
-    build_with(project, baseline, book_name, &now_findings)
+    let (_, now_findings, judged) = crate::chronicle::capture_all(project, book_name)?;
+    build_with(project, baseline, book_name, &now_findings, &judged)
 }
 
 /// [`build`] over findings already captured (the TUI's CHRONICLE view has them).
@@ -420,6 +445,7 @@ pub fn build_with(
     baseline: &Baseline,
     book_name: Option<&str>,
     now_findings: &[FindingRef],
+    judged: &HashSet<String>,
 ) -> crate::error::Result<Report> {
     let set = super::changes_since(project, baseline, book_name)?;
     let base = recorded(project, baseline, book_name)?;
@@ -448,7 +474,7 @@ pub fn build_with(
             }
         }
     }
-    Ok(compare(&set, base.as_ref(), now_findings, &threads, &voices, &|b, o| changed.get(&(b, o)).cloned()))
+    Ok(compare(&set, base.as_ref(), now_findings, judged, &threads, &voices, &|b, o| changed.get(&(b, o)).cloned()))
 }
 
 #[cfg(test)]
@@ -488,7 +514,7 @@ mod tests {
             ..Default::default()
         };
         let now = vec![fr("keep", "info", Some(9)), fr("c", "error", Some(7)), fr("d", "warn", Some(9))];
-        let r = compare(&set, Some(&base), &now, &[], &[], &|_, _| None);
+        let r = compare(&set, Some(&base), &now, &HashSet::new(), &[], &[], &|_, _| None);
         assert_eq!(r.persisted, 1);
         let intro: Vec<(&str, bool)> = r.introduced.iter().map(|x| (x.key.as_deref().unwrap(), x.by_edits)).collect();
         assert_eq!(intro, vec![("c", true), ("d", false)]);
@@ -502,7 +528,7 @@ mod tests {
     #[test]
     fn no_record_means_no_finding_lists() {
         let set = ChangeSet { since: "3d".into(), basis: "date".into(), ..Default::default() };
-        let r = compare(&set, None, &[fr("x", "error", None)], &[], &[], &|_, _| None);
+        let r = compare(&set, None, &[fr("x", "error", None)], &HashSet::new(), &[], &[], &|_, _| None);
         assert!(r.findings_from.is_none() && r.introduced.is_empty());
         assert_eq!(r.introduced_at_least("info"), 0);
     }
@@ -511,7 +537,7 @@ mod tests {
     fn threads_opened_and_closed_compare_the_open_sets() {
         let set = ChangeSet::default();
         let base = Recorded { label: "m".into(), open_threads: Some(vec!["the letter".into(), "the key".into()]), ..Default::default() };
-        let r = compare(&set, Some(&base), &[], &["the key".into(), "the ring".into()], &[], &|_, _| None);
+        let r = compare(&set, Some(&base), &[], &HashSet::new(), &["the key".into(), "the ring".into()], &[], &|_, _| None);
         let t = r.threads.unwrap();
         assert_eq!(t.opened, vec!["the ring".to_string()]);
         assert_eq!(t.closed, vec!["the letter".to_string()]);
@@ -537,7 +563,7 @@ mod tests {
             VoiceNow { key: "Tobin".into(), book, snap: old.clone(), per_chapter: vec![] },
         ];
         let changed = |_b: Uuid, o: u32| (o == 2 || o == 3).then(|| format!("ch{o}"));
-        let r = compare(&ChangeSet::default(), Some(&base), &[], &[], &now, &changed);
+        let r = compare(&ChangeSet::default(), Some(&base), &[], &HashSet::new(), &[], &now, &changed);
         let v = r.voices.unwrap();
         assert_eq!(v.len(), 1, "Tobin held still");
         assert_eq!(v[0].character, "Mara");

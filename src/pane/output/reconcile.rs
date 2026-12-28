@@ -46,7 +46,12 @@ pub struct Plan {
 /// An existing row's identity: id, finding key, anchor hash.
 pub type Existing = (Uuid, Option<String>, Option<u64>);
 
-/// Match a new run against existing rows. Pure.
+/// Match a new run against existing rows. Pure. Rows are matched as a
+/// multiset: each fresh row takes one unused existing row with its key and
+/// anchor hash, earlier rows first — the caller puts the rows the author
+/// dismissed, snoozed or pinned first, so a key that occurs twice keeps the
+/// judged copy (audit 3.27 C10: the first fresh row took every row of its key
+/// and a dismissed duplicate came back on every pass).
 pub fn plan(existing: &[Existing], fresh: &[(String, Option<u64>)]) -> Plan {
     let mut by_key: HashMap<&str, Vec<&Existing>> = HashMap::new();
     let mut out = Plan::default();
@@ -58,20 +63,11 @@ pub fn plan(existing: &[Existing], fresh: &[(String, Option<u64>)]) -> Plan {
         }
     }
     for (i, (key, fp)) in fresh.iter().enumerate() {
-        match by_key.remove(key.as_str()) {
-            Some(rows) => {
-                let keep = rows.iter().position(|e| e.2 == *fp);
-                for (j, e) in rows.iter().enumerate() {
-                    if Some(j) == keep {
-                        out.refresh.push((i, e.0));
-                    } else {
-                        out.delete.push(e.0);
-                    }
-                }
-                if keep.is_none() {
-                    out.emit.push(i);
-                }
-            }
+        let taken = by_key
+            .get_mut(key.as_str())
+            .and_then(|rows| rows.iter().position(|e| e.2 == *fp).map(|j| rows.remove(j)));
+        match taken {
+            Some(e) => out.refresh.push((i, e.0)),
             None => out.emit.push(i),
         }
     }
@@ -112,13 +108,15 @@ pub fn reconcile(kind: &str, rows: Vec<Row>, owned: impl Fn(&Message) -> bool) -
 /// research console) that opens the project's Output store itself.
 pub fn reconcile_in(store: &super::OutputStore, kind: &str, rows: Vec<Row>, owned: impl Fn(&Message) -> bool) -> usize {
     let n = rows.len();
-    let existing: Vec<Existing> = store
+    let mut held_first: Vec<(bool, Existing)> = store
         .all_of_kind(kind)
         .unwrap_or_default()
         .iter()
         .filter(|m| owned(m))
-        .map(identity)
+        .map(|m| (m.dismissed || m.pinned || m.snoozed_until.is_some(), identity(m)))
         .collect();
+    held_first.sort_by_key(|(held, _)| !*held);
+    let existing: Vec<Existing> = held_first.into_iter().map(|(_, e)| e).collect();
     let fresh: Vec<(String, Option<u64>)> = rows.iter().map(|r| (r.key.clone(), r.anchor_fp)).collect();
     let p = plan(&existing, &fresh);
     for id in &p.delete {
@@ -179,6 +177,17 @@ mod tests {
         assert_eq!(p.refresh, vec![(0, id(1))]);
         assert_eq!(p.emit, vec![1, 2]);
         assert_eq!(p.delete, vec![id(2), id(3), id(4), id(5)]);
+    }
+
+    #[test]
+    fn a_duplicated_key_keeps_both_rows_and_the_judged_one_first() {
+        // Audit 3.27 C10: two fresh rows share a key; the existing judged copy
+        // (listed first by the caller) and the other copy are both kept.
+        let existing = vec![(id(1), Some("k".into()), Some(7)), (id(2), Some("k".into()), Some(7))];
+        let fresh = vec![("k".to_string(), Some(7)), ("k".to_string(), Some(7))];
+        let p = plan(&existing, &fresh);
+        assert_eq!(p.refresh, vec![(0, id(1)), (1, id(2))]);
+        assert!(p.emit.is_empty() && p.delete.is_empty());
     }
 
     #[test]

@@ -197,7 +197,7 @@ pub fn collect_since(
                 // scoped; self-gating (no secret:/know: tags + no events → nothing).
                 if let Ok(book) = crate::cli::resolve_user_book(&h, book_name, "editorial") {
                     for f in crate::ken::check::run(&layout, &h, &cfg, book) {
-                        raw.push(editorial::from_knowledge_finding(&f));
+                        raw.push(editorial::from_knowledge_finding(&f, &h, book));
                     }
                 }
                 // BONDS (3.1) — relationship continuity (declared `rel:` bonds vs.
@@ -207,7 +207,7 @@ pub fn collect_since(
                 if cfg.bonds.enabled {
                     if let Ok(book) = crate::cli::resolve_user_book(&h, book_name, "editorial") {
                         for f in crate::bonds::check::run(&layout, &h, &cfg, book) {
-                            raw.push(editorial::from_bonds_finding(&f));
+                            raw.push(editorial::from_bonds_finding(&f, &h, book));
                         }
                     }
                 }
@@ -589,7 +589,12 @@ pub fn run(
         }
         deep_refresh(project, provider);
     }
-    let mut report = collect_since(project, book_name, only.as_deref(), show_deferred, delta.as_ref())?;
+    // Collected with judged findings kept, so the last-run record has them
+    // all (audit 3.27 C38); the plain view drops them as before.
+    let full = collect_since(project, book_name, only.as_deref(), true, delta.as_ref())?;
+    let mut report = if show_deferred { full.clone() } else { editorial::open_view(&full) };
+    let book_slug = crate::revision::book_slug(project, book_name)?;
+    let last_book = crate::revision::load_last_run_book(project);
     // 3.27 RS-E — a finding is new when the baseline's record (the `--since`
     // point, else the previous run) did not have it. Read before this run
     // replaces the last-run record.
@@ -598,16 +603,34 @@ pub fn run(
             let baseline = super::changes::resolve_baseline(project, since, book_name)?;
             crate::revision::report::recorded_keys(project, &baseline, book_name)?
         }
-        None => crate::revision::load_last_run_findings(project)
+        // Only a last run that covered this book says what is new here
+        // (audit 3.27 C5: after `edit --book A`, a plain run badged every
+        // other book's finding as new).
+        None => last_book
+            .as_ref()
+            .filter(|b| crate::revision::last_run_covers(b.as_deref(), book_slug.as_deref()))
+            .and_then(|_| crate::revision::load_last_run_findings(project))
             .map(|fs| fs.into_iter().filter_map(|f| f.key).collect()),
     };
     if let Some(seen) = &seen {
         editorial::mark_new(&mut report.findings, seen);
     }
-    // 3.27 RS-B — this run is the next `--since last-run` baseline.
-    if let Ok(now) = crate::revision::current_for_project(project, None) {
-        if let Err(e) = crate::revision::save_last_run_with(project, &now, (delta.is_none() && only.is_none() && !show_deferred).then_some(&report)) {
-            tracing::warn!("edit: could not record the last run: {e}");
+    // 3.27 RS-B — this run is the next `--since last-run` baseline, over the
+    // book it covered. Audit 3.27 C6: an `--only` run checked some categories
+    // only and leaves the baseline alone; a `--since` run moves the paragraph
+    // stamps (it read every change) but keeps the previous findings record.
+    if only.is_none() {
+        if let Ok(now) = crate::revision::current_for_project(project, book_name) {
+            let findings = if delta.is_none() {
+                Some(crate::chronicle::summarise(&full).1)
+            } else if last_book.as_ref().is_some_and(|b| b.as_deref() == book_slug.as_deref()) {
+                crate::revision::load_last_run_findings(project)
+            } else {
+                None
+            };
+            if let Err(e) = crate::revision::save_last_run_full(project, &now, findings, book_slug.as_deref()) {
+                tracing::warn!("edit: could not record the last run: {e}");
+            }
         }
     }
 

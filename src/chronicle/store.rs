@@ -255,6 +255,34 @@ impl ChronicleStore {
     pub fn by_label(&self, label: &str, book_slug: Option<&str>) -> Result<Option<Milestone>> {
         Ok(self.list_milestones(book_slug)?.into_iter().find(|m| m.label == label))
     }
+
+    /// The milestones marked over exactly this scope: `None` = the whole
+    /// project only, not one book's (audit 3.27 C5 — a book's milestone
+    /// compared with every book listed the other books as added).
+    pub fn list_in_scope(&self, book_slug: Option<&str>) -> Result<Vec<Milestone>> {
+        Ok(self.list_milestones(book_slug)?.into_iter().filter(|m| m.book_slug.as_deref() == book_slug).collect())
+    }
+
+    /// [`Self::by_label`] over exactly this scope. A label that exists only
+    /// in another scope is an error naming it.
+    pub fn by_label_in(&self, label: &str, book_slug: Option<&str>) -> Result<Option<Milestone>> {
+        if let Some(m) = self.list_in_scope(book_slug)?.into_iter().find(|m| m.label == label) {
+            return Ok(Some(m));
+        }
+        if let Some(other) = self.list_milestones(None)?.into_iter().find(|m| m.label == label) {
+            let theirs = match &other.book_slug {
+                Some(b) => format!("book `{b}` only — pass --book {b}"),
+                None => "the whole project — drop --book".to_string(),
+            };
+            anyhow::bail!("milestone `{label}` was marked over {theirs}");
+        }
+        Ok(None)
+    }
+
+    /// The newest milestone over exactly this scope.
+    pub fn latest_in(&self, book_slug: Option<&str>) -> Result<Option<Milestone>> {
+        Ok(self.list_in_scope(book_slug)?.into_iter().next())
+    }
 }
 
 #[cfg(test)]
