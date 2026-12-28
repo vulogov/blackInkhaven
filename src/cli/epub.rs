@@ -184,11 +184,16 @@ fn collect_chapters(
     // Bibliography chapter, once every chapter is assembled (a numeric style
     // numbers by the cited set).
     let mut linker = prose.linker.into_inner();
-    if let Some(body) = linker.bibliography_body() {
+    let bibliography = linker.bibliography_body();
+    if bibliography.is_some() {
         linker.set_target(&epub::chapter_filename(chapters.len()));
-        for ch in chapters.iter_mut() {
-            ch.body_xhtml = linker.restore(&ch.body_xhtml);
-        }
+    }
+    // Always restore: with no Bibliography chapter the placeholders would
+    // otherwise stay in the XHTML (audit 3.27 C11).
+    for ch in chapters.iter_mut() {
+        ch.body_xhtml = linker.restore(&ch.body_xhtml);
+    }
+    if let Some(body) = bibliography {
         chapters.push(EpubChapter {
             title: crate::export::html::labels::Labels::for_language(&cfg.language).bibliography.to_string(),
             body_xhtml: body,
@@ -236,7 +241,13 @@ fn epub_fonts(
     let found = crate::conlang::span::fonts_for(root, langs, used);
     let mut files = Vec::new();
     let mut shipped = Vec::new();
+    let mut written: std::collections::HashSet<String> = std::collections::HashSet::new();
     for (i, f) in found.into_iter().enumerate() {
+        // Two languages sharing one font file ship it once.
+        if !written.insert(f.file_name()) {
+            shipped.push(f);
+            continue;
+        }
         match std::fs::read(&f.path) {
             Ok(bytes) => {
                 files.push(epub::EpubFont {

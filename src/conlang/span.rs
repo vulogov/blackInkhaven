@@ -543,12 +543,16 @@ pub struct ShippedFont {
     pub family: String,
     /// The font file on disk.
     pub path: std::path::PathBuf,
+    /// The name it ships under: the file's own, made unique across the
+    /// languages of one export (audit 3.27 C12 — two fonts called
+    /// `kel-script.ttf` failed the whole EPUB on a duplicate zip entry).
+    pub name: String,
 }
 
 impl ShippedFont {
     /// The file name the export writes (`kel-script.ttf`).
     pub fn file_name(&self) -> String {
-        self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "font.ttf".into())
+        self.name.clone()
     }
 
     /// `truetype` / `opentype` for `@font-face`'s `format()`.
@@ -586,7 +590,14 @@ pub fn font_dirs(project_root: &std::path::Path) -> Vec<std::path::PathBuf> {
 }
 
 fn is_font_file(p: &std::path::Path) -> bool {
-    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("ttf") || e.eq_ignore_ascii_case("otf"))
+    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("ttf") || e.eq_ignore_ascii_case("otf")) && is_plain_file(p)
+}
+
+/// A regular file, not a symlink: a cloned project's
+/// `exports/kel/fonts/x.ttf → ~/.ssh/id_ed25519` must not be published
+/// (audit 3.27 S9).
+fn is_plain_file(p: &std::path::Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file())
 }
 
 /// The built font of `info`'s writing system: `<family-slug>.ttf|.otf` in the
@@ -603,7 +614,7 @@ pub fn font_for(project_root: &std::path::Path, info: &LangInfo) -> Option<Shipp
     }
     let stem = slug(&family);
     let named = |dir: &std::path::Path| {
-        ["ttf", "otf"].iter().map(|e| dir.join(format!("{stem}.{e}"))).find(|p| p.is_file())
+        ["ttf", "otf"].iter().map(|e| dir.join(format!("{stem}.{e}"))).find(|p| is_plain_file(p))
     };
     let found = own
         .iter()
@@ -616,23 +627,39 @@ pub fn font_for(project_root: &std::path::Path, info: &LangInfo) -> Option<Shipp
                 (files.len() == 1).then(|| files.remove(0))
             })
         })?;
-    Some(ShippedFont { language: info.name.clone(), family, path: found })
+    let name = found.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "font.ttf".into());
+    Some(ShippedFont { language: info.name.clone(), family, path: found, name })
 }
 
 /// The fonts of the named languages (as [`HtmlSpans::languages`] reports
 /// them), one per language, in name order.
 pub fn fonts_for(project_root: &std::path::Path, table: &LangTable, names: &std::collections::BTreeSet<String>) -> Vec<ShippedFont> {
-    names
-        .iter()
-        .filter_map(|n| table.resolve(n))
-        .filter_map(|l| font_for(project_root, l))
-        .collect()
+    let mut fonts: Vec<ShippedFont> =
+        names.iter().filter_map(|n| table.resolve(n)).filter_map(|l| font_for(project_root, l)).collect();
+    // One file per path; a name another path already uses gets the
+    // language's slug in front.
+    let mut taken: std::collections::HashMap<String, std::path::PathBuf> = std::collections::HashMap::new();
+    for f in fonts.iter_mut() {
+        let real = std::fs::canonicalize(&f.path).unwrap_or_else(|_| f.path.clone());
+        let mut name = f.name.clone();
+        let mut n = 1;
+        while taken.get(&name).is_some_and(|p| *p != real) {
+            n += 1;
+            let slug = crate::cli::language::writing::lang_slug(&f.language);
+            name = if n == 2 { format!("{slug}-{}", f.name) } else { format!("{slug}-{n}-{}", f.name) };
+        }
+        taken.insert(name.clone(), real);
+        f.name = name;
+    }
+    fonts
 }
 
 /// `@font-face` for each font (served from `<dir>/<file>`), plus the rule
 /// that puts a language's spans in its script, for HTML and EPUB.
 pub fn font_css(fonts: &[ShippedFont], dir: &str) -> String {
-    let q = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+    // Control characters out: a newline in a family or language name ended
+    // the CSS string and what followed parsed as new rules (audit 3.27 S8).
+    let q = |s: &str| s.chars().filter(|c| !c.is_control()).collect::<String>().replace('\\', "\\\\").replace('"', "\\\"");
     let mut css = String::new();
     for f in fonts {
         css.push_str(&format!(

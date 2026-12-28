@@ -20,7 +20,9 @@ pub struct CompanionPage {
 }
 
 /// Build an appendix page for each enabled companion book, in a stable order.
-pub fn build(layout: &ProjectLayout, store: &Store, h: &Hierarchy, cfg: &Config) -> Vec<CompanionPage> {
+/// `book` is the user book the site exports: the Language page lists the
+/// words that book uses, not every book's (audit 3.27 C13).
+pub fn build(layout: &ProjectLayout, store: &Store, h: &Hierarchy, cfg: &Config, book_id: uuid::Uuid) -> Vec<CompanionPage> {
     use crate::store::{
         SYSTEM_TAG_CHARACTERS, SYSTEM_TAG_GLOSSARY, SYSTEM_TAG_LANGUAGES, SYSTEM_TAG_MYTHOLOGY,
         SYSTEM_TAG_NOTES, SYSTEM_TAG_PLACES, SYSTEM_TAG_SOURCES, SYSTEM_TAG_WORLD,
@@ -50,7 +52,7 @@ pub fn build(layout: &ProjectLayout, store: &Store, h: &Hierarchy, cfg: &Config)
         let content = if *tag == SYSTEM_TAG_SOURCES {
             render_sources(layout, h, book.id, cfg)
         } else if *tag == SYSTEM_TAG_LANGUAGES {
-            render_language(store, h, book.id, cfg)
+            render_language(store, h, book.id, cfg, book_id)
         } else if *tag == SYSTEM_TAG_WORLD {
             render_world(layout, h, book.id)
         } else {
@@ -111,7 +113,7 @@ fn render_generic(layout: &ProjectLayout, h: &Hierarchy, book_id: uuid::Uuid, ti
 
 /// TDOC-4.4 — the Language book: a sortable/filterable lexicon table per invented
 /// language, plus any grammar / sample prose. Returns `""` when nothing is defined.
-fn render_language(store: &Store, h: &Hierarchy, lang_root_id: uuid::Uuid, cfg: &Config) -> String {
+fn render_language(store: &Store, h: &Hierarchy, lang_root_id: uuid::Uuid, cfg: &Config, user_book: uuid::Uuid) -> String {
     use crate::cli::language::{
         load_dictionary, load_expressions, load_grammar_spec, load_morphology, load_phonology,
         load_samples,
@@ -125,7 +127,7 @@ fn render_language(store: &Store, h: &Hierarchy, lang_root_id: uuid::Uuid, cfg: 
     // 3.27 RS-I — `export.conlang.appendix`: the words the prose uses
     // (default), the whole dictionary, or no word table at all; with an IPA
     // column and `lang` on the headword cells.
-    let appendix = crate::conlang::appendix::for_store(cfg, store, h, None);
+    let appendix = crate::conlang::appendix::for_store(cfg, store, h, Some(user_book));
     for lang in h
         .children_of(Some(lang_root_id))
         .into_iter()

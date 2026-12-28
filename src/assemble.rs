@@ -230,8 +230,10 @@ fn expand_language_spans(store: &Store, cfg: &Config, hierarchy: &Hierarchy, out
             }
         }
     }
-    // `NN-` prefixes make path order the book's order.
-    files.sort();
+    // `NN-` prefixes give the book's order, compared as numbers per path
+    // component: `fs_name` pads to two digits, so `100-…` sorted before
+    // `11-…` as text (audit 3.27 C15).
+    files.sort_by_cached_key(|p| book_order_key(p));
     let mut table: Option<crate::conlang::span::LangTable> = None;
     let mut glosser = crate::conlang::span_notes::Glosser::for_store(cfg, store, hierarchy);
     let book_dir = out_book.join("book");
@@ -1525,6 +1527,20 @@ fn escape_typst_string(s: &str) -> String {
 /// without a stray `$`/`#`/`@`/… breaking the compile or injecting markup. The
 /// canonical content-mode escaper (front matter and the paragraph seed heading
 /// both use it).
+/// Sort key for a book path: each component as (numeric `NN-` prefix, rest).
+fn book_order_key(p: &std::path::Path) -> Vec<(u64, String)> {
+    p.components()
+        .map(|c| {
+            let s = c.as_os_str().to_string_lossy();
+            let digits: String = s.chars().take_while(|ch| ch.is_ascii_digit()).collect();
+            match digits.parse::<u64>() {
+                Ok(n) => (n, s[digits.len()..].to_string()),
+                Err(_) => (u64::MAX, s.into_owned()),
+            }
+        })
+        .collect()
+}
+
 pub(crate) fn escape_typst_content(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -1539,6 +1555,15 @@ pub(crate) fn escape_typst_content(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn book_paths_sort_by_number_not_text() {
+        use std::path::PathBuf;
+        let mut v = vec![PathBuf::from("b/01-a/100-x.typ"), PathBuf::from("b/01-a/11-y.typ"), PathBuf::from("b/01-a/02-z.typ")];
+        v.sort_by_cached_key(|p| super::book_order_key(p));
+        assert_eq!(v[0], PathBuf::from("b/01-a/02-z.typ"));
+        assert_eq!(v[2], PathBuf::from("b/01-a/100-x.typ"));
+    }
 
     #[test]
     fn escape_typst_content_escapes_markup_metachars() {

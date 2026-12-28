@@ -172,7 +172,7 @@ pub fn export_html(
 
     // TDOC-4.3 — enabled companion books (Sources, Glossary, Places, the Language,
     // the World, …) become appendix pages of the same site.
-    let companion_pages = companions::build(layout, store, h, cfg);
+    let companion_pages = companions::build(layout, store, h, cfg, book.id);
     for cp in companion_pages {
         pages.push(Page {
             file: cp.file,
@@ -186,7 +186,10 @@ pub fn export_html(
     // (the numeric style numbers by the cited set), and the cited works get
     // their page.
     for p in pages.iter_mut() {
-        p.content = lang_spans.restore(&linker.restore(&p.content), false);
+        // Spans and IGT blocks first: a cite inside one was stashed by the
+        // linker before the block was, so the linker restores it after
+        // (audit 3.27 C40).
+        p.content = linker.restore(&lang_spans.restore(&p.content, false));
     }
     // 3.27 RS-G — the script fonts of the languages the prose uses ship with
     // the site: copied to `fonts/`, declared in `theme.css`.
@@ -210,7 +213,7 @@ pub fn export_html(
 
     // INDEX-1 — a back-of-book index page, with each location a real anchor link.
     if hcfg.include.index {
-        if let Some(content) = build_index_page(layout, store, h, cfg, &model) {
+        if let Some(content) = build_index_page(layout, store, h, cfg, &model, book.id) {
             pages.push(Page {
                 file: "appendix-index.html".into(),
                 title: "Index".into(),
@@ -417,6 +420,7 @@ fn build_index_page(
     h: &Hierarchy,
     cfg: &Config,
     model: &toc::SiteModel,
+    book_id: Uuid,
 ) -> Option<String> {
     let icfg = &cfg.docs.index;
     let mut terms: Vec<String> = Vec::new();
@@ -432,7 +436,7 @@ fn build_index_page(
     terms.extend(icfg.terms.iter().cloned());
     // 3.27 RS-I — `docs.index.conlang`: the conlang headwords the prose uses.
     let conlang = if icfg.conlang {
-        let apps = crate::conlang::appendix::for_store_mode(crate::conlang::appendix::AppendixMode::Used, store, h, None);
+        let apps = crate::conlang::appendix::for_store_mode(crate::conlang::appendix::AppendixMode::Used, store, h, Some(book_id));
         crate::conlang::appendix::index_entries(&apps, &|chapter| {
             model.chapters.iter().find(|c| c.title == chapter).map(|c| c.file.clone()).unwrap_or_default()
         })

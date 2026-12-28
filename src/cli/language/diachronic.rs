@@ -392,7 +392,7 @@ fn parse_rule_arg(arg: &str) -> Result<crate::conlang::types::AllophonyRule> {
 }
 
 fn hjson_str(s: &str) -> String {
-    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace(['\n', '\r'], " "))
 }
 
 /// The `{ diachronics: … }` paragraph body.
@@ -436,7 +436,10 @@ fn daughter_overview(
                 if let Some(t) = v.to {
                     parts.push(format!("to: {t}"));
                 }
-                format!("{k}: {{ {} }}", parts.join(", "))
+                // Quoted: a proto era such as "Third Age" made an unquoted
+                // key serde-hjson rejects, and the whole overview with it
+                // (audit 3.27 C16).
+                format!("{}: {{ {} }}", hjson_str(k), parts.join(", "))
             })
             .collect();
         let line = format!("  eras: {{ {} }}", items.join(", "));
@@ -556,11 +559,14 @@ mod daughter_tests {
     fn the_overview_points_at_the_proto_and_carries_its_eras() {
         let mut eras = std::collections::BTreeMap::new();
         eras.insert("late_age".to_string(), crate::conlang::dating::EraSpan { from: Some(1450), to: None });
+        // Audit 3.27 C16: an era name with a space stays a parseable key.
+        eras.insert("Third Age".to_string(), crate::conlang::dating::EraSpan { from: Some(3000), to: Some(3021) });
         let body = "{\n  name: \"Low Kel\"\n  family: \"\"\n  notes: \"\"\n}\n";
         let out = daughter_overview(body, "Kel", "Coastal", &eras, Some("late_age"));
         let o = crate::language_entry::parse_meta_overview(&out).unwrap().unwrap();
         assert_eq!(o.family, "Coastal › Kel");
         assert_eq!(o.eras.get("late_age").and_then(|e| e.from), Some(1450));
+        assert_eq!(o.eras.get("Third Age").and_then(|e| e.to), Some(3021));
         assert!(out.contains("Daughter of Kel as of late_age"), "{out}");
     }
 }

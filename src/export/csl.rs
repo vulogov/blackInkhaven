@@ -135,6 +135,12 @@ impl Formatter {
 
     /// Render `cites` in order. With `all`, every library entry is in the
     /// bibliography (a full reference list), not only the cited ones.
+    /// Whether the library holds `key` (an entry hayagriva parsed and whose
+    /// key passed `is_valid_key`).
+    pub fn knows(&self, key: &str) -> bool {
+        self.library.get(key).is_some()
+    }
+
     pub fn render(&self, cites: &[Cite], all: bool) -> Output {
         let mut driver: BibliographyDriver<'_, Entry> = BibliographyDriver::new();
         let mut slots: Vec<Option<usize>> = Vec::with_capacity(cites.len());

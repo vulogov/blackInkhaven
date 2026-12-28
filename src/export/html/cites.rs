@@ -71,6 +71,11 @@ impl CiteLinker {
     pub fn with_style(entries: Vec<BibEntry>, style: hayagriva::citationberg::IndependentStyle, language: &str) -> (CiteLinker, Vec<String>) {
         let (f, problems) = Formatter::new(style, &entries, language);
         let mut l = CiteLinker::legacy(entries, false);
+        // Only keys the style's library holds become citations: a cite to an
+        // entry it dropped (a non-ASCII key, an unparseable entry) linked to an
+        // anchor that was never written (audit 3.27 C11). It stays plain text.
+        l.entries.retain(|k, _| f.knows(k));
+        l.order.retain(|k| f.knows(k));
         l.csl = Some(f);
         (l, problems)
     }

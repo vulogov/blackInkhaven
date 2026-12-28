@@ -254,7 +254,9 @@ pub fn render_typst(apps: &[LangAppendix], heading: &str) -> String {
                     typst_escape(r.script.as_deref().unwrap_or(""))
                 ));
             }
-            cells.push(if r.ipa.is_empty() { "[]".into() } else { format!("[/{}/]", typst_escape(&r.ipa)) });
+            // Escaped delimiters: an IPA string starting or ending in `/`
+            // made `//`, a line comment that ate the row (audit 3.27 C14).
+            cells.push(if r.ipa.is_empty() { "[]".into() } else { format!("[\\/{}\\/]", typst_escape(&r.ipa)) });
             cells.push(format!("[{}]", typst_escape(&r.gloss)));
             cells.push(format!("[{}]", typst_escape(&r.pos)));
             cells.push(format!("[{}]", typst_escape(r.chapters.first().map(String::as_str).unwrap_or(""))));
@@ -453,8 +455,10 @@ mod tests {
         let apps = build(AppendixMode::Used, &prose(), &table(), &mut Fake);
         let typ = render_typst(&apps, "Language");
         assert!(typ.starts_with("= Language\n\n== Kel\n"), "{typ}");
-        assert!(typ.contains("[/katan/]") && typ.contains("[river]") && typ.contains("[One]"), "{typ}");
+        assert!(typ.contains("[\\/katan\\/]") && typ.contains("[river]") && typ.contains("[One]"), "{typ}");
         assert!(!typ.contains("Script"), "no script column without a script: {typ}");
+        // Audit 3.27 C14: a slash at either end of the IPA cannot open a comment.
+        assert!(!typ.contains("//"), "{typ}");
         let html = render_html(&apps, true, false);
         assert!(render_html(&apps, false, true).contains("lexicon-filter"));
         assert!(html.contains("<td lang=\"x-kel\" xml:lang=\"x-kel\" class=\"conlang\"><i>katan</i></td>"), "{html}");
