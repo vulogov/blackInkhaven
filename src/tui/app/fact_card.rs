@@ -177,7 +177,7 @@ impl App {
             let bib = crate::export::bundle::collect_bib_entries(&self.layout, &self.hierarchy);
             for key in keys {
                 let Some(e) = bib.iter().find(|e| e.key == key) else { continue };
-                let Some(doi) = e.doi.as_deref().map(|d| d.trim().trim_start_matches("https://doi.org/").to_lowercase()).filter(|d| !d.is_empty()) else {
+                let Some(doi) = e.doi.as_deref().map(crate::research::health::norm_doi).filter(|d| !d.is_empty()) else {
                     continue;
                 };
                 let p = (Some(doi.clone()), None);

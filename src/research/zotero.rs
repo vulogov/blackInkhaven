@@ -661,8 +661,13 @@ pub(super) fn field_diff(old: &BibEntry, zotero: &BibEntry) -> Vec<(&'static str
 
 /// Write `--update`'s changes into the entry's paragraph, field by field, in
 /// place (the author's layout and comments stay).
-fn write_update(store: &Store, node: uuid::Uuid, diff: &[(&'static str, String, String)], modified: &str) -> Result<()> {
-    let h = crate::store::hierarchy::Hierarchy::load(store).map_err(|e| anyhow!("{e}"))?;
+fn write_update(
+    store: &Store,
+    h: &crate::store::hierarchy::Hierarchy,
+    node: uuid::Uuid,
+    diff: &[(&'static str, String, String)],
+    modified: &str,
+) -> Result<()> {
     let n = h.get(node).ok_or_else(|| anyhow!("source paragraph {node} not found"))?.clone();
     let text = store.get_content(node).map_err(|e| anyhow!("{e}"))?.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
     let (head, body) = if text.trim_start().starts_with("= ") {
@@ -673,12 +678,14 @@ fn write_update(store: &Store, node: uuid::Uuid, diff: &[(&'static str, String, 
     } else {
         (String::new(), text.clone())
     };
+    // Audit 3.27 C3: refuse an edit that would leave the entry unparseable
+    // (it would drop out of Sources); the entry keeps its old body.
     let mut body = body;
     for (name, _, new) in diff {
-        body = crate::sources::set_hjson_field(&body, name, new);
+        body = crate::sources::set_hjson_field_checked(&body, name, new).map_err(|e| anyhow!("{e}"))?;
     }
     if !modified.is_empty() {
-        body = crate::sources::set_hjson_field(&body, "zotero_modified", modified);
+        body = crate::sources::set_hjson_field_checked(&body, "zotero_modified", modified).map_err(|e| anyhow!("{e}"))?;
     }
     let new = format!("{head}{body}");
     if let Some(rel) = &n.file {
@@ -754,6 +761,7 @@ pub(super) fn import(
     };
     let sidecar = imports::Imports::load(layout);
     let max = cfg.research.import_chunk_chars.max(200);
+    let mut update_h: Option<crate::store::hierarchy::Hierarchy> = None;
     for item in &items {
         let stale = stale_source_names(item, sidecar.sources.keys());
         if !stale.is_empty() {
@@ -799,7 +807,18 @@ pub(super) fn import(
                                 ));
                             }
                             if !dry_run && (!diff.is_empty() || seen != item.date_modified) {
-                                write_update(store, node, &diff, &item.date_modified)?;
+                                // One hierarchy for the whole run (audit 3.27
+                                // P6); a refused edit is reported, not fatal.
+                                if update_h.is_none() {
+                                    update_h = Some(crate::store::hierarchy::Hierarchy::load(store).map_err(|e| anyhow!("{e}"))?);
+                                }
+                                let h = update_h.as_ref().expect("loaded above");
+                                if let Err(e) = write_update(store, h, node, &diff, &item.date_modified) {
+                                    if !diff.is_empty() {
+                                        rep.updated.pop();
+                                    }
+                                    rep.failed.push((format!("@{}", existing.key), format!("not updated: {e}")));
+                                }
                             }
                         }
                     }

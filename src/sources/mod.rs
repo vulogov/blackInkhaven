@@ -115,29 +115,65 @@ impl SourceStatus {
 
 /// 3.27 RS-L — set one top-level field of an HJSON entry body, keeping every
 /// other line (the author's comments and layout) as it is: an existing
-/// `name:` line is replaced, else the field goes in before the closing `}`
-/// (or at the end of a brace-less body).
+/// `name:` (or `"name":`) line is replaced — with the rest of a `\'\'\'`
+/// multi-line value it opened — else the field goes in before the closing `}`
+/// (split off a line it shares, `{ … }` or `} // end`), or at the end of a
+/// brace-less body. Use [`set_hjson_field_checked`] where a broken result
+/// would lose data.
 pub fn set_hjson_field(body: &str, name: &str, value: &str) -> String {
     let line = |indent: &str| format!("{indent}{name}: {}", hjson_quote(value));
     let mut lines: Vec<String> = body.lines().map(str::to_string).collect();
+    let quoted = format!("\"{name}\"");
     let is_field = |l: &str| {
         let t = l.trim_start();
-        t.strip_prefix(name).is_some_and(|rest| rest.trim_start().starts_with(':'))
+        t.strip_prefix(name)
+            .or_else(|| t.strip_prefix(quoted.as_str()))
+            .is_some_and(|rest| rest.trim_start().starts_with(':'))
     };
     if let Some(i) = lines.iter().position(|l| is_field(l)) {
         let indent: String = lines[i].chars().take_while(|c| c.is_whitespace()).collect();
+        // A `\'\'\'` value that does not close on its own line runs on.
+        let value_part = lines[i].split_once(':').map(|(_, v)| v.trim_start()).unwrap_or("");
+        if let Some(rest) = value_part.strip_prefix("\'\'\'") {
+            if !rest.contains("\'\'\'") {
+                if let Some(off) = lines[i + 1..].iter().position(|l| l.contains("\'\'\'")) {
+                    lines.drain(i + 1..=i + 1 + off);
+                }
+            }
+        }
         lines[i] = line(&indent);
     } else {
-        let close = lines.iter().rposition(|l| l.trim() == "}");
+        // The line holding the object's closing brace (a trailing comment
+        // after it allowed).
+        let code = |l: &str| -> String {
+            let cut = [l.find("//"), l.find('#')].into_iter().flatten().min().unwrap_or(l.len());
+            l[..cut].trim_end().to_string()
+        };
+        let close = lines.iter().rposition(|l| code(l).ends_with('}'));
         let indent = lines
             .iter()
             .take(close.unwrap_or(lines.len()))
             .rev()
-            .find(|l| l.contains(':'))
+            .find(|l| l.contains(':') && l.trim_start() != "{")
             .map(|l| l.chars().take_while(|c| c.is_whitespace()).collect::<String>())
+            .filter(|i| !i.is_empty())
             .unwrap_or_else(|| "  ".to_string());
         match close {
-            Some(c) => lines.insert(c, line(&indent)),
+            Some(c) if lines[c].trim() == "}" => lines.insert(c, line(&indent)),
+            Some(c) => {
+                // `{ key: "x" }` or `  title: "t" } // end`: split the brace off.
+                let at = code(&lines[c]).len() - 1;
+                let (before, after) = lines[c].split_at(at);
+                let (before, after) = (before.trim_end().to_string(), after.to_string());
+                let lead: String = lines[c].chars().take_while(|ch| ch.is_whitespace()).collect();
+                let mut repl = Vec::new();
+                if !before.trim().is_empty() {
+                    repl.push(before);
+                }
+                repl.push(line(&indent));
+                repl.push(format!("{lead}{after}"));
+                lines.splice(c..=c, repl);
+            }
             None => lines.push(line(&indent)),
         }
     }
@@ -146,6 +182,19 @@ pub fn set_hjson_field(body: &str, name: &str, value: &str) -> String {
         out.push('\n');
     }
     out
+}
+
+/// [`set_hjson_field`], refusing a result that no longer parses as an HJSON
+/// object with `name` set to `value` (audit 3.27 C3: a broken entry silently
+/// dropped out of Sources and the bibliography). The caller keeps the old body.
+pub fn set_hjson_field_checked(body: &str, name: &str, value: &str) -> Result<String, String> {
+    let out = set_hjson_field(body, name, value);
+    let parsed: serde_json::Value =
+        crate::hjson_guard::from_str(&out).map_err(|e| format!("setting `{name}` would break the entry ({e}) — left unchanged"))?;
+    match parsed.get(name).and_then(|v| v.as_str()) {
+        Some(v) if v == normalize_ws(value).as_str() || v == value => Ok(out),
+        _ => Err(format!("could not set `{name}` in this entry's layout — left unchanged")),
+    }
 }
 
 /// A serde visitor that coerces any scalar (string / number / bool) to a
@@ -1015,6 +1064,31 @@ mod tests {
         assert_eq!(SourceStatus::parse("Retracted"), Some(SourceStatus::Retracted));
         // Exporters ignore it.
         assert!(!e.to_bibtex().contains("status"));
+    }
+
+    #[test]
+    fn set_hjson_field_keeps_every_layout_parseable() {
+        // Audit 3.27 C3.
+        let cases = [
+            "{\n  key: smith\n  title: \"T\"\n}\n",
+            "{ key: \"smith\", doi: \"10.1/x\" }",
+            "{\n  key: smith\n  title: \"T\" }\n",
+            "{\n  key: smith\n} // end\n",
+            "{\n  \"key\": \"smith\",\n  \"status\": \"ok\"\n}\n",
+            "{\n  key: smith\n  status: \'\'\'\n    long\n    text\n    \'\'\'\n  year: 2020\n}\n",
+        ];
+        for body in cases {
+            let out = set_hjson_field_checked(body, "status", "retracted").unwrap_or_else(|e| panic!("{body:?}: {e}"));
+            let v: serde_json::Value = crate::hjson_guard::from_str(&out).unwrap();
+            assert_eq!(v["status"], "retracted", "{out}");
+            assert_eq!(v["key"], "smith", "{out}");
+        }
+        // The quoted key is replaced, not duplicated.
+        let out = set_hjson_field(cases[4], "status", "retracted");
+        assert_eq!(out.matches("status").count(), 1, "{out}");
+        // The multi-line value is replaced whole; the next field survives.
+        let v: serde_json::Value = crate::hjson_guard::from_str(&set_hjson_field(cases[5], "status", "x")).unwrap();
+        assert_eq!(v["year"], 2020);
     }
 
     #[test]

@@ -9,10 +9,15 @@
 //!
 //! - Results are cached in `.inkhaven/source-health.json` for
 //!   [`TTL_DAYS`]; `--refresh` looks everything up again.
-//! - A changed status is written into the entry (`status`, `checked_at`),
-//!   in place, keeping the author's layout. An unchanged one leaves the
-//!   entry alone (the cache records the check), so a re-run does not touch
-//!   every source.
+//! - A retraction is written into the entry (`status`, `checked_at`), in
+//!   place, keeping the author's layout. `ok` is written only to undo a
+//!   retraction a lookup wrote (one with `checked_at`); an entry with no
+//!   status stays untouched (the cache records the check), and a `retracted`
+//!   or `erratum` set by hand (no `checked_at`) is the author's and is never
+//!   downgraded (audit 3.27 P5, C17). An edit that would leave the entry
+//!   unparseable is refused and reported (C3).
+//! - One failed OpenAlex batch (a 400, a 429 after retries) is reported and
+//!   the rest kept and cached (C2).
 //! - Every paragraph that cites a retracted work, by a typed `@key` or
 //!   through a cited fact sourced from it, gets a `source_retracted` Output
 //!   row (Contradiction), anchored to it. Enter opens the fact card.
@@ -79,15 +84,21 @@ impl Cache {
     }
 }
 
-/// A DOI as Inkhaven compares it: trimmed, lower-cased, no resolver prefix.
+/// A DOI as Inkhaven compares it: trimmed, lower-cased, no resolver prefix
+/// (`https://doi.org/`, `https://dx.doi.org/`, `doi:`).
 pub(crate) fn norm_doi(d: &str) -> String {
-    let d = d.trim();
-    let d = d
-        .strip_prefix("https://doi.org/")
-        .or_else(|| d.strip_prefix("http://doi.org/"))
-        .or_else(|| d.strip_prefix("doi:"))
-        .unwrap_or(d);
-    d.trim().to_lowercase()
+    let mut d = d.trim().to_lowercase();
+    for p in ["https://", "http://"] {
+        if let Some(r) = d.strip_prefix(p) {
+            d = r.to_string();
+        }
+    }
+    for p in ["dx.doi.org/", "doi.org/", "doi:"] {
+        if let Some(r) = d.strip_prefix(p) {
+            d = r.trim().to_string();
+        }
+    }
+    d
 }
 
 /// One Sources-book entry with its paragraph.
@@ -135,35 +146,124 @@ fn split_heading(text: &str) -> (&str, &str) {
     }
 }
 
-/// Look a batch of DOIs up: `doi → (is_retracted, openalex id)`. A DOI
-/// OpenAlex does not know is absent from the map.
-pub(crate) async fn lookup(cfg: crate::config::ScholarlyConfig, dois: Vec<String>) -> Result<BTreeMap<String, (bool, String)>> {
-    let mut out = BTreeMap::new();
-    // A `,` in a DOI breaks the batch filter: those go one by one.
-    let (odd, plain): (Vec<String>, Vec<String>) = dois.into_iter().partition(|d| d.contains(',') || d.contains('|'));
-    let mut batches: Vec<Vec<String>> = plain.chunks(BATCH).map(|c| c.to_vec()).collect();
-    batches.extend(odd.into_iter().map(|d| vec![d]));
-    for batch in batches {
-        let mut q: Vec<(&str, String)> = vec![
-            ("filter", format!("doi:{}", batch.join("|"))),
-            ("per_page", batch.len().max(1).to_string()),
-            ("select", "id,doi,is_retracted".to_string()),
-        ];
-        if !cfg.mailto.trim().is_empty() {
-            q.push(("mailto", cfg.mailto.trim().to_string()));
+/// What a lookup learned. `asked` holds the DOIs whose request was answered
+/// (found or not); a DOI in a failed batch is in neither map and is not
+/// cached, so the next run asks again.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Found {
+    /// `doi → (is_retracted, openalex id)`.
+    pub hits: BTreeMap<String, (bool, String)>,
+    pub asked: BTreeSet<String>,
+    /// One line per failed batch.
+    pub errors: Vec<String>,
+}
+
+impl Found {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+}
+
+/// The OpenAlex client: public addresses only, few redirects, a timeout.
+fn openalex_client() -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .user_agent("inkhaven-research/1.0 (https://crates.io/crates/inkhaven)")
+        .timeout(std::time::Duration::from_secs(30))
+        .dns_resolver(super::netguard::public_resolver())
+        .redirect(super::netguard::redirect_policy(3))
+        .build()
+        .map_err(|e| anyhow!("http client: {e}"))
+}
+
+/// Largest OpenAlex answer read (a 50-work page is a few KB).
+const MAX_BODY: usize = 4 * 1024 * 1024;
+
+/// GET one URL as JSON, retrying a 429 / 503 with backoff. `Ok(None)` is a
+/// 404 (no such work).
+async fn get_json(client: &reqwest::Client, url: reqwest::Url) -> Result<Option<serde_json::Value>> {
+    use futures_util::StreamExt;
+    let mut wait = std::time::Duration::from_millis(1000);
+    for attempt in 0..4 {
+        let resp = client.get(url.clone()).send().await.map_err(|e| anyhow!("openalex request: {e}"))?;
+        let st = resp.status();
+        if (st.as_u16() == 429 || st.as_u16() == 503) && attempt < 3 {
+            tokio::time::sleep(wait).await;
+            wait *= 2;
+            continue;
         }
-        let json: serde_json::Value = super::scholarly::client()?
-            .get("https://api.openalex.org/works")
-            .query(&q)
-            .send()
-            .await
-            .map_err(|e| anyhow!("openalex request: {e}"))?
-            .error_for_status()
-            .map_err(|e| anyhow!("openalex: {e}"))?
-            .json()
-            .await
-            .map_err(|e| anyhow!("openalex decode: {e}"))?;
-        out.extend(parse_lookup(&json));
+        if st.as_u16() == 404 {
+            return Ok(None);
+        }
+        let resp = resp.error_for_status().map_err(|e| anyhow!("openalex: {e}"))?;
+        if resp.content_length().is_some_and(|n| n as usize > MAX_BODY) {
+            return Err(anyhow!("openalex: answer too large"));
+        }
+        let mut buf = Vec::new();
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|e| anyhow!("openalex read: {e}"))?;
+            if buf.len() + chunk.len() > MAX_BODY {
+                return Err(anyhow!("openalex: answer too large"));
+            }
+            buf.extend_from_slice(&chunk);
+        }
+        return serde_json::from_slice(&buf).map(Some).map_err(|e| anyhow!("openalex decode: {e}"));
+    }
+    Err(anyhow!("openalex: still rate-limited after retries"))
+}
+
+/// Look DOIs up, in batches of [`BATCH`]. A DOI with a `,` or `|` (which the
+/// batch filter cannot carry) is looked up alone by its `/works/doi:` path.
+/// A failed batch is recorded and the rest go on.
+pub(crate) async fn lookup(cfg: crate::config::ScholarlyConfig, dois: Vec<String>) -> Result<Found> {
+    let client = openalex_client()?;
+    let mut out = Found::new();
+    let (odd, plain): (Vec<String>, Vec<String>) = dois.into_iter().partition(|d| d.contains(',') || d.contains('|'));
+    let mailto = cfg.mailto.trim().to_string();
+    let mut first = true;
+    for batch in plain.chunks(BATCH) {
+        if !first {
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        }
+        first = false;
+        let mut url = reqwest::Url::parse("https://api.openalex.org/works").expect("static url");
+        {
+            let mut q = url.query_pairs_mut();
+            q.append_pair("filter", &format!("doi:{}", batch.join("|")));
+            q.append_pair("per_page", &batch.len().max(1).to_string());
+            q.append_pair("select", "id,doi,is_retracted");
+            if !mailto.is_empty() {
+                q.append_pair("mailto", &mailto);
+            }
+        }
+        match get_json(&client, url).await {
+            Ok(json) => {
+                if let Some(json) = json {
+                    out.hits.extend(parse_lookup(&json));
+                }
+                out.asked.extend(batch.iter().cloned());
+            }
+            Err(e) => out.errors.push(format!("{} DOI(s): {e}", batch.len())),
+        }
+    }
+    for d in odd {
+        let mut url = reqwest::Url::parse("https://api.openalex.org/works").expect("static url");
+        url.path_segments_mut().expect("http url").push(&format!("doi:{d}"));
+        if !mailto.is_empty() {
+            url.query_pairs_mut().append_pair("mailto", &mailto);
+        }
+        match get_json(&client, url).await {
+            Ok(json) => {
+                if let Some(work) = json {
+                    out.hits.extend(parse_lookup(&serde_json::json!({ "results": [work] })));
+                }
+                out.asked.insert(d);
+            }
+            Err(e) => out.errors.push(format!("{d}: {e}")),
+        }
+    }
+    if out.asked.is_empty() && !out.errors.is_empty() {
+        return Err(anyhow!("{}", out.errors.join("; ")));
     }
     Ok(out)
 }
@@ -204,6 +304,9 @@ pub(crate) struct Report {
     pub updated: Vec<String>,
     /// Entries marked `erratum` by hand.
     pub erratum: Vec<String>,
+    /// Entries whose status could not be written (the edit would have broken
+    /// the entry's HJSON): `@key: why`.
+    pub skipped: Vec<String>,
     pub rows: usize,
     /// Set when no lookup could be made (scholarly sources off, or the
     /// network failed); the counts are then the cache's.
@@ -220,8 +323,15 @@ pub(crate) fn citing_paragraphs(
     dois: &BTreeSet<String>,
 ) -> BTreeMap<String, Vec<(Uuid, String, String)>> {
     let mut out: BTreeMap<String, Vec<(Uuid, String, String)>> = BTreeMap::new();
-    let key_doi: BTreeMap<&str, String> =
-        entries.iter().filter_map(|e| e.doi().filter(|d| dois.contains(d)).map(|d| (e.entry.key.as_str(), d))).collect();
+    // A `key:<k>` id (a retraction set by hand on an entry with no DOI) is
+    // found by its typed `@k` (audit 3.27 C17).
+    let key_doi: BTreeMap<&str, String> = entries
+        .iter()
+        .filter_map(|e| {
+            let by_key = format!("key:{}", e.entry.key);
+            e.doi().filter(|d| dois.contains(d)).or_else(|| dois.contains(&by_key).then_some(by_key)).map(|d| (e.entry.key.as_str(), d))
+        })
+        .collect();
     for book in ms::user_books(h) {
         for id in h.collect_subtree(book) {
             let Some(node) = h.get(id).filter(|n| n.kind == NodeKind::Paragraph) else { continue };
@@ -297,8 +407,8 @@ fn write_status(store: &Store, h: &Hierarchy, node: Uuid, status: &str, day: &st
     };
     let text = String::from_utf8_lossy(&bytes).into_owned();
     let (head, body) = split_heading(&text);
-    let body = crate::sources::set_hjson_field(body, "status", status);
-    let body = crate::sources::set_hjson_field(&body, "checked_at", day);
+    let body = crate::sources::set_hjson_field_checked(body, "status", status).map_err(|e| anyhow!("{e}"))?;
+    let body = crate::sources::set_hjson_field_checked(&body, "checked_at", day).map_err(|e| anyhow!("{e}"))?;
     let new = format!("{head}{body}");
     if let Some(rel) = &n.file {
         crate::io_atomic::write(&store.project_root().join(rel), new.as_bytes())?;
@@ -309,7 +419,6 @@ fn write_status(store: &Store, h: &Hierarchy, node: Uuid, status: &str, day: &st
 }
 
 /// A DOI → `(is_retracted, OpenAlex id)` lookup result.
-pub(crate) type Found = BTreeMap<String, (bool, String)>;
 
 /// The DOIs a run would look up: every entry's, or only those the cache has
 /// no fresh answer for.
@@ -361,15 +470,25 @@ pub(crate) fn run_with(
         } else {
             match look(cfg.research.scholarly.clone(), pending.clone()) {
                 Ok(found) => {
-                    for d in &pending {
-                        let (status, id) = match found.get(d) {
+                    // Only what was asked and answered is cached: a DOI in a
+                    // failed batch, or one added while the lookup ran (the
+                    // TUI's list is taken when it starts), is asked next run.
+                    for d in pending.iter().filter(|d| found.asked.contains(*d)) {
+                        let (status, id) = match found.hits.get(d) {
                             Some((true, id)) => ("retracted", id.clone()),
                             Some((false, id)) => ("ok", id.clone()),
                             None => ("unknown", String::new()),
                         };
                         cache.dois.insert(d.clone(), Checked { status: status.into(), checked_at: now.to_rfc3339(), openalex: id });
                     }
-                    rep.looked_up = pending.len();
+                    rep.looked_up = found.asked.len();
+                    if !found.errors.is_empty() {
+                        rep.offline = Some(format!(
+                            "{} OpenAlex request(s) failed ({}) — those DOIs are asked again next run",
+                            found.errors.len(),
+                            found.errors.join("; ")
+                        ));
+                    }
                     cache.save(layout)?;
                 }
                 Err(e) => rep.offline = Some(format!("OpenAlex unreachable ({e}) — the cache's statuses only")),
@@ -391,25 +510,37 @@ pub(crate) fn run_with(
             continue;
         };
         let found = cache.dois.get(&doi).map(|c| c.status.as_str());
-        match found {
-            Some("unknown") => rep.unknown.push(doi.clone()),
-            Some(s @ ("retracted" | "ok")) => {
-                // A hand-set erratum is the author's, and outranks `ok`.
-                let keep_manual = manual == Some(SourceStatus::Erratum) && s == "ok";
-                if !keep_manual && e.entry.status.as_deref() != Some(s) {
-                    write_status(store, &h, e.node, s, &day)?;
-                    rep.updated.push(format!("{}: {} → {s}", e.entry.key, e.entry.status.as_deref().unwrap_or("—")));
-                }
-            }
-            _ => {}
+        // A status a lookup wrote carries `checked_at`; one without it is the
+        // author's and is never downgraded.
+        let by_lookup = e.entry.checked_at.as_deref().is_some_and(|c| !c.trim().is_empty());
+        let write = match found {
+            Some("retracted") => manual != Some(SourceStatus::Retracted),
+            // `ok` only undoes a retraction a lookup wrote.
+            Some("ok") => manual == Some(SourceStatus::Retracted) && by_lookup,
+            _ => false,
+        };
+        if found == Some("unknown") {
+            rep.unknown.push(doi.clone());
         }
-        if found == Some("retracted") || (found.is_none() && manual == Some(SourceStatus::Retracted)) {
+        let mut now_retracted = found == Some("retracted") || manual == Some(SourceStatus::Retracted);
+        if write {
+            let s = found.unwrap_or_default();
+            match write_status(store, &h, e.node, s, &day) {
+                Ok(()) => {
+                    rep.updated.push(format!("{}: {} → {s}", e.entry.key, e.entry.status.as_deref().unwrap_or("—")));
+                    if s == "ok" {
+                        now_retracted = false;
+                    }
+                }
+                Err(err) => rep.skipped.push(format!("@{}: {err}", e.entry.key)),
+            }
+        }
+        if now_retracted {
             retracted_dois.insert(doi);
         }
     }
     // Who cites them.
-    let doi_set: BTreeSet<String> = retracted_dois.iter().filter(|d| !d.starts_with("key:")).cloned().collect();
-    let citing = citing_paragraphs(store, layout, &h, &entries, &doi_set);
+    let citing = citing_paragraphs(store, layout, &h, &entries, &retracted_dois);
     let mut facts: BTreeMap<(Uuid, String), Uuid> = BTreeMap::new();
     let prov = super::provenance::Provenance::load(layout);
     if let Ok(edges) = store.edges_of_kind(crate::storage::edge_store::EdgeKind::Cites) {
@@ -443,7 +574,9 @@ pub(crate) fn run_with(
 }
 
 /// How many sources the cache and the entries call retracted — no network,
-/// for `research --check`.
+/// for `research --check`. Every retracted source counts, cited or not (a
+/// gate on the bibliography); `sources health` exits 1 only for a cited one
+/// (a gate on the manuscript) — audit 3.27 C18.
 pub(crate) fn retracted_count(layout: &ProjectLayout, store: &Store) -> usize {
     let Ok(h) = Hierarchy::load(store) else { return 0 };
     let cache = Cache::load(layout);
@@ -451,8 +584,11 @@ pub(crate) fn retracted_count(layout: &ProjectLayout, store: &Store) -> usize {
         .iter()
         .filter(|e| {
             let manual = e.entry.status.as_deref().and_then(SourceStatus::parse) == Some(SourceStatus::Retracted);
-            let cached = e.doi().and_then(|d| cache.dois.get(&d)).map(|c| c.status == "retracted");
-            cached.unwrap_or(manual)
+            let cached = e.doi().and_then(|d| cache.dois.get(&d)).map(|c| c.status.as_str());
+            // As `run` decides: the lookup's retraction, or the entry's own
+            // (a hand-set one is never overridden by `ok` or `unknown`).
+            let by_lookup = e.entry.checked_at.as_deref().is_some_and(|c| !c.trim().is_empty());
+            cached == Some("retracted") || (manual && !(cached == Some("ok") && by_lookup))
         })
         .count()
 }
@@ -492,6 +628,12 @@ pub(crate) fn render(r: &Report) -> String {
             s.push_str(&format!("  {u}\n"));
         }
     }
+    if !r.skipped.is_empty() {
+        s.push_str(&format!("\nStatus NOT written into {} entr(ies) — set it by hand:\n", r.skipped.len()));
+        for u in &r.skipped {
+            s.push_str(&format!("  {u}\n"));
+        }
+    }
     if r.rows > 0 {
         s.push_str(&format!("\n{} `source_retracted` row(s) in the Output pane, one per citing paragraph.\n", r.rows));
     }
@@ -521,6 +663,10 @@ mod tests {
     fn dois_normalise_and_lookups_parse() {
         assert_eq!(norm_doi(" https://doi.org/10.1000/ABC "), "10.1000/abc");
         assert_eq!(norm_doi("doi:10.1/x"), "10.1/x");
+        // Audit 3.27 C20: every resolver form compares equal.
+        assert_eq!(norm_doi("https://dx.doi.org/10.1/X"), "10.1/x");
+        assert_eq!(norm_doi("http://doi.org/10.1/x"), "10.1/x");
+        assert_eq!(norm_doi("DOI: 10.1/x"), "10.1/x");
         let json = serde_json::json!({"results": [
             {"id": "https://openalex.org/W1", "doi": "https://doi.org/10.1/A", "is_retracted": true},
             {"id": "https://openalex.org/W2", "doi": "https://doi.org/10.1/b", "is_retracted": false},

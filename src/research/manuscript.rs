@@ -566,8 +566,8 @@ pub(crate) fn source_matchers(detail: &str) -> Option<(Option<String>, Option<St
         return None;
     }
     if let Some(doi) = d.strip_prefix("doi:") {
-        let doi = doi.trim();
-        return (!doi.is_empty()).then(|| (Some(doi.to_lowercase()), None));
+        let doi = super::health::norm_doi(doi);
+        return (!doi.is_empty()).then_some((Some(doi), None));
     }
     let (src, id) = d.split_once(':')?;
     let (src, id) = (src.trim(), id.trim());

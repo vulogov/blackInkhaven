@@ -1449,8 +1449,9 @@ pub enum Command {
         /// With `--check`: fail when more contradiction / tension edges are open.
         #[arg(long, requires = "check", value_name = "N")]
         max_contradictions: Option<usize>,
-        /// 3.27 RS-L — with `--check`: fail when more cited sources are
-        /// retracted (as `inkhaven sources health` last found; no network).
+        /// 3.27 RS-L — with `--check`: fail when more Sources entries are
+        /// retracted, cited or not (as `inkhaven sources health` last found;
+        /// no network). `sources health` itself exits 1 only for cited ones.
         #[arg(long, requires = "check", value_name = "N")]
         max_retracted: Option<usize>,
         /// 3.24 RESRCH-ANSWER — `/upgrade all` from the shell: for every
@@ -7304,6 +7305,17 @@ fn command_mutates(command: &Command) -> bool {
             )
             | Command::Snapshots(SnapshotsCommand::Prune { .. })
             | Command::Sources(SourcesCommand::Import { .. })
+            // Audit 3.27 C1: these write the store or the findings DB too.
+            | Command::Sources(SourcesCommand::Health { offline: false, .. })
+            | Command::Triage {
+                cmd: TriageCommand::Canon { .. }
+                    | TriageCommand::Dismiss { .. }
+                    | TriageCommand::Intend { .. }
+                    | TriageCommand::Snooze { .. }
+                    | TriageCommand::Reopen { .. }
+                    | TriageCommand::Clear { .. },
+            }
+            | Command::Research { zotero: Some(_), .. }
             | Command::Thread(ThreadCommand::Add { .. })
             | Command::Canon(
                 CanonCommand::Ground { .. }
