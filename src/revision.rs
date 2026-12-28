@@ -227,12 +227,24 @@ pub fn diff_git(now: &[Current], changes: &[GitChange], since: &str) -> ChangeSe
     let by_file: HashMap<&str, &Current> =
         now.iter().filter_map(|c| c.file.as_deref().map(|f| (f, c))).collect();
     let mut set = ChangeSet { since: since.into(), basis: "git".into(), exact: false, ..Default::default() };
+    // The chapter a path's directory holds now, by any paragraph still there
+    // (a renamed paragraph's old chapter; audit 3.27 C35 put the old *path*
+    // where a chapter title belongs).
+    let chapter_of_dir = |path: &str| -> Option<String> {
+        let dir = std::path::Path::new(path).parent()?;
+        now.iter()
+            .find(|c| c.file.as_deref().and_then(|f| std::path::Path::new(f).parent()) == Some(dir))
+            .map(|c| c.stamp.chapter_title.clone())
+    };
     for ch in changes {
         match (ch.status, by_file.get(ch.path.as_str())) {
+            // Only a paragraph file counts as a removed paragraph, not any
+            // tracked file (research notes, the config).
+            ('D', _) if !is_paragraph_path(&ch.path) => {}
             ('D', _) => set.removed.push(Changed {
                 id: None,
                 title: ch.path.clone(),
-                chapter: String::new(),
+                chapter: chapter_of_dir(&ch.path).unwrap_or_default(),
                 from_chapter: None,
                 words_before: None,
                 words_after: None,
@@ -240,7 +252,7 @@ pub fn diff_git(now: &[Current], changes: &[GitChange], since: &str) -> ChangeSe
             ('A', Some(c)) => set.added.push(changed(&c.stamp, None, Some(&c.stamp))),
             ('R', Some(c)) => {
                 let mut x = changed(&c.stamp, None, Some(&c.stamp));
-                x.from_chapter = ch.from.clone();
+                x.from_chapter = ch.from.as_deref().and_then(chapter_of_dir);
                 set.moved.push(x);
             }
             (_, Some(c)) => set.edited.push(changed(&c.stamp, None, Some(&c.stamp))),
@@ -252,7 +264,33 @@ pub fn diff_git(now: &[Current], changes: &[GitChange], since: &str) -> ChangeSe
     set
 }
 
-/// Parse `git diff --name-status` output (tab-separated). Pure.
+/// A path under the project's `books/` tree with a paragraph's extension.
+fn is_paragraph_path(p: &str) -> bool {
+    p.starts_with("books/") && (p.ends_with(".typ") || p.ends_with(".md") || p.ends_with(".j2") || p.ends_with(".jinja"))
+}
+
+/// Parse `git diff --name-status -z` output: NUL-separated, paths verbatim
+/// (audit 3.27 C37 — without `-z` git quotes a non-ASCII path, which then
+/// matched no paragraph file). Pure.
+pub fn parse_name_status_z(out: &str) -> Vec<GitChange> {
+    let mut v = Vec::new();
+    let mut it = out.split('\0').filter(|s| !s.is_empty());
+    while let Some(st) = it.next() {
+        let Some(status) = st.chars().next() else { continue };
+        let Some(a) = it.next() else { break };
+        if matches!(status, 'R' | 'C') {
+            let Some(b) = it.next() else { break };
+            v.push(GitChange { status, path: b.to_string(), from: Some(a.to_string()) });
+        } else {
+            v.push(GitChange { status, path: a.to_string(), from: None });
+        }
+    }
+    v
+}
+
+/// Parse `git diff --name-status` output (tab-separated). Pure. The tests'
+/// readable form of [`parse_name_status_z`].
+#[cfg(test)]
 pub fn parse_name_status(out: &str) -> Vec<GitChange> {
     out.lines()
         .filter_map(|l| {
@@ -513,9 +551,9 @@ pub fn git_changes(project: &Path, r: &str) -> Result<Vec<GitChange>, String> {
     if !git_ref_exists(project, r) {
         return Err(format!("git: no commit `{r}`"));
     }
-    let mut changes = parse_name_status(&run(&["diff", "--no-ext-diff", "--no-textconv", "--name-status", "--relative", "-M", r, "--", "."])?);
-    for l in run(&["ls-files", "--others", "--exclude-standard"])?.lines() {
-        let l = l.trim();
+    let mut changes =
+        parse_name_status_z(&run(&["diff", "--no-ext-diff", "--no-textconv", "--name-status", "-z", "--relative", "-M", r, "--", "."])?);
+    for l in run(&["ls-files", "-z", "--others", "--exclude-standard"])?.split('\0') {
         if !l.is_empty() {
             changes.push(GitChange { status: 'A', path: l.to_string(), from: None });
         }
@@ -653,6 +691,16 @@ mod tests {
         let set = diff_git(&now, &ch, "git HEAD");
         assert_eq!((set.edited.len(), set.added.len(), set.removed.len(), set.moved.len()), (1, 1, 1, 1));
         assert_eq!(set.removed[0].title, "books/a/01/gone.typ");
+        // Audit 3.27 C35: a deleted non-paragraph file is no removed paragraph;
+        // a move names the chapter it left, not a path.
+        let set = diff_git(&now, &parse_name_status("D\tresearch/notes.txt\n"), "git HEAD");
+        assert!(set.removed.is_empty());
+        let set = diff_git(&now, &ch, "git HEAD");
+        assert_eq!(set.moved[0].from_chapter.as_deref(), Some("ch10"));
+        // C37: NUL-separated output keeps paths verbatim.
+        let z = parse_name_status_z("M\0books/a/01/caf\u{e9}.typ\0R100\0books/a/x.typ\0books/a/y.typ\0");
+        assert_eq!(z[0].path, "books/a/01/caf\u{e9}.typ");
+        assert_eq!(z[1], GitChange { status: 'R', path: "books/a/y.typ".into(), from: Some("books/a/x.typ".into()) });
     }
 
     #[test]

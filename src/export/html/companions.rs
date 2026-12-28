@@ -355,7 +355,7 @@ fn render_sources(layout: &ProjectLayout, h: &Hierarchy, book_id: uuid::Uuid, cf
 /// Format one reference. `number = Some(n)` selects a numbered (Vancouver-ish)
 /// style; `None` selects author-year.
 pub(super) fn format_reference(e: &crate::sources::BibEntry, number: Option<usize>) -> String {
-    let mut s = format!("<p class=\"ref\" id=\"{}\">", escape_html(&e.key));
+    let mut s = format!("<p class=\"ref\" id=\"{}\">", escape_html(&super::cites::anchor_id(&e.key)));
     if let Some(n) = number {
         s.push_str(&format!("<span class=\"ref-num\">[{n}]</span> "));
     }
@@ -380,7 +380,11 @@ pub(super) fn format_reference(e: &crate::sources::BibEntry, number: Option<usiz
         s.push_str(&format!("{}. ", escape_html(&e.year)));
     }
     if let Some(url) = e.url.as_deref().filter(|s| !s.is_empty()) {
-        s.push_str(&format!("<a href=\"{}\">{}</a>", escape_html(url), escape_html(url)));
+        if crate::export::csl::safe_link(url) {
+            s.push_str(&format!("<a href=\"{}\">{}</a>", escape_html(url), escape_html(url)));
+        } else {
+            s.push_str(&escape_html(url));
+        }
     }
     s.push_str("</p>\n");
     s

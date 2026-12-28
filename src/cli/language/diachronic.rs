@@ -344,7 +344,19 @@ fn rules_as_of(
     let year = eras.start_of(at).ok_or_else(|| {
         Error::Config(format!("`{at}` is not a year, a range or an era of {language} (Meta/overview `eras`)"))
     })?;
-    Ok(crate::conlang::history::rules_at(rules, eras, year))
+    // Audit 3.27 C39: a rule dated by an era this language does not define
+    // would apply whatever `--at` says; leave it out, and say so.
+    let (dated, unknown): (Vec<_>, Vec<_>) = rules
+        .iter()
+        .cloned()
+        .partition(|r| r.since.as_deref().is_none_or(|s| eras.start_of(s).is_some()));
+    for r in &unknown {
+        eprintln!(
+            "  note: a rule dated `{}` is left out — {language} has no such era (add it to Meta/overview `eras`)",
+            r.since.as_deref().unwrap_or_default()
+        );
+    }
+    Ok(crate::conlang::history::rules_at(&dated, eras, year))
 }
 
 /// Add derived entries to a daughter's Dictionary; returns how many.
@@ -480,34 +492,52 @@ pub(crate) fn new_daughter(project: &Path, proto: &str, name: &str, at: Option<&
 
     // The book, its overview, the inventory after the chain, the chain.
     let book = init_language(&store, &cfg, name)?;
-    let h = Hierarchy::load(&store)?;
-    let overview = h
-        .children_of(Some(book.id))
-        .into_iter()
-        .find(|n| n.kind == NodeKind::Chapter && n.title.eq_ignore_ascii_case("Meta"))
-        .and_then(|meta| h.children_of(Some(meta.id)).into_iter().find(|n| n.title.eq_ignore_ascii_case("overview")))
-        .cloned();
-    if let Some(mut node) = overview {
-        let body = store.get_content(node.id)?.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-        let body = crate::sources::set_hjson_field(&body, "name", name);
-        let new = daughter_overview(&body, &proto_book.title, &proto_overview.family, &proto_overview.eras, at);
-        // The paragraph file and the store both (a later `reindex` reads the file).
-        if let Some(rel) = &node.file {
-            crate::io_atomic::write(&store.project_root().join(rel), new.as_bytes()).map_err(Error::Io)?;
+    // Audit 3.27 C41: a failure after the book exists takes the half-built
+    // language away again, so a re-run does not meet "already exists".
+    let built = (|| -> Result<_> {
+        let h = Hierarchy::load(&store)?;
+        let overview = h
+            .children_of(Some(book.id))
+            .into_iter()
+            .find(|n| n.kind == NodeKind::Chapter && n.title.eq_ignore_ascii_case("Meta"))
+            .and_then(|meta| h.children_of(Some(meta.id)).into_iter().find(|n| n.title.eq_ignore_ascii_case("overview")))
+            .cloned();
+        if let Some(mut node) = overview {
+            let body = store.get_content(node.id)?.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+            let body = crate::sources::set_hjson_field(&body, "name", name);
+            let new = daughter_overview(&body, &proto_book.title, &proto_overview.family, &proto_overview.eras, at);
+            // The paragraph file and the store both (a later `reindex` reads the file).
+            if let Some(rel) = &node.file {
+                crate::io_atomic::write(&store.project_root().join(rel), new.as_bytes()).map_err(Error::Io)?;
+            }
+            store.update_paragraph_content(&mut node, new.as_bytes())?;
         }
-        store.update_paragraph_content(&mut node, new.as_bytes())?;
-    }
-    let inventory = crate::conlang::diachronic::apply::inventory_after(&proto_phon, &effective, &proto_model.entries);
-    let inv_body = serde_json::to_string_pretty(&serde_json::json!({ "phonemes": inventory }))
-        .map_err(|e| Error::Store(format!("serialising the inventory: {e}")))?;
-    create_chapter_paragraph(&store, &cfg, &book, "Phonology", "inventory", &format!("{inv_body}\n"))?;
-    create_chapter_paragraph(&store, &cfg, &book, "Phonology", "diachronics", &diachronics_body(&proto_book.title, &rules))?;
+        let inventory = crate::conlang::diachronic::apply::inventory_after(&proto_phon, &effective, &proto_model.entries);
+        let inv_body = serde_json::to_string_pretty(&serde_json::json!({ "phonemes": inventory }))
+            .map_err(|e| Error::Store(format!("serialising the inventory: {e}")))?;
+        create_chapter_paragraph(&store, &cfg, &book, "Phonology", "inventory", &format!("{inv_body}\n"))?;
+        create_chapter_paragraph(&store, &cfg, &book, "Phonology", "diachronics", &diachronics_body(&proto_book.title, &rules))?;
 
-    // The derivation, in the daughter's orthography.
-    let daughter_phon = crate::conlang::Phonology { phonemes: inventory.clone(), ..Default::default() };
-    let derived =
-        crate::conlang::diachronic::apply::derive_lexicon_in(&proto_phon, &effective, &proto_model.entries, Some(&daughter_phon));
-    let added = if derived.is_empty() { 0 } else { write_derived(project, &store, &book, &derived, &proto_book.title, at)? };
+        // The derivation, in the daughter's orthography.
+        let daughter_phon = crate::conlang::Phonology { phonemes: inventory.clone(), ..Default::default() };
+        let derived =
+            crate::conlang::diachronic::apply::derive_lexicon_in(&proto_phon, &effective, &proto_model.entries, Some(&daughter_phon));
+        let added = if derived.is_empty() { 0 } else { write_derived(project, &store, &book, &derived, &proto_book.title, at)? };
+        Ok((inventory, derived, added))
+    })();
+    let (inventory, derived, added) = match built {
+        Ok(x) => x,
+        Err(e) => {
+            if let Ok(h) = Hierarchy::load(&store) {
+                if let Some(node) = h.get(book.id) {
+                    let ids = h.collect_subtree(book.id);
+                    let fs_rel = h.fs_path(node, &crate::project::ProjectLayout::new(project));
+                    let _ = store.delete_subtree(&fs_rel, &ids);
+                }
+            }
+            return Err(Error::Store(format!("new-daughter: {e} — the half-built `{name}` was removed")));
+        }
+    };
 
     let at_label = at.map(|a| format!(" as of {a}")).unwrap_or_default();
     println!("new daughter `{name}` of {}{at_label}", proto_book.title);

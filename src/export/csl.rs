@@ -54,7 +54,20 @@ pub fn style_spec(cfg: &crate::config::Config) -> (String, Option<String>) {
 pub fn load_style(spec: &str, project_root: &Path) -> Result<IndependentStyle, String> {
     let spec = spec.trim();
     if spec.to_ascii_lowercase().ends_with(".csl") {
+        // Audit 3.27 S5: a style file stays inside the project (no absolute
+        // path, no `../`, no symlink out) and is a regular file of sane size.
         let path = project_root.join(spec);
+        let inside = std::fs::canonicalize(&path)
+            .ok()
+            .zip(std::fs::canonicalize(project_root).ok())
+            .is_some_and(|(p, root)| p.starts_with(&root));
+        if !inside {
+            return Err(format!("CSL style {spec}: must be a file inside the project"));
+        }
+        let meta = std::fs::metadata(&path).map_err(|e| format!("CSL style {}: {e}", path.display()))?;
+        if !meta.is_file() || meta.len() > 2 * 1024 * 1024 {
+            return Err(format!("CSL style {}: not a regular file under 2 MiB", path.display()));
+        }
         let xml = std::fs::read_to_string(&path).map_err(|e| format!("CSL style {}: {e}", path.display()))?;
         return match IndependentStyle::from_xml(&xml) {
             Ok(s) => Ok(s),
@@ -221,6 +234,29 @@ pub fn write_item(item: &BibliographyItem, out: Out) -> (Option<String>, String)
     (first, write(&item.content, out))
 }
 
+/// A URL safe to make a live link: `http`, `https` or `doi` (audit 3.27 S6:
+/// `javascript:` from a bibliography entry became a live link).
+pub(crate) fn safe_link(url: &str) -> bool {
+    let u = url.trim_start().to_ascii_lowercase();
+    u.starts_with("http://") || u.starts_with("https://") || u.starts_with("doi:")
+}
+
+/// A URL for a Markdown link target: the characters that would end it encoded.
+fn md_url(url: &str) -> String {
+    let mut out = String::with_capacity(url.len());
+    for c in url.chars() {
+        match c {
+            ' ' => out.push_str("%20"),
+            '(' => out.push_str("%28"),
+            ')' => out.push_str("%29"),
+            '<' => out.push_str("%3C"),
+            '>' => out.push_str("%3E"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 fn write_child(c: &ElemChild, out: Out, sup: Option<&str>, s: &mut String) {
     match c {
         ElemChild::Text(t) => write_text(&t.text, &t.formatting, out, s),
@@ -230,6 +266,9 @@ fn write_child(c: &ElemChild, out: Out, sup: Option<&str>, s: &mut String) {
             }
         }
         ElemChild::Markup(m) => s.push_str(&escape(m, out)),
+        // Audit 3.27 S6: only http(s) and doi links are live; a URL goes into
+        // Markdown percent-encoded where it would end the link.
+        ElemChild::Link { text, url } if !safe_link(url) => write_text(&text.text, &text.formatting, out, s),
         ElemChild::Link { text, url } => match out {
             Out::Html => {
                 s.push_str(&format!("<a href=\"{}\">", escape(url, Out::Html)));
@@ -239,10 +278,11 @@ fn write_child(c: &ElemChild, out: Out, sup: Option<&str>, s: &mut String) {
             Out::Markdown => {
                 let mut inner = String::new();
                 write_text(&text.text, &text.formatting, out, &mut inner);
+                let enc = md_url(url);
                 if inner == escape(url, Out::Markdown) || text.text == *url {
-                    s.push_str(&format!("<{url}>"));
+                    s.push_str(&format!("<{enc}>"));
                 } else {
-                    s.push_str(&format!("[{inner}]({url})"));
+                    s.push_str(&format!("[{inner}]({enc})"));
                 }
             }
             Out::Plain => write_text(&text.text, &text.formatting, out, s),
@@ -315,10 +355,14 @@ fn escape(s: &str, out: Out) -> String {
         Out::Html => s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;"),
         Out::Markdown => {
             let mut o = String::with_capacity(s.len());
-            for c in s.chars() {
+            let mut chars = s.chars().peekable();
+            while let Some(c) = chars.next() {
                 // Brackets stay as they are: `[1]` without a reference
-                // definition is not a link, and readers see it raw.
-                if matches!(c, '\\' | '*' | '_' | '`' | '<') {
+                // definition is not a link, and readers see it raw — except a
+                // `](` that would make one (audit 3.27 S6: a title carried
+                // `[x](javascript:…)`).
+                let link_close = c == ']' && chars.peek() == Some(&'(');
+                if matches!(c, '\\' | '*' | '_' | '`' | '<') || link_close {
                     o.push('\\');
                 }
                 o.push(c);
@@ -331,6 +375,17 @@ fn escape(s: &str, out: Out) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn links_are_live_only_for_safe_schemes_and_a_style_stays_in_the_project() {
+        assert!(safe_link("https://x.org/a") && safe_link("doi:10.1/x"));
+        assert!(!safe_link("javascript:alert(1)") && !safe_link("file:///etc/passwd"));
+        assert_eq!(md_url("https://x.org/a (b)"), "https://x.org/a%20%28b%29");
+        assert_eq!(escape("see [x](javascript:y)", Out::Markdown), "see [x\\](javascript:y)");
+        let dir = tempfile::tempdir().unwrap();
+        assert!(load_style("/etc/passwd.csl", dir.path()).unwrap_err().contains("inside the project"));
+        assert!(load_style("../outside.csl", dir.path()).unwrap_err().contains("inside the project"));
+    }
 
     fn entries() -> Vec<BibEntry> {
         vec![

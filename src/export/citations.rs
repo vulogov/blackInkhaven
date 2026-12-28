@@ -930,7 +930,7 @@ mod tests {
         assert!(all.contains(&format!("{link}, p. 3)</a>, is complete")), "typed cite linked: {all}");
         assert!(all.contains(&format!("{link}, p. 12)</a>")), "endnote cite linked: {all}");
         assert!(all.contains("[@ghost2000]"), "an unresolved key stays visible");
-        assert!(!all.contains('\u{E002}'), "no placeholder leaks");
+        assert!(!all.contains('\u{FDD0}'), "no placeholder leaks");
         let bib = pages.iter().find(|(f, _)| f == "bibliography.html").map(|(_, t)| t).expect("bibliography.html");
         assert!(bib.contains("<p class=\"ref\" id=\"harbor1847\">Quill, Mara. 1848."), "{bib}");
         assert!(bib.contains("href=\"bibliography.html\""), "the page is in the nav");

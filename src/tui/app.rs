@@ -2103,7 +2103,9 @@ pub(crate) struct App {
     claim_glyph_cache: std::cell::RefCell<std::collections::HashMap<Uuid, (chrono::DateTime<chrono::Utc>, bool)>>,
     /// 3.27 RS-M — the last `research --check` result as a status chip,
     /// re-read when the file's mtime changes: `(mtime, (label, failed))`.
-    research_check_chip: std::cell::RefCell<Option<(std::time::SystemTime, Option<(String, bool)>)>>,
+    /// Keyed by the file's mtime and the hour, so the chip's age moves on in a
+    /// long session (audit 3.27 C29).
+    research_check_chip: std::cell::RefCell<Option<((std::time::SystemTime, i64), Option<(String, bool)>)>>,
     /// ANSWER-A — the claim detector's name lists, built lazily on first use
     /// and dropped on hierarchy reload.
     /// The claim detector with the signature of the Glossary / rosters /
@@ -24748,12 +24750,13 @@ impl App {
             return Vec::new();
         };
         let mut cache = self.research_check_chip.borrow_mut();
-        if cache.as_ref().map(|(t, _)| *t) != Some(mtime) {
+        let stamp = (mtime, crate::dayclock::now_secs() / 3600);
+        if cache.as_ref().map(|(t, _)| *t) != Some(stamp) {
             let chip = std::fs::read_to_string(&path)
                 .ok()
                 .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
                 .map(|v| crate::research::check::chip_label(&v, chrono::Utc::now()));
-            *cache = Some((mtime, chip));
+            *cache = Some((stamp, chip));
         }
         let Some((_, Some((label, failed)))) = cache.as_ref() else { return Vec::new() };
         let style = if *failed {

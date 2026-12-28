@@ -674,12 +674,12 @@ pub fn font_css(fonts: &[ShippedFont], dir: &str) -> String {
     css
 }
 
-const H_OPEN: char = '\u{E010}';
-const H_MID: char = '\u{E011}';
-const H_CLOSE: char = '\u{E012}';
+const H_OPEN: char = '\u{FDD4}';
+const H_MID: char = '\u{FDD5}';
+const H_CLOSE: char = '\u{FDD6}';
 /// 3.27 RS-H — an interlinear block's marker (`H_BLOCK n H_BLOCK_END`).
-const H_BLOCK: char = '\u{E013}';
-const H_BLOCK_END: char = '\u{E014}';
+const H_BLOCK: char = '\u{FDD7}';
+const H_BLOCK_END: char = '\u{FDD8}';
 
 /// The HTML / EPUB carrier: [`HtmlSpans::stash`] before the Typst → HTML
 /// chain, [`HtmlSpans::restore`] after it.

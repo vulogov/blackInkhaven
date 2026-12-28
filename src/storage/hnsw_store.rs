@@ -577,6 +577,18 @@ impl VecStore {
             .hnsw
             .file_dump(&self.dir, &fresh)
             .map_err(|e| anyhow!("dump hnsw graph: {e}"))?;
+        // `file_dump` only flushes its writers: sync the dump (and the
+        // directory entry) before the map that names it is written, so a
+        // power loss cannot leave a map pointing at a dump that never reached
+        // the disk (audit 3.27 C31).
+        for ext in ["hnsw.graph", "hnsw.data"] {
+            if let Ok(f) = std::fs::File::open(self.dir.join(format!("{dumped}.{ext}"))) {
+                let _ = f.sync_all();
+            }
+        }
+        if let Ok(d) = std::fs::File::open(&self.dir) {
+            let _ = d.sync_all();
+        }
 
         // 3. vecmap.json — the commit marker, written last (atomically), naming
         //    the dump it belongs to.

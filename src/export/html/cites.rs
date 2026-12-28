@@ -29,8 +29,10 @@ use super::markdown_html::escape_html;
 /// The generated page's file name.
 pub const FILE: &str = "bibliography.html";
 
-const OPEN: char = '\u{E002}';
-const CLOSE: char = '\u{E003}';
+// Unicode noncharacters, never text: private-use markers collided with
+// CSUR conlang scripts (Tengwar is U+E000–E07F) — audit 3.27 C22.
+const OPEN: char = '\u{FDD0}';
+const CLOSE: char = '\u{FDD1}';
 
 /// Resolves and links the cites of one export.
 #[derive(Debug, Default)]
@@ -48,6 +50,33 @@ pub struct CiteLinker {
     stash: Vec<(String, Option<String>)>,
     /// The CSL rendering of the stash, recomputed when the stash grows.
     rendered: RefCell<Option<(usize, csl::Output)>>,
+}
+
+/// A bibliography entry's element id: the key with `:` as `.` — `doe:2023`
+/// is not an XML NCName, which epubcheck flags (audit 3.27 C23). Keys never
+/// contain `.`, so no two keys share an id.
+pub(crate) fn anchor_id(key: &str) -> String {
+    key.replace(':', ".")
+}
+
+/// `html` without its `<a …>` / `</a>` tags (their text stays).
+fn strip_links(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(i) = rest.find('<') {
+        out.push_str(&rest[..i]);
+        let tag = &rest[i..];
+        let is_a = tag.starts_with("<a ") || tag.starts_with("<a>") || tag.starts_with("</a>");
+        match tag.find('>') {
+            Some(j) if is_a => rest = &tag[j + 1..],
+            _ => {
+                out.push('<');
+                rest = &tag[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 impl CiteLinker {
@@ -293,9 +322,11 @@ impl CiteLinker {
     }
 
     fn link(&self, n: usize, key: &str, locus: Option<&str>, number: usize) -> String {
-        let href = format!("{}#{}", escape_html(&self.target), escape_html(key));
+        let href = format!("{}#{}", escape_html(&self.target), escape_html(&anchor_id(key)));
         if let Some(c) = self.csl_cite(n, Out::Html) {
-            return format!("<a class=\"cite\" href=\"{href}\">{c}</a>");
+            // A link inside a citation would nest `<a>` in `<a>` (invalid
+            // XHTML): keep its text only (audit 3.27 C23).
+            return format!("<a class=\"cite\" href=\"{href}\">{}</a>", strip_links(&c));
         }
         let tail = locus.map(|l| format!(", {}", escape_html(l))).unwrap_or_default();
         if self.numeric {
@@ -362,7 +393,7 @@ pub fn csl_reference_list(items: &[hayagriva::BibliographyItem]) -> String {
     let mut out = format!("<div class=\"bibliography{}\">\n", if numeric { " numeric" } else { "" });
     for item in items {
         let (first, body) = csl::write_item(item, Out::Html);
-        out.push_str(&format!("<p class=\"ref\" id=\"{}\">", escape_html(&item.key)));
+        out.push_str(&format!("<p class=\"ref\" id=\"{}\">", escape_html(&anchor_id(&item.key))));
         if let Some(f) = first {
             out.push_str(&format!("<span class=\"ref-num\">{f}</span> "));
         }
@@ -554,7 +585,7 @@ mod tests {
         assert!(html.contains("alt=\"The harbour after (Quill 1848)\""), "{html}");
         let code = "Mail `@quill1848` and\n#raw(\n@quill1848 stays\n)\nbut @quill1848 links.\n";
         let stashed = l.stash(code);
-        assert_eq!(stashed.matches('\u{E002}').count(), 1, "{stashed:?}");
+        assert_eq!(stashed.matches('\u{FDD0}').count(), 1, "{stashed:?}");
         let loc = l.stash("See @quill1848[§ 2\\_1] and @quill1848[a\\]b] there.");
         let out = l.restore(&loc);
         assert!(out.contains(">Quill 1848, § 2_1</a>)") && out.contains(">Quill 1848, a]b</a>) there."), "{out}");

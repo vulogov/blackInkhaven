@@ -422,6 +422,7 @@ impl Item {
             abstract_: self.field("abstractNote").map(|a| a.chars().take(2000).collect()),
             ..Default::default()
         }
+        .with_supplied()
     }
 }
 
@@ -646,15 +647,56 @@ fn updatable(e: &BibEntry) -> Vec<(&'static str, String)> {
     ]
 }
 
+trait Supplied {
+    fn with_supplied(self) -> Self;
+}
+
+impl Supplied for BibEntry {
+    /// Record what Zotero supplies, so a later `--update` can tell an author's
+    /// edit from a stale Zotero value.
+    fn with_supplied(mut self) -> Self {
+        self.zotero_supplied = Some(supplied_fp(&self));
+        self
+    }
+}
+
+fn fp(v: &str) -> String {
+    format!("{:x}", crate::editorial::text_fp(v.trim()))
+}
+
+/// `field=hash;…` over the fields `--update` may change (non-empty ones).
+fn supplied_fp(e: &BibEntry) -> String {
+    updatable(e)
+        .into_iter()
+        .filter(|(_, v)| !v.trim().is_empty())
+        .map(|(n, v)| format!("{n}={}", fp(&v)))
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
 /// The fields Zotero's copy changes: `(field, old, new)`. A field Zotero
-/// leaves empty is kept as the entry has it. Pure.
+/// leaves empty is kept as the entry has it, and so is one the author changed
+/// after Zotero last supplied it (audit 3.27 C21: their fixed title or year was
+/// overwritten). An entry from before the record is compared as before. Pure.
 pub(super) fn field_diff(old: &BibEntry, zotero: &BibEntry) -> Vec<(&'static str, String, String)> {
+    let last: Option<std::collections::HashMap<&str, &str>> = old
+        .zotero_supplied
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.split(';').filter_map(|p| p.split_once('=')).collect());
     updatable(old)
         .into_iter()
         .zip(updatable(zotero))
         .filter_map(|((name, a), (_, b))| {
             let (a, b) = (a.trim().to_string(), b.trim().to_string());
-            (!b.is_empty() && a != b).then_some((name, a, b))
+            let authors = match &last {
+                Some(m) => match m.get(name) {
+                    Some(h) => fp(&a) != *h,
+                    None => !a.is_empty(),
+                },
+                None => false,
+            };
+            (!b.is_empty() && a != b && !authors).then_some((name, a, b))
         })
         .collect()
 }
@@ -667,6 +709,7 @@ fn write_update(
     node: uuid::Uuid,
     diff: &[(&'static str, String, String)],
     modified: &str,
+    supplied: Option<&str>,
 ) -> Result<()> {
     let n = h.get(node).ok_or_else(|| anyhow!("source paragraph {node} not found"))?.clone();
     let text = store.get_content(node).map_err(|e| anyhow!("{e}"))?.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
@@ -686,6 +729,9 @@ fn write_update(
     }
     if !modified.is_empty() {
         body = crate::sources::set_hjson_field_checked(&body, "zotero_modified", modified).map_err(|e| anyhow!("{e}"))?;
+    }
+    if let Some(s) = supplied.filter(|s| !s.is_empty()) {
+        body = crate::sources::set_hjson_field_checked(&body, "zotero_supplied", s).map_err(|e| anyhow!("{e}"))?;
     }
     let new = format!("{head}{body}");
     if let Some(rel) = &n.file {
@@ -797,7 +843,8 @@ pub(super) fn import(
                         if !item.date_modified.is_empty() && seen == item.date_modified {
                             rep.up_to_date += 1;
                         } else {
-                            let diff = field_diff(&existing, &item.to_bibentry(&existing.key));
+                            let zcopy = item.to_bibentry(&existing.key);
+                            let diff = field_diff(&existing, &zcopy);
                             if diff.is_empty() {
                                 rep.up_to_date += 1;
                             } else {
@@ -813,7 +860,7 @@ pub(super) fn import(
                                     update_h = Some(crate::store::hierarchy::Hierarchy::load(store).map_err(|e| anyhow!("{e}"))?);
                                 }
                                 let h = update_h.as_ref().expect("loaded above");
-                                if let Err(e) = write_update(store, h, node, &diff, &item.date_modified) {
+                                if let Err(e) = write_update(store, h, node, &diff, &item.date_modified, zcopy.zotero_supplied.as_deref()) {
                                     if !diff.is_empty() {
                                         rep.updated.pop();
                                     }
@@ -1304,6 +1351,11 @@ mod tests {
         let new = BibEntry { key: "smith2020".into(), title: "A study, revised".into(), year: "2020".into(), ..Default::default() };
         let d = field_diff(&old, &new);
         assert_eq!(d, vec![("title", "A study".to_string(), "A study, revised".to_string())]);
+        // Audit 3.27 C21: a title the author fixed after Zotero supplied it stays.
+        let supplied = BibEntry { title: "A stdy".into(), year: "2020".into(), ..Default::default() }.with_supplied();
+        let fixed = BibEntry { title: "A study".into(), year: "2020".into(), zotero_supplied: supplied.zotero_supplied.clone(), ..Default::default() };
+        let zot = BibEntry { title: "A stdy".into(), year: "2021".into(), ..Default::default() };
+        assert_eq!(field_diff(&fixed, &zot), vec![("year", "2020".to_string(), "2021".to_string())]);
         assert_eq!(parse_args_update("~/Zotero --update --dry-run"), (Some("~/Zotero".into()), None, true, true));
     }
 

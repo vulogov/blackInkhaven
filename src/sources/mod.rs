@@ -84,6 +84,11 @@ pub struct BibEntry {
     /// as `--zotero --update` last read it.
     #[serde(deserialize_with = "de_opt_string")]
     pub zotero_modified: Option<String>,
+    /// Audit 3.27 C21 — a fingerprint of each field as Zotero last supplied
+    /// it (`title=…;year=…`): `--update` leaves a field the author has
+    /// changed since alone.
+    #[serde(deserialize_with = "de_opt_string")]
+    pub zotero_supplied: Option<String>,
 }
 
 /// 3.27 RS-L — what a source's `status` says.
@@ -337,6 +342,7 @@ impl BibEntry {
         push("status", self.status.as_deref().unwrap_or(""));
         push("checked_at", self.checked_at.as_deref().unwrap_or(""));
         push("zotero_modified", self.zotero_modified.as_deref().unwrap_or(""));
+        push("zotero_supplied", self.zotero_supplied.as_deref().unwrap_or(""));
         out.push_str("}\n");
         out
     }

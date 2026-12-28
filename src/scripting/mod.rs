@@ -218,8 +218,9 @@ pub fn init_adam_with(hierarchy: Option<&crate::store::hierarchy::Hierarchy>) ->
     // and the recursion bound, before any project code can run.
     budget::install(&mut bund.vm).map_err(|e| anyhow!("install script budget: {e}"))?;
     let p = POLICY.get().cloned().unwrap_or_default();
-    // The bootstrap and Script nodes below run under the eval budget.
-    let _budget = budget::Budget::start_ms(p.eval_timeout_ms);
+    // The bootstrap and each Script node below run under their own eval
+    // budget: a slow early script does not use up a later one's time (audit
+    // 3.27 C32).
     if !p.is_open() {
         policy::apply_policy(&mut bund.vm, &p)
             .map_err(|e| anyhow!("apply policy: {e}"))?;
@@ -238,6 +239,7 @@ pub fn init_adam_with(hierarchy: Option<&crate::store::hierarchy::Hierarchy>) ->
         };
         if allowed {
             ran_project_code = true;
+            let _budget = budget::Budget::start_ms(p.eval_timeout_ms);
             if let Err(e) = bund.eval(p.bootstrap.clone()) {
                 tracing::warn!(
                     target: "inkhaven::scripting",
@@ -350,6 +352,7 @@ fn load_store_scripts(bund: &mut Bund, snapshot: Option<&crate::store::hierarchy
         if body.trim().is_empty() {
             continue;
         }
+        let _budget = budget::Budget::start_ms(POLICY.get().map(|p| p.eval_timeout_ms).unwrap_or(DEFAULT_EVAL_TIMEOUT_MS));
         if let Err(e) = bund.eval(body) {
             tracing::warn!(
                 target: "inkhaven::scripting",
@@ -701,9 +704,11 @@ pub fn eval(code: &str) -> Result<EvalOutput> {
     // `ink.tree.*`, `ink.paragraph.*`, etc.) short-circuit
     // instead of re-entering the write lock we're about to take.
     let _eval_guard = EvalGuard::enter();
-    // 3.27 (audit P11) — a runaway loop or recursion stops with an error.
-    let _budget = budget::Budget::start_ms(POLICY.get().map(|p| p.eval_timeout_ms).unwrap_or(DEFAULT_EVAL_TIMEOUT_MS));
     let mut guard = adam.write();
+    // 3.27 (audit P11) — a runaway loop or recursion stops with an error.
+    // Started once the lock is held: waiting for it is not the script's time
+    // (audit 3.27 C32).
+    let _budget = budget::Budget::start_ms(POLICY.get().map(|p| p.eval_timeout_ms).unwrap_or(DEFAULT_EVAL_TIMEOUT_MS));
     // `map(|_| ())` drops the VM borrow the Ok value carries.
     // 3.26 (audit P11) — isolate a panic in a word, as hooks do: an
     // interactive eval must not take the editor down with it.

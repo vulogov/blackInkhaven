@@ -47,7 +47,9 @@ pub(crate) fn run(
     // reading order); the whole-book prompt is built only for the cost line.
     let labeled: Vec<(String, String)> = all
         .iter()
-        .filter(|(_, _, id)| delta.is_none_or(|d| d.near.contains(id)))
+        // A changed paragraph sitting directly under a book is in no changed
+        // chapter: keep it by its own id (audit 3.27 C34).
+        .filter(|(_, _, id)| delta.is_none_or(|d| d.near.contains(id) || d.paragraphs.contains(id)))
         .map(|(l, t, _)| (l.clone(), t.clone()))
         .collect();
     if labeled.iter().all(|(_, t)| t.trim().is_empty()) {
