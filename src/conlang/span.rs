@@ -810,19 +810,45 @@ impl HtmlSpans {
         out
     }
 
+    /// One scan of the page (audit 3.27 P4: three whole-page `replace`s per
+    /// block of the book, per page, grew with the book squared). A marker is
+    /// replaced only where it stands — a table already put in is never
+    /// rescanned (C22) — and a `<p>` that holds nothing but the marker gives
+    /// way to the table.
     fn restore_blocks(&self, html: &str, xhtml: bool) -> String {
         if !html.contains(H_BLOCK) {
             return html.to_string();
         }
-        let mut out = html.to_string();
-        for (n, (_, plain, x)) in self.blocks.iter().enumerate() {
-            let marker = format!("{H_BLOCK}{n}{H_BLOCK_END}");
-            let table = if xhtml { x } else { plain };
-            for wrapped in [format!("<p>{marker}</p>"), format!("<p>{marker}\n</p>")] {
-                out = out.replace(&wrapped, table);
+        let mut out = String::with_capacity(html.len() + 256);
+        let mut rest = html;
+        while let Some(i) = rest.find(H_BLOCK) {
+            let after = &rest[i + H_BLOCK.len_utf8()..];
+            let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+            let table = after[digits.len()..]
+                .strip_prefix(H_BLOCK_END)
+                .and_then(|_| digits.parse::<usize>().ok())
+                .and_then(|n| self.blocks.get(n))
+                .map(|(_, plain, x)| if xhtml { x.as_str() } else { plain.as_str() });
+            let Some(table) = table else {
+                // Not one of ours: keep the character and go on.
+                out.push_str(&rest[..i + H_BLOCK.len_utf8()]);
+                rest = after;
+                continue;
+            };
+            let end = i + H_BLOCK.len_utf8() + digits.len() + H_BLOCK_END.len_utf8();
+            let mut head = &rest[..i];
+            let mut tail = &rest[end..];
+            if let Some(h) = head.strip_suffix("<p>") {
+                if let Some(t) = tail.strip_prefix("</p>").or_else(|| tail.strip_prefix("\n</p>")) {
+                    head = h;
+                    tail = t;
+                }
             }
-            out = out.replace(&marker, table);
+            out.push_str(head);
+            out.push_str(table);
+            rest = tail;
         }
+        out.push_str(rest);
         out
     }
 }

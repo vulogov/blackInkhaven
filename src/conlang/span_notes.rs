@@ -78,11 +78,14 @@ pub struct StoreLexicon<'a> {
     store: &'a crate::store::Store,
     hierarchy: &'a crate::store::hierarchy::Hierarchy,
     models: HashMap<uuid::Uuid, Option<Arc<crate::conlang::model::LanguageModel>>>,
+    /// `(language book, lower-cased word)` → its note: the analyser runs once
+    /// per word, not once per occurrence (audit 3.27 P3).
+    words: HashMap<(uuid::Uuid, String), Option<WordNote>>,
 }
 
 impl<'a> StoreLexicon<'a> {
     pub fn new(store: &'a crate::store::Store, hierarchy: &'a crate::store::hierarchy::Hierarchy) -> Self {
-        Self { store, hierarchy, models: HashMap::new() }
+        Self { store, hierarchy, models: HashMap::new(), words: HashMap::new() }
     }
 
     fn model(&mut self, lang: &LangInfo) -> Option<Arc<crate::conlang::model::LanguageModel>> {
@@ -105,6 +108,18 @@ impl<'a> StoreLexicon<'a> {
 
 impl Lexicon for StoreLexicon<'_> {
     fn word(&mut self, lang: &LangInfo, word: &str) -> Option<WordNote> {
+        let key = (lang.book?, word.to_lowercase());
+        if let Some(hit) = self.words.get(&key) {
+            return hit.clone();
+        }
+        let note = self.word_uncached(lang, word);
+        self.words.insert(key, note.clone());
+        note
+    }
+}
+
+impl StoreLexicon<'_> {
+    fn word_uncached(&mut self, lang: &LangInfo, word: &str) -> Option<WordNote> {
         let m = self.model(lang)?;
         let l = crate::conlang::hover::Lang {
             phon: m.phon(),

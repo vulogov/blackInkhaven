@@ -75,11 +75,13 @@ pub trait Dictionary {
 /// The store-backed dictionary (the gloss card's lookup).
 pub struct StoreDictionary<'a> {
     lex: super::span_notes::StoreLexicon<'a>,
+    /// `(language book, lower-cased word)` → its row (audit 3.27 P3).
+    rows: std::collections::HashMap<(uuid::Uuid, String), Option<Row>>,
 }
 
 impl<'a> StoreDictionary<'a> {
     pub fn new(store: &'a crate::store::Store, hierarchy: &'a Hierarchy) -> Self {
-        Self { lex: super::span_notes::StoreLexicon::new(store, hierarchy) }
+        Self { lex: super::span_notes::StoreLexicon::new(store, hierarchy), rows: Default::default() }
     }
 
     fn row_for(m: &crate::conlang::model::LanguageModel, lang: &LangInfo, word: &str) -> Option<Row> {
@@ -113,8 +115,14 @@ impl<'a> StoreDictionary<'a> {
 
 impl Dictionary for StoreDictionary<'_> {
     fn resolve(&mut self, lang: &LangInfo, word: &str) -> Option<Row> {
+        let key = (lang.book?, word.to_lowercase());
+        if let Some(hit) = self.rows.get(&key) {
+            return hit.clone();
+        }
         let m = self.lex.model_of(lang)?;
-        Self::row_for(&m, lang, word)
+        let row = Self::row_for(&m, lang, word);
+        self.rows.insert(key, row.clone());
+        row
     }
 
     fn all(&mut self, lang: &LangInfo) -> Vec<Row> {

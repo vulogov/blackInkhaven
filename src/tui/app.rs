@@ -3527,12 +3527,14 @@ fn editorial_rows(
     findings: Vec<crate::editorial::EditorialFinding>,
 ) -> Vec<crate::pane::output::reconcile::Row> {
     use crate::pane::output::Severity;
+    // One store read per paragraph, however many findings it anchors (P8).
+    let mut fps: std::collections::HashMap<Uuid, Option<u64>> = std::collections::HashMap::new();
     findings
         .into_iter()
         .map(|f| crate::pane::output::reconcile::Row {
             key: f.key(),
             anchor: f.location.paragraph,
-            anchor_fp: f.location.paragraph.and_then(|p| paragraph_fp(store, p)),
+            anchor_fp: f.location.paragraph.and_then(|p| *fps.entry(p).or_insert_with(|| paragraph_fp(store, p))),
             severity: match f.severity {
                 crate::editorial::Severity::Info => Severity::Info,
                 _ => Severity::Warning,
@@ -3548,24 +3550,22 @@ fn editorial_rows(
 
 /// 3.27 RS-E — KEN joins the review pass: knowledge breaks as `knowledge`
 /// rows that keep their state.
-fn run_knowledge_check(store: &Store, cfg: &Config, layout: &ProjectLayout) -> std::result::Result<usize, String> {
-    let h = crate::store::hierarchy::Hierarchy::load(store).map_err(|e| e.to_string())?;
+fn run_knowledge_check(store: &Store, cfg: &Config, layout: &ProjectLayout, h: &crate::store::hierarchy::Hierarchy) -> std::result::Result<usize, String> {
     let Ok(book) = crate::cli::resolve_user_book(&h, None, "knowledge") else { return Ok(0) };
     let findings: Vec<_> =
-        crate::ken::check::run(layout, &h, cfg, book).iter().map(|f| crate::editorial::from_knowledge_finding(f, &h, book)).collect();
+        crate::ken::check::run(layout, h, cfg, book).iter().map(|f| crate::editorial::from_knowledge_finding(f, h, book)).collect();
     let rows = editorial_rows(store, "knowledge", findings);
     Ok(crate::pane::output::reconcile::reconcile(crate::pane::output::kinds::KNOWLEDGE, rows, |_| true))
 }
 
 /// 3.27 RS-E — BONDS joins the review pass (gated on `bonds.enabled`).
-fn run_bonds_check(store: &Store, cfg: &Config, layout: &ProjectLayout) -> std::result::Result<usize, String> {
+fn run_bonds_check(store: &Store, cfg: &Config, layout: &ProjectLayout, h: &crate::store::hierarchy::Hierarchy) -> std::result::Result<usize, String> {
     let rows = if cfg.bonds.enabled {
-        let h = crate::store::hierarchy::Hierarchy::load(store).map_err(|e| e.to_string())?;
-        match crate::cli::resolve_user_book(&h, None, "bonds") {
+        match crate::cli::resolve_user_book(h, None, "bonds") {
             Ok(book) => editorial_rows(
                 store,
                 "bonds",
-                crate::bonds::check::run(layout, &h, cfg, book).iter().map(|f| crate::editorial::from_bonds_finding(f, &h, book)).collect(),
+                crate::bonds::check::run(layout, h, cfg, book).iter().map(|f| crate::editorial::from_bonds_finding(f, h, book)).collect(),
             ),
             Err(_) => Vec::new(),
         }
@@ -3577,8 +3577,7 @@ fn run_bonds_check(store: &Store, cfg: &Config, layout: &ProjectLayout) -> std::
 
 /// 3.27 RS-E — the CANON ledger read against the manuscript joins the review
 /// pass: drifted or missing sources, soft foundations, commitment forks.
-fn run_canon_check(store: &Store, cfg: &Config, layout: &ProjectLayout) -> std::result::Result<usize, String> {
-    let h = crate::store::hierarchy::Hierarchy::load(store).map_err(|e| e.to_string())?;
+fn run_canon_check(store: &Store, cfg: &Config, layout: &ProjectLayout, h: &crate::store::hierarchy::Hierarchy) -> std::result::Result<usize, String> {
     let mut findings: Vec<crate::editorial::EditorialFinding> = store
         .raw()
         .canon()
@@ -3588,7 +3587,7 @@ fn run_canon_check(store: &Store, cfg: &Config, layout: &ProjectLayout) -> std::
         .map(crate::editorial::from_canon_fork)
         .collect();
     let (language, _) = crate::prose::resolve_prose_language(None, &cfg.language);
-    let view = crate::cli::canon::ManuscriptView { store, hierarchy: &h };
+    let view = crate::cli::canon::ManuscriptView { store, hierarchy: h };
     findings.extend(
         crate::canon::deep::check_all(store.raw().canon(), &view, &language, layout)
             .unwrap_or_default()
@@ -15585,9 +15584,17 @@ impl App {
                 // 3.27 RS-B — this pass is the next `--since last-run` baseline,
                 // with every finding, judged ones included (audit 3.27 C38,
                 // C26: the regression report drops what is judged now).
-                let now = crate::revision::current(&self.store, &self.hierarchy, None);
-                if let Err(e) = crate::revision::save_last_run_with(&self.layout.root, &now, Some(&report)) {
-                    tracing::warn!("editorial pass: could not record the last run: {e}");
+                // Off the UI thread (audit 3.27 P2): reading and hashing every
+                // paragraph made each pass open slower on a long book.
+                {
+                    let (store, root, full) = (self.store.clone(), self.layout.root.clone(), report.clone());
+                    std::thread::spawn(move || {
+                        let Ok(h) = crate::store::hierarchy::Hierarchy::load(&store) else { return };
+                        let now = crate::revision::current(&store, &h, None);
+                        if let Err(e) = crate::revision::save_last_run_with(&root, &now, Some(&full)) {
+                            tracing::warn!("editorial pass: could not record the last run: {e}");
+                        }
+                    });
                 }
                 if let Some(Some(seen)) = &self.editorial_seen {
                     crate::editorial::mark_new(&mut report.findings, seen);
@@ -15984,7 +15991,7 @@ impl App {
                 self.status = "edit: that finding is no longer in the list".into();
                 return;
             };
-            let judged = crate::triage::TriageStore::open(&self.layout.root)
+            let judged = crate::triage::TriageStore::open_retrying(&self.layout.root)
                 .and_then(|t| t.judge(&f, crate::triage::State::Dismissed, None));
             if let Err(e) = judged {
                 self.status = format!("edit: defer failed: {e}");
@@ -16029,7 +16036,7 @@ impl App {
             self.status = "edit: that finding is no longer in the list".into();
             return;
         };
-        let judged = crate::triage::TriageStore::open(&self.layout.root).and_then(|t| match state {
+        let judged = crate::triage::TriageStore::open_retrying(&self.layout.root).and_then(|t| match state {
             crate::triage::State::Snoozed => t.snooze(&f, crate::triage::SNOOZE_DAYS, None).map(|_| ()),
             s => t.judge(&f, s, None),
         });
@@ -16142,7 +16149,7 @@ impl App {
             _ => None,
         };
         let Some(key) = key else { return };
-        match crate::triage::TriageStore::open(&self.layout.root).and_then(|t| t.reopen(&key)) {
+        match crate::triage::TriageStore::open_retrying(&self.layout.root).and_then(|t| t.reopen(&key)) {
             Ok(true) => {
                 self.retag_pass_finding(fingerprint, None);
                 self.status = "reopened".into();
@@ -16193,7 +16200,7 @@ impl App {
     }
 
     fn editorial_clear_deferred(&mut self) {
-        if let Err(e) = crate::triage::TriageStore::open(&self.layout.root)
+        if let Err(e) = crate::triage::TriageStore::open_retrying(&self.layout.root)
             .and_then(|t| t.clear(Some(crate::triage::State::Dismissed)))
         {
             self.status = format!("edit: {e}");
@@ -18367,9 +18374,10 @@ impl App {
 
         // 3.27 RS-E — KEN, BONDS and the CANON ledger join the pass; like the
         // readers above, their rows keep their state by finding key.
-        let kn = run_knowledge_check(&self.store, &self.cfg, &self.layout).unwrap_or(0);
-        let bd = run_bonds_check(&self.store, &self.cfg, &self.layout).unwrap_or(0);
-        let cn = run_canon_check(&self.store, &self.cfg, &self.layout).unwrap_or(0);
+        // One hierarchy for the three checks (audit 3.27 P8).
+        let kn = run_knowledge_check(&self.store, &self.cfg, &self.layout, &self.hierarchy).unwrap_or(0);
+        let bd = run_bonds_check(&self.store, &self.cfg, &self.layout, &self.hierarchy).unwrap_or(0);
+        let cn = run_canon_check(&self.store, &self.cfg, &self.layout, &self.hierarchy).unwrap_or(0);
 
         // Reflect the instant findings in the tree report-card immediately.
         self.refresh_tree_badges();
@@ -20848,11 +20856,16 @@ impl App {
             &self.hierarchy,
             &scope,
         );
+        // 3.27 RS-E — the review pass already has a row for this finding
+        // (perhaps one the author dismissed): don't post a second. Read once
+        // per save (audit 3.27 P7); a row whose paragraph changed since it was
+        // posted no longer counts, so an edit re-posts a dismissed finding
+        // (C28: the dismissal holds until the paragraph is edited).
+        let store = self.store.clone();
+        let present = crate::pane::output::reconcile::live_keys(kinds::CONTINUITY, |p| paragraph_fp(&store, p));
         for f in &findings {
-            // 3.27 RS-E — the review pass already has a row for this finding
-            // (perhaps one the author dismissed): don't post a second.
             let key = continuity_key(&self.hierarchy, f);
-            if crate::pane::output::reconcile::has_key(kinds::CONTINUITY, &key) {
+            if present.contains(&key) {
                 continue;
             }
             let sev = match f.severity {

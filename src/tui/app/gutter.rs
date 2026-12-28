@@ -85,8 +85,9 @@ fn glyph(m: &Message) -> char {
         .unwrap_or_else(|| m.severity.icon())
 }
 
-/// The 0-based line a row belongs on.
-fn locate(lines: &[String], meta: &serde_json::Value) -> usize {
+/// The 0-based line a row belongs on. `lower` is `lines` lower-cased once
+/// per call of [`marks`], not once per row and field (audit 3.27 P1).
+fn locate(lines: &[String], lower: &[String], meta: &serde_json::Value) -> usize {
     let first_written = lines.iter().position(|l| !l.trim().is_empty() && !l.trim_start().starts_with('=')).unwrap_or(0);
     if let Some(n) = meta.get("line").and_then(|v| v.as_u64()) {
         let n = n as usize;
@@ -102,7 +103,7 @@ fn locate(lines: &[String], meta: &serde_json::Value) -> usize {
         // A long sentence may wrap over source lines: match its opening.
         let head: String = needle.chars().take(40).collect();
         let head_lc = head.to_lowercase();
-        if let Some(i) = lines.iter().position(|l| l.contains(head.as_str()) || l.to_lowercase().contains(&head_lc)) {
+        if let Some(i) = lines.iter().zip(lower).position(|(l, lc)| l.contains(head.as_str()) || lc.contains(&head_lc)) {
             return i;
         }
     }
@@ -117,6 +118,7 @@ pub(crate) fn marks(
     messages: &[Message],
     rows: bool,
 ) -> BTreeMap<usize, Mark> {
+    let lower: Vec<String> = if rows { lines.iter().map(|l| l.to_lowercase()).collect() } else { Vec::new() };
     let mut out: BTreeMap<usize, Mark> = BTreeMap::new();
     let mut put = |line: usize, m: Mark| match out.get_mut(&line) {
         Some(cur) if cur.rank >= m.rank => cur.more += 1,
@@ -128,7 +130,9 @@ pub(crate) fn marks(
             out.insert(line, m);
         }
     };
-    for d in diagnostics {
+    // A diagnostic past the end of the buffer is stale (lines deleted since
+    // the check): no mark (audit 3.27 C27 — `Ctrl+V !` looped on it).
+    for d in diagnostics.iter().filter(|d| d.line >= 1 && d.line <= lines.len().max(1)) {
         let line = d.line.saturating_sub(1);
         put(line, Mark { glyph: '●', color: color(4), rank: 4, message: None, label: format!("typst: {}", d.message), more: 0 });
     }
@@ -139,7 +143,7 @@ pub(crate) fn marks(
             }
             let r = rank(m.severity);
             let text = crate::pane::output::filter::message_text(m);
-            let line = locate(lines, &m.metadata).min(lines.len().saturating_sub(1));
+            let line = locate(lines, &lower, &m.metadata).min(lines.len().saturating_sub(1));
             put(
                 line,
                 Mark { glyph: glyph(m), color: color(r), rank: r, message: Some(m.id), label: format!("{}: {text}", m.kind), more: 0 },
@@ -154,12 +158,33 @@ impl App {
     pub(super) fn gutter_marks_for_open(&self) -> BTreeMap<usize, Mark> {
         let Some(d) = self.opened.as_ref() else { return BTreeMap::new() };
         let rows = self.cfg.editor.gutter_marks;
-        let messages = if rows {
-            crate::pane::output::active().and_then(|s| s.active().ok()).unwrap_or_default()
-        } else {
-            Vec::new()
+        // Audit 3.27 P1: drawn every frame; recomputed only when the buffer,
+        // its diagnostics or the Output set changed (or a minute passed, for
+        // rows that expire), never cloning the Output set otherwise.
+        let store = if rows { crate::pane::output::active() } else { None };
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            d.id.hash(&mut h);
+            d.textarea.lines().hash(&mut h);
+            for x in &d.typst_diagnostics {
+                (x.line, &x.message).hash(&mut h);
+            }
+            rows.hash(&mut h);
+            store.as_ref().map(|s| s.generation()).hash(&mut h);
+            (crate::dayclock::now_secs() / 60).hash(&mut h);
+            h.finish()
         };
-        marks(d.id, d.textarea.lines(), &d.typst_diagnostics, &messages, rows)
+        thread_local! {
+            static CACHE: std::cell::RefCell<Option<(u64, BTreeMap<usize, Mark>)>> = const { std::cell::RefCell::new(None) };
+        }
+        if let Some(hit) = CACHE.with(|c| c.borrow().as_ref().filter(|(k, _)| *k == key).map(|(_, m)| m.clone())) {
+            return hit;
+        }
+        let messages = store.and_then(|s| s.active().ok()).unwrap_or_default();
+        let out = marks(d.id, d.textarea.lines(), &d.typst_diagnostics, &messages, rows);
+        CACHE.with(|c| *c.borrow_mut() = Some((key, out.clone())));
+        out
     }
 
     /// `Ctrl+V !` — open the mark on the cursor line: a row is selected in the

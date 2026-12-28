@@ -44,6 +44,9 @@ pub(crate) fn claims_of_paper(
     skip: &HashSet<Uuid>,
 ) -> Vec<(Uuid, String)> {
     let mut out: Vec<(usize, Uuid, String)> = Vec::new();
+    // Hierarchy order, built only if a claim matches (audit 3.27 P11: a
+    // `position()` scan per claim).
+    let mut order_of: Option<std::collections::HashMap<Uuid, usize>> = None;
     for (id, rec) in &prov.facts {
         if rec.thread != THREAD {
             continue;
@@ -57,7 +60,10 @@ pub(crate) fn claims_of_paper(
         let line = super::manuscript::first_line(&text);
         let w = rec.where_label();
         let label = if w.is_empty() { line } else { format!("{w} · {line}") };
-        let order = h.iter().position(|n| n.id == fact).unwrap_or(usize::MAX);
+        let order = *order_of
+            .get_or_insert_with(|| h.iter().enumerate().map(|(i, n)| (n.id, i)).collect())
+            .get(&fact)
+            .unwrap_or(&usize::MAX);
         out.push((order, fact, label));
     }
     out.sort_by_key(|(o, _, _)| *o);

@@ -116,6 +116,13 @@ impl OutputStore {
 
     /// Emit a message — one INSERT. Returns its id.
     pub fn emit(&self, message: &Message) -> Result<Uuid> {
+        self.engine.transaction(|conn| Self::insert_on(conn, message))?;
+        self.bump();
+        Ok(message.id)
+    }
+
+    /// The INSERT of [`Self::emit`] on a given connection (one statement).
+    fn insert_on(conn: &duckdb::Connection, message: &Message) -> Result<()> {
         let (lk, lv) = message.lifetime.to_columns();
         let id = message.id.to_string();
         let metadata = message.metadata.to_string();
@@ -127,35 +134,67 @@ impl OutputStore {
         let src_para = message.source_paragraph_id.map(|u| u.to_string());
         let src_lang = message.source_language_id.clone();
         let trace = message.trace_id.map(|u| u.to_string());
-
-        self.engine.execute_with(
+        conn.execute(
             "INSERT INTO pane_output_messages \
              (id, kind, ts, metadata_json, actions_json, severity, lifetime_kind, \
               lifetime_value, expires_at, pinned, dismissed, dismissed_at, snoozed_until, \
               group_key, source_paragraph_id, source_language_id, trace_id) \
              VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            &[
-                &id,
-                &message.kind,
-                &message.timestamp,
-                &metadata,
-                &actions_json,
-                &severity,
-                &lifetime_kind,
-                &lv,
-                &message.expires_at,
-                &message.pinned,
-                &message.dismissed,
-                &message.dismissed_at,
-                &message.snoozed_until,
-                &group_key,
-                &src_para,
-                &src_lang,
-                &trace,
+            duckdb::params![
+                id,
+                message.kind,
+                message.timestamp,
+                metadata,
+                actions_json,
+                severity,
+                lifetime_kind,
+                lv,
+                message.expires_at,
+                message.pinned,
+                message.dismissed,
+                message.dismissed_at,
+                message.snoozed_until,
+                group_key,
+                src_para,
+                src_lang,
+                trace,
             ],
-        )?;
+        )
+        .map_err(|e| anyhow::anyhow!("SQL execution failed: {e}"))?;
+        Ok(())
+    }
+
+    /// 3.27 audit P13 — a reconcile plan in one transaction with one
+    /// generation bump: deletes, in-place refreshes and new rows. A crash part
+    /// way leaves the old set, never half of each.
+    pub fn apply_batch(
+        &self,
+        delete: &[Uuid],
+        refresh: &[(Uuid, serde_json::Value, Severity)],
+        emit: &[Message],
+    ) -> Result<()> {
+        if delete.is_empty() && refresh.is_empty() && emit.is_empty() {
+            return Ok(());
+        }
+        self.engine.transaction(|conn| {
+            for id in delete {
+                conn.execute("DELETE FROM pane_output_messages WHERE id = ?", duckdb::params![id.to_string()])
+                    .map_err(|e| anyhow::anyhow!("SQL execution failed: {e}"))?;
+            }
+            for (id, meta, sev) in refresh {
+                conn.execute(
+                    "UPDATE pane_output_messages SET metadata_json = ?, severity = ? WHERE id = ?",
+                    duckdb::params![meta.to_string(), sev.as_str(), id.to_string()],
+                )
+                .map_err(|e| anyhow::anyhow!("SQL execution failed: {e}"))?;
+            }
+            for m in emit {
+                Self::insert_on(conn, m)?;
+            }
+            Ok(())
+        })?;
         self.bump();
-        Ok(message.id)
+        Ok(())
     }
 
     /// The columns, in the fixed order the row parser expects.
@@ -200,6 +239,12 @@ impl OutputStore {
 
     /// Active messages — not dismissed, not snoozed, not time-expired — pinned
     /// first, then newest-first.
+    /// The write generation: bumped by every mutation, so a caller can tell
+    /// the active set has not changed without reading it.
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Relaxed)
+    }
+
     pub fn active(&self) -> Result<Vec<Message>> {
         let now = now_secs();
         let cur_gen = self.generation.load(Ordering::Relaxed);

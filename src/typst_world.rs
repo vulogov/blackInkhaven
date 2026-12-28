@@ -100,10 +100,16 @@ fn loaded_fonts(settings: &WorldSettings, project_root: &Path) -> Arc<LoadedFont
         book: LazyHash::new(kit.book),
         fonts: kit.fonts,
     });
-    cache
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .insert(key, loaded.clone());
+    {
+        // One entry per (bundle, system, directory set): a rebuilt font
+        // replaces the stale entry instead of piling up beside it (audit 3.27
+        // P15 — each rebuild in a long session kept a full font set).
+        let mut c = cache.lock().unwrap_or_else(|p| p.into_inner());
+        let dirs_of = |k: &FontKey| k.2.iter().map(|(d, _)| d.clone()).collect::<Vec<_>>();
+        let mine = dirs_of(&key);
+        c.retain(|k, _| !(k.0 == key.0 && k.1 == key.1 && dirs_of(k) == mine));
+        c.insert(key, loaded.clone());
+    }
     loaded
 }
 

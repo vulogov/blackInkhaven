@@ -119,23 +119,27 @@ pub fn reconcile_in(store: &super::OutputStore, kind: &str, rows: Vec<Row>, owne
     let existing: Vec<Existing> = held_first.into_iter().map(|(_, e)| e).collect();
     let fresh: Vec<(String, Option<u64>)> = rows.iter().map(|r| (r.key.clone(), r.anchor_fp)).collect();
     let p = plan(&existing, &fresh);
-    for id in &p.delete {
-        let _ = store.delete(*id);
-    }
-    for (i, id) in &p.refresh {
-        let _ = store.refresh(*id, &stamped(&rows[*i]), rows[*i].severity);
-    }
-    for i in &p.emit {
-        let r = &rows[*i];
-        let lifetime = match r.anchor {
-            Some(p) => Lifetime::UntilParagraphEdited(p),
-            None => Lifetime::UntilActedOn,
-        };
-        let mut msg = Message::new(kind, r.severity, lifetime, stamped(r));
-        if let Some(a) = r.anchor {
-            msg = msg.with_source_paragraph(a);
-        }
-        let _ = store.emit(&msg);
+    let refresh: Vec<(Uuid, serde_json::Value, super::Severity)> =
+        p.refresh.iter().map(|(i, id)| (*id, stamped(&rows[*i]), rows[*i].severity)).collect();
+    let emit: Vec<Message> = p
+        .emit
+        .iter()
+        .map(|i| {
+            let r = &rows[*i];
+            let lifetime = match r.anchor {
+                Some(p) => Lifetime::UntilParagraphEdited(p),
+                None => Lifetime::UntilActedOn,
+            };
+            let mut msg = Message::new(kind, r.severity, lifetime, stamped(r));
+            if let Some(a) = r.anchor {
+                msg = msg.with_source_paragraph(a);
+            }
+            msg
+        })
+        .collect();
+    // One transaction, one repaint (audit 3.27 P13).
+    if let Err(e) = store.apply_batch(&p.delete, &refresh, &emit) {
+        tracing::warn!("output: reconcile of `{kind}` failed: {e}");
     }
     n
 }
@@ -146,12 +150,20 @@ pub fn store_for(project_root: &std::path::Path) -> Option<super::OutputStore> {
     super::active().or_else(|| super::OutputStore::open_for_project(project_root).ok())
 }
 
-/// Whether a row with this finding key already exists (in any state) — so an
-/// on-save emitter does not post a duplicate of a row the author dismissed.
-pub fn has_key(kind: &str, key: &str) -> bool {
-    super::active()
-        .and_then(|s| s.all_of_kind(kind).ok())
-        .is_some_and(|ms| ms.iter().any(|m| m.metadata.get("finding_key").and_then(|v| v.as_str()) == Some(key)))
+/// The finding keys of `kind`'s rows (in any state), so an on-save emitter
+/// does not post a duplicate of a row the author dismissed — leaving out a row
+/// whose paragraph changed since it was posted.
+pub fn live_keys(kind: &str, current_fp: impl Fn(Uuid) -> Option<u64>) -> std::collections::HashSet<String> {
+    let Some(rows) = super::active().and_then(|s| s.all_of_kind(kind).ok()) else { return Default::default() };
+    rows.iter()
+        .filter(|m| match (m.source_paragraph_id, identity(m).2) {
+            // A row stamped with its paragraph's hash counts while the
+            // paragraph still reads the same.
+            (Some(p), Some(fp)) => current_fp(p) == Some(fp),
+            _ => true,
+        })
+        .filter_map(|m| identity(m).1)
+        .collect()
 }
 
 #[cfg(test)]

@@ -221,6 +221,21 @@ impl TriageStore {
     }
 
     /// Open (creating if needed), importing the 1.3.6 sidecar once.
+    /// [`Self::open`], retried briefly: a TUI key press that meets the file
+    /// held by a concurrent `inkhaven triage` / `edit` waits it out instead of
+    /// failing at once (audit 3.27 P9).
+    pub fn open_retrying(root: &Path) -> Result<Self> {
+        let mut last = None;
+        for i in 0..5 {
+            match Self::open(root) {
+                Ok(t) => return Ok(t),
+                Err(e) => last = Some(e),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(60 * (i + 1)));
+        }
+        Err(last.expect("at least one attempt"))
+    }
+
     pub fn open(root: &Path) -> Result<Self> {
         let path = Self::path(root);
         if let Some(dir) = path.parent() {

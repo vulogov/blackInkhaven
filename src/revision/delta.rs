@@ -71,11 +71,12 @@ impl DeltaScope {
             changes: set.added.len() + set.edited.len() + set.removed.len() + set.moved.len(),
             ..Default::default()
         };
+        // One roster for every changed paragraph (audit 3.27 P12).
+        let roster = crate::continuity_intel::watch::roster_of(h);
         for id in &scope.paragraphs {
             let Some(node) = h.get(*id) else { continue };
             scope.chapters.extend(chapter_ancestors(h, node));
-            let dirty = crate::continuity_intel::watch::dirty_scope(layout, h, *id);
-            scope.entities_lc.extend(dirty.entities_lc);
+            scope.entities_lc.extend(crate::continuity_intel::watch::dirty_entities(layout, &roster, node));
         }
         // A removed paragraph (or the chapter a moved one left) is known only by
         // its chapter's title: the chapter still feels the loss.
