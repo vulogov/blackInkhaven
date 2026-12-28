@@ -17,6 +17,18 @@
 //!   [`MAX_DEPTH`]) the call fails with an ordinary error instead of an
 //!   overflow.
 //!
+//! * **Lambdas run without a name.** `execute` / `execute.` (and `!`, `if`,
+//!   which go through it), the four `ifthenelse` forms and `object` (a class
+//!   constructor) are wrapped in Rust: depth, native stack and deadline are
+//!   checked around the VM's own word, so `"f" var? execute` recursion and
+//!   class-method recursion stop like a registered word does.
+//!
+//! The wrappers call the checks as `$budget.*`: a `$` name goes straight to
+//! the inline word, past aliases and registered lambdas, so a script cannot
+//! shadow them (audit 3.27 S2); `register` / `alias` also refuse a `budget.`
+//! name. A script can still call `$budget.leave` itself, which lowers only the
+//! [`MAX_DEPTH`] backstop: the native-stack check is the guard that holds.
+//!
 //! The deadline is per thread and set by [`Budget::start`] around an
 //! interactive eval or a hook fire (`scripting.eval_timeout_ms`,
 //! `scripting.hook_timeout_ms`; `0` = no deadline). The depth bound always
@@ -37,6 +49,16 @@ use rust_multistackvm::stdlib::logic::{do_fun, for_fun, loop_fun, times_fun, whi
 pub const TICK: &str = "budget.tick";
 pub const ENTER: &str = "budget.enter";
 pub const LEAVE: &str = "budget.leave";
+
+/// How a wrapped lambda calls a check: `$` bypasses alias and lambda lookup.
+fn direct(name: &str) -> String {
+    format!("${name}")
+}
+
+/// A name a script may not register or alias: the budget's own words.
+fn reserved(name: &str) -> bool {
+    name.trim_start_matches('$').starts_with("budget.")
+}
 
 /// How deeply registered words may nest: a logical backstop far beyond any
 /// real script. The real guard is [`STACK_RESERVE`]: how much native stack a
@@ -125,21 +147,55 @@ fn tick(vm: &mut VM) -> Result<&mut VM, Error> {
     Ok(vm)
 }
 
-fn enter(vm: &mut VM) -> Result<&mut VM, Error> {
+fn enter_checks() -> Result<(), Error> {
     let depth = DEPTH.with(|d| d.get()) + 1;
     if depth > MAX_DEPTH {
         return Err(stop(DEPTH_MSG));
     }
     check_stack()?;
     DEPTH.with(|d| d.set(depth));
-    check_deadline()?;
+    check_deadline()
+}
+
+fn leave_depth() {
+    DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+}
+
+fn enter(vm: &mut VM) -> Result<&mut VM, Error> {
+    enter_checks()?;
     Ok(vm)
 }
 
 fn leave(vm: &mut VM) -> Result<&mut VM, Error> {
-    DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+    leave_depth();
     Ok(vm)
 }
+
+/// Run a VM word inside one level of the budget (depth, stack, deadline),
+/// checked in Rust so no script name can stand in for the check.
+fn guarded<'a>(vm: &'a mut VM, orig: rust_multistackvm::multistackvm::VMInlineFn) -> Result<&'a mut VM, Error> {
+    enter_checks()?;
+    let r = orig(vm);
+    leave_depth();
+    r
+}
+
+macro_rules! guarded {
+    ($name:ident, $orig:path) => {
+        fn $name(vm: &mut VM) -> Result<&mut VM, Error> {
+            guarded(vm, $orig)
+        }
+    };
+}
+
+use rust_multistackvm::stdlib::{bund_object, execute as exec_fun, logic::ifthenelse_fun};
+guarded!(g_execute, exec_fun::stdlib_execute_inline);
+guarded!(g_execute_wb, exec_fun::stdlib_execute_from_workbench_inline);
+guarded!(g_ite, ifthenelse_fun::stdlib_logic_ifthenelse);
+guarded!(g_ite_wb, ifthenelse_fun::stdlib_logic_ifthenelse_in_workbench);
+guarded!(g_nite, ifthenelse_fun::stdlib_logic_ifthenelse_false);
+guarded!(g_nite_wb, ifthenelse_fun::stdlib_logic_ifthenelse_in_workbench_false);
+guarded!(g_object, bund_object::stdlib_object_inline);
 
 /// `lambda` with `pre` prepended and `post` appended to its body; anything that
 /// is not a lambda comes back unchanged (the VM's word reports the type error).
@@ -149,10 +205,10 @@ fn wrap(lambda: Value, pre: &str, post: Option<&str>) -> Value {
     }
     let Ok(body) = lambda.cast_lambda() else { return lambda };
     let mut v = Vec::with_capacity(body.len() + 2);
-    v.push(Value::call(pre.to_string(), Vec::new()));
+    v.push(Value::call(direct(pre), Vec::new()));
     v.extend(body);
     if let Some(post) = post {
-        v.push(Value::call(post.to_string(), Vec::new()));
+        v.push(Value::call(direct(post), Vec::new()));
     }
     let mut out = lambda;
     out.data = Val::Lambda(v);
@@ -200,9 +256,23 @@ ticked!(b_times_wb, times_fun::stdlib_logic_times_from_workbench, tick_top_of_st
 /// `register` with the body wrapped in enter / leave (classes pass through).
 fn b_register(vm: &mut VM) -> Result<&mut VM, Error> {
     if let Some(l) = vm.stack.pull() {
+        if let Some(name) = vm.stack.peek().and_then(|n| n.cast_string().ok()) {
+            if reserved(&name) {
+                return Err(easy_error::err_msg(format!("register: `{name}` is reserved for the script budget")));
+            }
+        }
         vm.stack.push(wrap(l, ENTER, Some(LEAVE)));
     }
     lambdas::stdlib_lambda_register(vm)
+}
+
+/// `alias` refusing to alias a budget word (either side).
+fn b_alias(vm: &mut VM) -> Result<&mut VM, Error> {
+    let alias = vm.stack.peek().and_then(|n| n.cast_string().ok());
+    if let Some(a) = alias.filter(|a| reserved(a)) {
+        return Err(easy_error::err_msg(format!("alias: `{a}` is reserved for the script budget")));
+    }
+    rust_multistackvm::stdlib::alias::stdlib_alias_inline(vm)
 }
 
 /// Install the budgeted words over the VM's own. Call after the VM's stdlib is
@@ -211,7 +281,7 @@ pub fn install(vm: &mut VM) -> Result<(), Error> {
     vm.register_inline(TICK.to_string(), tick)?;
     vm.register_inline(ENTER.to_string(), enter)?;
     vm.register_inline(LEAVE.to_string(), leave)?;
-    let words: [(&str, rust_multistackvm::multistackvm::VMInlineFn); 13] = [
+    let words: [(&str, rust_multistackvm::multistackvm::VMInlineFn); 21] = [
         ("while", b_while),
         ("while.", b_while_wb),
         ("do", b_do),
@@ -225,6 +295,14 @@ pub fn install(vm: &mut VM) -> Result<(), Error> {
         ("times", b_times),
         ("times.", b_times_wb),
         ("register", b_register),
+        ("alias", b_alias),
+        ("execute", g_execute),
+        ("execute.", g_execute_wb),
+        ("ifthenelse", g_ite),
+        ("ifthenelse.", g_ite_wb),
+        ("notifthenelse", g_nite),
+        ("notifthenelse.", g_nite_wb),
+        ("object", g_object),
     ];
     for (name, f) in words {
         vm.register_inline(name.to_string(), f)?;
@@ -327,6 +405,36 @@ mod tests {
             // below): it recurses n times, ~17 KiB of a debug build's stack each.
             b.eval(format!("\"f\" {{ dup 0 < {{ -1 + f }} if }} register {n} f")).unwrap();
             assert_eq!(top_int(&mut b), 0);
+        });
+    }
+
+    #[test]
+    fn a_script_cannot_shadow_the_budget_words() {
+        // Audit 3.27 S2: registering or aliasing a budget word is refused, and
+        // the wrappers call `$budget.*`, which no lambda can stand in for.
+        let mut b = vm();
+        let _budget = Budget::start(Some(Duration::from_millis(200)));
+        let e = b.eval("\"budget.tick\" { 1 } register").map(|_| ()).unwrap_err().to_string();
+        assert!(e.contains("reserved"), "{e}");
+        let e = b.eval("\"nop\" \"budget.enter\" alias").map(|_| ()).unwrap_err().to_string();
+        assert!(e.contains("reserved"), "{e}");
+        let e = b.eval("true { true } while").map(|_| ()).unwrap_err().to_string();
+        assert!(e.contains("time budget"), "{e}");
+    }
+
+    #[test]
+    fn recursion_through_execute_is_an_error_not_a_stack_overflow() {
+        // Audit 3.27 S3: a lambda held in a var and run with `execute` never
+        // passes `register`; the Rust-side guard on `execute` bounds it.
+        on_small_stack(|| {
+            let mut b = vm();
+            let _budget = Budget::start(None);
+            let e = b
+                .eval("\"f\" { \"f\" var? execute } var \"f\" var? execute")
+                .map(|_| ())
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("recursion too deep"), "{e}");
         });
     }
 

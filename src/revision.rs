@@ -287,6 +287,7 @@ pub fn parse_since(
         return Ok(Baseline::Milestone(m.to_string()));
     }
     if let Some(g) = s.strip_prefix("git:") {
+        check_git_ref(g)?;
         return Ok(Baseline::Git(g.to_string()));
     }
     let date_only = s.strip_prefix("date:");
@@ -440,7 +441,20 @@ pub fn load_last_run_findings(root: &Path) -> Option<Vec<crate::chronicle::Findi
 }
 
 /// Whether `r` names a commit in the project's git repository.
+/// A git ref as the user or a script gave it, before it goes on a git command
+/// line: never an option (audit 3.27 S1: `git:--output=/path` made `git diff`
+/// write a file), no whitespace or control characters, a sane length.
+pub fn check_git_ref(r: &str) -> Result<(), String> {
+    if r.is_empty() || r.len() > 256 || r.starts_with('-') || r.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(format!("`{}` is not a git ref", r.escape_debug()));
+    }
+    Ok(())
+}
+
 pub fn git_ref_exists(project: &Path, r: &str) -> bool {
+    if check_git_ref(r).is_err() {
+        return false;
+    }
     std::process::Command::new("git")
         .arg("-C")
         .arg(project)
@@ -465,7 +479,11 @@ pub fn git_changes(project: &Path, r: &str) -> Result<Vec<GitChange>, String> {
         }
         Ok(String::from_utf8_lossy(&o.stdout).into_owned())
     };
-    let mut changes = parse_name_status(&run(&["diff", "--name-status", "--relative", "-M", r, "--", "."])?);
+    check_git_ref(r)?;
+    if !git_ref_exists(project, r) {
+        return Err(format!("git: no commit `{r}`"));
+    }
+    let mut changes = parse_name_status(&run(&["diff", "--no-ext-diff", "--no-textconv", "--name-status", "--relative", "-M", r, "--", "."])?);
     for l in run(&["ls-files", "--others", "--exclude-standard"])?.lines() {
         let l = l.trim();
         if !l.is_empty() {
@@ -607,6 +625,10 @@ mod tests {
         assert!(matches!(parse_since("2026-12-20", now, ms, git), Ok(Baseline::Time(_))));
         assert_eq!(parse_since("v3.26.0", now, ms, git), Ok(Baseline::Git("v3.26.0".into())));
         assert_eq!(parse_since("git:draft-2", now, ms, git), Ok(Baseline::Git("draft-2".into())));
+        // Audit 3.27 S1: a ref is never a git option.
+        assert!(parse_since("git:--output=/tmp/x", now, ms, git).is_err());
+        assert!(parse_since("git:a b", now, ms, git).is_err());
+        assert!(parse_since("git:", now, ms, git).is_err());
         assert_eq!(parse_since("milestone:x", now, ms, git), Ok(Baseline::Milestone("x".into())));
         assert!(parse_since("nonsense", now, ms, git).is_err());
         assert!(parse_since("date:nonsense", now, ms, git).is_err());

@@ -376,12 +376,12 @@ fn recorded(project: &Path, baseline: &Baseline, book_name: Option<&str>) -> cra
             None => Ok(None),
         },
         Baseline::Git(r) => {
-            let ts = std::process::Command::new("git")
+            let ts = crate::revision::check_git_ref(r).ok().and_then(|_| std::process::Command::new("git")
                 .arg("-C")
                 .arg(project)
                 .args(["log", "-1", "--format=%ct", r])
                 .output()
-                .ok()
+                .ok())
                 .and_then(|o| String::from_utf8(o.stdout).ok())
                 .and_then(|s| s.trim().parse::<i64>().ok());
             match ts {
