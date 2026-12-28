@@ -56,9 +56,35 @@ impl Links {
         root.join(".inkhaven").join("canon-findings.json")
     }
 
-    /// The links on disk (none when the file is missing or unreadable).
-    pub fn load(root: &Path) -> Self {
-        std::fs::read_to_string(Self::path(root)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    /// The links on disk (none when the file is missing). A file that does not
+    /// parse is an error, not "no links": saving over it would lose every
+    /// earlier link (audit 3.27 C30).
+    pub fn load(root: &Path) -> Result<Self> {
+        match std::fs::read_to_string(Self::path(root)) {
+            Ok(s) => serde_json::from_str(&s).map_err(|e| {
+                anyhow::anyhow!("{} does not parse ({e}) — fix or move it; it was left as it is", Self::path(root).display())
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Load, change and save the links under an exclusive file lock, so a TUI
+    /// and a CLI recording at once do not lose a link (C30).
+    pub fn update<T>(root: &Path, f: impl FnOnce(&mut Links) -> T) -> Result<T> {
+        use fs2::FileExt;
+        let dir = root.join(".inkhaven");
+        std::fs::create_dir_all(&dir)?;
+        let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("canon-findings.lock"))?;
+        lock.lock_exclusive()?;
+        let r = (|| {
+            let mut links = Self::load(root)?;
+            let out = f(&mut links);
+            links.save(root)?;
+            Ok(out)
+        })();
+        let _ = FileExt::unlock(&lock);
+        r
     }
 
     pub fn save(&self, root: &Path) -> Result<()> {
@@ -171,14 +197,27 @@ pub fn record(
     kind: NarrativeKind,
     level: Commitment,
 ) -> Result<smysl::Uid> {
+    // Audit 3.27 C24: a finding already linked to a live decision is not
+    // recorded twice (the first decision would be orphaned in the ledger).
+    if let Some(existing) = linked(root, ledger, f)? {
+        anyhow::bail!("this finding is already recorded as CANON decision {} — retcon or edit that one", existing.short());
+    }
     let node = f.location.paragraph.unwrap_or_else(Uuid::nil);
     let uid = ledger.record_decision(kind, gist.trim(), node, &f.location.label(), &[])?;
     ledger.commit(uid, level, "author")?;
     ledger.sync()?;
-    let mut links = Links::load(root);
-    links.add(Link { key: key_of(f), uid: uid.to_string(), gist: gist.trim().to_string(), at: chrono::Utc::now().timestamp() });
-    links.save(root)?;
+    let link = Link { key: key_of(f), uid: uid.to_string(), gist: gist.trim().to_string(), at: chrono::Utc::now().timestamp() };
+    Links::update(root, |links| links.add(link))?;
     Ok(uid)
+}
+
+/// The live decision a finding is linked to, if any.
+pub fn linked(root: &Path, ledger: &CanonLedger, f: &EditorialFinding) -> Result<Option<smysl::Uid>> {
+    let links = Links::load(root)?;
+    match links.get(&key_of(f)) {
+        Some(l) => ledger.live_head(&l.uid),
+        None => Ok(None),
+    }
 }
 
 /// Consult the ledger for every linked finding of a run: key → outcome.
@@ -186,8 +225,14 @@ pub fn record(
 /// forgotten and the link dropped); a decision no longer in the ledger drops
 /// its link. Advisory: a ledger that cannot be read changes nothing.
 pub fn consult_run(root: &Path, ledger: &CanonLedger, findings: &[EditorialFinding]) -> HashMap<String, Consult> {
-    let mut links = Links::load(root);
     let mut out = HashMap::new();
+    let mut links = match Links::load(root) {
+        Ok(l) => l,
+        Err(e) => {
+            tracing::warn!("canon-findings: {e}");
+            return out;
+        }
+    };
     if links.links.is_empty() {
         return out;
     }
@@ -195,9 +240,25 @@ pub fn consult_run(root: &Path, ledger: &CanonLedger, findings: &[EditorialFindi
     for f in findings {
         let key = key_of(f);
         let Some(link) = links.get(&key).cloned() else { continue };
-        let Ok(uid) = ledger.resolve(&link.uid) else {
-            changed |= links.remove(&key);
-            continue;
+        // Audit 3.27 C4: follow a re-grounding to the live version (and
+        // move the link there); drop the link only when the decision is gone,
+        // never because the ledger could not be read.
+        let uid = match ledger.live_head(&link.uid) {
+            Ok(Some(uid)) => {
+                if uid.to_string() != link.uid {
+                    links.add(Link { uid: uid.to_string(), ..link.clone() });
+                    changed = true;
+                }
+                uid
+            }
+            Ok(None) => {
+                changed |= links.remove(&key);
+                continue;
+            }
+            Err(e) => {
+                tracing::warn!("canon-findings: ledger unreadable, links unchanged: {e}");
+                return HashMap::new();
+            }
         };
         let level = ledger.commitment(uid).ok().flatten();
         let c = consult(level, &link.gist);
@@ -210,7 +271,21 @@ pub fn consult_run(root: &Path, ledger: &CanonLedger, findings: &[EditorialFindi
         out.insert(key, c);
     }
     if changed {
-        if let Err(e) = links.save(root) {
+        // Re-read under the lock and apply only this run's changes to it.
+        let mine = links;
+        let r = Links::update(root, |on_disk| {
+            let keys: std::collections::HashSet<String> =
+                findings.iter().map(key_of).filter(|k| on_disk.get(k).is_some() || mine.get(k).is_some()).collect();
+            for k in keys {
+                match mine.get(&k).cloned() {
+                    Some(l) => on_disk.add(l),
+                    None => {
+                        on_disk.remove(&k);
+                    }
+                }
+            }
+        });
+        if let Err(e) = r {
             tracing::warn!("canon-findings: could not save the links: {e}");
         }
     }
@@ -289,6 +364,34 @@ mod tests {
     }
 
     #[test]
+    fn a_regrounded_decision_keeps_its_finding_hidden() {
+        // Audit 3.27 C4: re-grounding mints a new uid; the link follows it.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let led = CanonLedger::new(root.join("canon.cbor").to_str().unwrap());
+        let mut f = finding("continuity:x", "X");
+        f.location.paragraph = Some(Uuid::now_v7());
+        let uid = record(root, &led, &f, "X on purpose", NarrativeKind::PlotPoint, Commitment::Committed).unwrap();
+        let ground = led.record_decision(NarrativeKind::WorldFact, "a ground", Uuid::now_v7(), "-", &[]).unwrap();
+        let new = led.reground(uid, &[ground]).unwrap();
+        assert_ne!(new, uid);
+        let out = consult_run(root, &led, std::slice::from_ref(&f));
+        assert!(matches!(out.get("continuity:x"), Some(Consult::Suppress { .. })), "{out:?}");
+        assert_eq!(Links::load(root).unwrap().get("continuity:x").map(|l| l.uid.clone()), Some(new.to_string()));
+    }
+
+    #[test]
+    fn an_unparseable_links_file_is_an_error_not_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join(".inkhaven")).unwrap();
+        std::fs::write(Links::path(root), "{ not json").unwrap();
+        assert!(Links::load(root).is_err());
+        assert!(Links::update(root, |_| ()).is_err(), "nothing is saved over it");
+        assert_eq!(std::fs::read_to_string(Links::path(root)).unwrap(), "{ not json");
+    }
+
+    #[test]
     fn the_offer_is_prefilled_from_the_finding() {
         let f = finding("k", "Mara is thirty in ch. 2 and forty in ch. 9.");
         assert_eq!(gist_for(&f), "Intended: Mara is thirty in ch. 2 and forty in ch. 9");
@@ -309,14 +412,16 @@ mod tests {
         crate::triage::TriageStore::open(root).unwrap().judge(&f, crate::triage::State::Intended, None).unwrap();
 
         let uid = record(root, &led, &f, "Mara lies about her age", NarrativeKind::CharacterTrait, Commitment::Committed).unwrap();
-        assert_eq!(Links::load(root).get("continuity:mara-age").map(|l| l.uid.clone()), Some(uid.to_string()));
+        assert_eq!(Links::load(root).unwrap().get("continuity:mara-age").map(|l| l.uid.clone()), Some(uid.to_string()));
+        // Audit 3.27 C24: a second record of the same finding is refused.
+        assert!(record(root, &led, &f, "again", NarrativeKind::CharacterTrait, Commitment::Drafted).is_err());
         let out = consult_run(root, &led, std::slice::from_ref(&f));
         assert_eq!(out.get("continuity:mara-age"), Some(&Consult::Suppress { gist: "Mara lies about her age".into() }));
 
         led.commit(uid, Commitment::Retconned, "author").unwrap();
         let out = consult_run(root, &led, std::slice::from_ref(&f));
         assert!(matches!(out.get("continuity:mara-age"), Some(Consult::Reopen { .. })));
-        assert!(Links::load(root).links.is_empty(), "the link is dropped");
+        assert!(Links::load(root).unwrap().links.is_empty(), "the link is dropped");
         let triage = crate::triage::TriageStore::load(root).unwrap();
         assert!(triage.entry_for(&f).is_none(), "the intended judgement is forgotten");
     }

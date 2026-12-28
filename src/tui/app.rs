@@ -16056,6 +16056,11 @@ impl App {
 
     /// 3.27 RS-F — open the CANON offer for a finding just marked intended.
     fn open_canon_offer(&mut self, finding: crate::editorial::EditorialFinding) {
+        // Audit 3.27 C24: no second decision for a finding already linked.
+        if let Ok(Some(uid)) = crate::canon::intended::linked(&self.layout.root, self.store.raw().canon(), &finding) {
+            self.status = format!("marked intended — already recorded as CANON decision {}", uid.short());
+            return;
+        }
         let back = std::mem::replace(&mut self.modal, Modal::None);
         let gist = crate::canon::intended::gist_for(&finding);
         let kind = crate::canon::intended::kind_for(&finding);

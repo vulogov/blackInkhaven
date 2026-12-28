@@ -7181,7 +7181,13 @@ impl super::super::App {
             Line::from(Span::styled(truncate_to(&format!("{} · {}", finding.category, finding.message), w + 2), dim)),
             Line::from(""),
             Line::from(Span::styled("The decision (what the author meant):", head)),
-            Line::from(vec![Span::styled("› ", head), Span::raw(truncate_to(gist, w)), Span::styled("▏", head)]),
+            // The tail, where typing happens (audit 3.27 C25: the head was
+            // shown and edits landed out of sight).
+            Line::from(vec![
+                Span::styled(if gist.chars().count() > w { "…" } else { "› " }, head),
+                Span::raw(gist.chars().skip(gist.chars().count().saturating_sub(w)).collect::<String>()),
+                Span::styled("▏", head),
+            ]),
             Line::from(""),
             Line::from(vec![Span::styled("kind   ", dim), Span::raw(kind.schema_str().trim_start_matches("x.narrative/").to_string())]),
             Line::from(vec![

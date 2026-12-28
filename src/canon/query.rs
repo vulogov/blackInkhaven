@@ -204,6 +204,30 @@ impl CanonLedger {
         })
     }
 
+    /// The live head of the decision `id` names exactly (canonical or short
+    /// form), following supersession forward: a re-grounded decision's link
+    /// lands on its new version (audit 3.27 C4). `Ok(None)` when no unit,
+    /// live or superseded, has that id; `Err` only when the ledger cannot be
+    /// read.
+    pub fn live_head(&self, id: &str) -> Result<Option<Uid>> {
+        self.with_store(|s| {
+            let Some(start) = s.units().map(|(u, _)| *u).find(|u| u.canonical() == id || u.short() == id || u.to_string() == id)
+            else {
+                return Ok(None);
+            };
+            let edges = s.relations_of_kind(&RelKind::Supersedes);
+            let mut cur = start;
+            let mut seen: HashSet<Uid> = HashSet::from([start]);
+            while let Some(next) = edges.iter().find(|r| r.to == cur && s.contains_uid(&r.from)).map(|r| r.from) {
+                if !seen.insert(next) {
+                    break;
+                }
+                cur = next;
+            }
+            Ok(Some(cur))
+        })
+    }
+
     /// Resolve a canonical- or short-form id prefix to the unique unit it names.
     /// Errors when nothing matches or the prefix is ambiguous.
     pub fn resolve(&self, prefix: &str) -> Result<Uid> {
