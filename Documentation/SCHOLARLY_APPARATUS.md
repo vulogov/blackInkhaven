@@ -104,6 +104,13 @@ where tagged), and a term-level "used in" chapter list. Heading localized
 `Указатель терминов` for ru, `Wortregister` for de).
 JSON carries `{index_verborum, terms}`.
 
+**Conlang words (3.27, opt-in).** With `sources.index_verborum_conlang: true`,
+the index also lists the constructed-language headwords the prose uses inside
+`#lang("…")[…]` spans (an inflected form counts for its root), each with the
+language's name as its original-form line, its gloss and its chapters. This
+works with the Glossary lexicon empty, and in the assembled book with
+`sources.index_verborum` off. See [CONLANG.md](CONLANG.md).
+
 ---
 
 ## `inkhaven lexicon` — the scholarly lexicon

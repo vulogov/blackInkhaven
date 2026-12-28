@@ -88,7 +88,12 @@ fn map_category(category: &str) -> (&'static str, Severity) {
 /// Run the synthetic first-read over the whole manuscript, forward. Self-contained
 /// (opens its own store) so it is safe from a background worker; cost-capped
 /// per chapter. Returns the reader findings (`source:"reader"`).
-pub(crate) fn run(project: &Path, max_cost: usize, force: bool) -> Result<Vec<ReaderFinding>, String> {
+pub(crate) fn run(
+    project: &Path,
+    max_cost: usize,
+    force: bool,
+    delta: Option<&crate::revision::DeltaScope>,
+) -> Result<Vec<ReaderFinding>, String> {
     let layout = ProjectLayout::new(project);
     layout.require_initialized().map_err(|e| e.to_string())?;
     let cfg = Config::load_layered(&layout.config_path()).map_err(|e| e.to_string())?;
@@ -100,21 +105,49 @@ pub(crate) fn run(project: &Path, max_cost: usize, force: bool) -> Result<Vec<Re
     let read = super::walk::read_forward(&store, &cfg, &layout, &h);
     let chapters = h.user_book_chapters();
 
-    let mut out: Vec<ReaderFinding> = Vec::new();
+    // Every chapter's prompt, with the recap the reader carries into it. The
+    // recap is deterministic, so a delta run (3.27 RS-C) can send only the
+    // changed chapters and still give each one the state of everything before.
+    let mut prompts: Vec<(&super::ChapterRead, String)> = Vec::new();
     let mut met: Vec<String> = Vec::new();
     let mut open: Vec<String> = Vec::new();
-    let mut counter = 0usize;
-
     for (idx, cr) in read.chapters.iter().enumerate() {
         let Some((chapter_id, _)) = chapters.get(idx) else { break };
         let raw = crate::cli::book_walk::chapter_raw_prose(&layout, &h, *chapter_id);
         let prose = crate::audiobook::typst_to_plain(&raw);
-        if prose.trim().is_empty() {
+        if !prose.trim().is_empty() {
+            prompts.push((cr, build_prompt(&build_recap(&met, &open), &cr.title, &prose)));
+        }
+        // Advance the reader's state past this chapter (forward-only).
+        met.extend(cr.new_entities.iter().cloned());
+        for t in &cr.opened_threads {
+            open.push(t.clone());
+        }
+        open.retain(|t| !cr.resolved_threads.contains(t));
+    }
+
+    let view = delta.map(|d| d.view_global(&h));
+    if let Some(view) = &view {
+        let est = |p: &str| {
+            crate::world::fact_check_slow::slow_preflight(FIRST_READER_SYSTEM, p, 0, 1, 0).0.est_total_tokens
+        };
+        let whole: usize = prompts.iter().map(|(_, p)| est(p)).sum();
+        let part: usize =
+            prompts.iter().filter(|(cr, _)| view.chapter_changed(cr.chapter)).map(|(_, p)| est(p)).sum();
+        if crate::pane::output::active().is_none() {
+            eprintln!(
+                "lector-read: reading {} \u{b7} ~{part} tokens (whole book ~{whole})",
+                view.chapters(read.chapters.len())
+            );
+        }
+    }
+
+    let mut out: Vec<ReaderFinding> = Vec::new();
+    let mut counter = 0usize;
+    for (cr, prompt) in prompts {
+        if view.as_ref().is_some_and(|v| !v.chapter_changed(cr.chapter)) {
             continue;
         }
-
-        let recap = build_recap(&met, &open);
-        let prompt = build_prompt(&recap, &cr.title, &prose);
         let findings = crate::cli::realworld::slow_llm_call(
             project,
             "lector-read",
@@ -139,13 +172,6 @@ pub(crate) fn run(project: &Path, max_cost: usize, force: bool) -> Result<Vec<Re
                 dedup_key: format!("reader|{kind}|{}|{counter}", cr.chapter),
             });
         }
-
-        // Advance the reader's state past this chapter (forward-only).
-        met.extend(cr.new_entities.iter().cloned());
-        for t in &cr.opened_threads {
-            open.push(t.clone());
-        }
-        open.retain(|t| !cr.resolved_threads.contains(t));
     }
 
     Ok(out)

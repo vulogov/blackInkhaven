@@ -73,6 +73,26 @@ pub struct EpubMeta {
     /// first spine page.  `None` keeps the R.1
     /// text-only output byte-for-byte.
     pub cover: Option<EpubCover>,
+    /// 3.27 RS-G — conlang script fonts packaged with the book, and the
+    /// stylesheet rules that use them. Empty by default.
+    pub fonts: EpubFonts,
+}
+
+/// 3.27 RS-G — font files written under `OEBPS/fonts/`, listed in the OPF
+/// manifest, and the CSS appended to `style.css` (`@font-face` + the span rule).
+#[derive(Debug, Clone, Default)]
+pub struct EpubFonts {
+    pub files: Vec<EpubFont>,
+    pub css: String,
+}
+
+/// One packaged font: `href` is relative to `OEBPS/` (`fonts/kel.ttf`).
+#[derive(Debug, Clone)]
+pub struct EpubFont {
+    pub id: String,
+    pub href: String,
+    pub media_type: String,
+    pub bytes: Vec<u8>,
 }
 
 /// 1.2.20+ R.1.b — a cover image to embed in the EPUB.
@@ -181,6 +201,13 @@ pub fn build_epub_bytes(meta: &EpubMeta, chapters: &[EpubChapter]) -> Result<Vec
 
     zip.start_file("OEBPS/style.css", deflated)?;
     zip.write_all(STYLE_CSS.as_bytes())?;
+    if !meta.fonts.css.is_empty() {
+        zip.write_all(meta.fonts.css.as_bytes())?;
+    }
+    for f in &meta.fonts.files {
+        zip.start_file(format!("OEBPS/{}", f.href), stored)?;
+        zip.write_all(&f.bytes)?;
+    }
 
     // ── cover (R.1.b) — the image is `Stored` (already
     //    a compressed format), the wrapper page deflated.
@@ -604,6 +631,14 @@ fn content_opf(meta: &EpubMeta, chapters: &[EpubChapter]) -> String {
     };
 
     let mut manifest = String::new();
+    for f in &meta.fonts.files {
+        manifest.push_str(&format!(
+            "    <item id=\"{id}\" href=\"{href}\" media-type=\"{mt}\"/>\n",
+            id = escape_xml(&f.id),
+            href = escape_xml(&f.href),
+            mt = escape_xml(&f.media_type),
+        ));
+    }
     let mut spine = String::new();
     for (i, ch) in chapters.iter().enumerate() {
         let id = format!("ch{:03}", i + 1);
@@ -849,6 +884,7 @@ mod tests {
             language: "en".into(),
             identifier: "urn:uuid:test-1234".into(),
             cover: None,
+            fonts: Default::default(),
         }
     }
 
@@ -982,6 +1018,7 @@ mod tests {
             language: "en".into(),
             identifier: "urn:uuid:x".into(),
             cover: None,
+            fonts: Default::default(),
         };
         let opf = content_opf(&meta, &sample_chapters());
         assert!(opf.contains("Tom &amp; Jerry &lt;draft&gt;"));
@@ -999,6 +1036,34 @@ mod tests {
             }),
             ..sample_meta()
         }
+    }
+
+    #[test]
+    fn conlang_fonts_are_packaged_manifested_and_styled() {
+        let meta = EpubMeta {
+            fonts: EpubFonts {
+                files: vec![EpubFont {
+                    id: "font01".into(),
+                    href: "fonts/kel.ttf".into(),
+                    media_type: "font/ttf".into(),
+                    bytes: b"ttf-bytes".to_vec(),
+                }],
+                css: "@font-face { font-family: \"Kel\"; src: url(\"fonts/kel.ttf\"); }\n".into(),
+            },
+            ..sample_meta()
+        };
+        let opf = content_opf(&meta, &sample_chapters());
+        assert!(opf.contains("<item id=\"font01\" href=\"fonts/kel.ttf\" media-type=\"font/ttf\"/>"), "{opf}");
+        let bytes = build_epub_bytes(&meta, &sample_chapters()).unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut font = Vec::new();
+        std::io::Read::read_to_end(&mut zip.by_name("OEBPS/fonts/kel.ttf").unwrap(), &mut font).unwrap();
+        assert_eq!(font, b"ttf-bytes");
+        let mut css = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("OEBPS/style.css").unwrap(), &mut css).unwrap();
+        assert!(css.starts_with("body {") && css.contains("@font-face"), "{css}");
+        // No fonts: the OPF has no font item.
+        assert!(!content_opf(&sample_meta(), &sample_chapters()).contains("font/"));
     }
 
     #[test]

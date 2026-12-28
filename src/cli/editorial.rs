@@ -33,10 +33,26 @@ pub fn collect(
     only: Option<&[String]>,
     include_deferred: bool,
 ) -> Result<editorial::EditorialReport> {
+    collect_since(project, book_name, only, include_deferred, None)
+}
+
+/// 3.27 RS-C — [`collect`] limited to the findings that touch a change set.
+/// Every reader still runs over the whole book; the scope filters what is kept,
+/// before triage, so the deferred and returned counts are the scope's too.
+pub fn collect_since(
+    project: &Path,
+    book_name: Option<&str>,
+    only: Option<&[String]>,
+    include_deferred: bool,
+    delta: Option<&crate::revision::DeltaScope>,
+) -> Result<editorial::EditorialReport> {
     let layout = ProjectLayout::new(project);
     layout.require_initialized()?;
 
     let mut raw: Vec<EditorialFinding> = Vec::new();
+    // 3.27 RS-F — what the CANON ledger says about the findings linked to a
+    // decision (filled once the keys are stamped, applied after triage).
+    let mut canon_outcomes: std::collections::HashMap<String, crate::canon::intended::Consult> = Default::default();
 
     // 1) doctor's editorial classes — the default scan (deterministic) plus
     //    the opt-in unresolved-tension class (reads the tension ledger).
@@ -61,6 +77,21 @@ pub fn collect(
         sidecar_fps.push(drift.manuscript_fingerprint);
         raw.extend(drift.conflicts.iter().map(editorial::from_drift_conflict));
     }
+
+    // 2c) 3.27 RS-M — `/anachronism` findings, as its last runs left them.
+    raw.extend(crate::research::anachronism::load_kept(&layout).iter().map(|k| {
+        EditorialFinding {
+            category: "anachronism".into(),
+            severity: editorial::Severity::Warn,
+            location: editorial::Location { paragraph: Some(k.paragraph), ..Default::default() },
+            message: k.message(),
+            hint: Some("deliberate? add the term to `allow` in anachronism.hjson, or tag the paragraph #anachronism-ok".into()),
+            source: "research",
+            autofixable: false,
+            id: Default::default(),
+        }
+        .about(k.term.to_lowercase())
+    }));
 
     // 3) `plan check` structural findings (skipped when there's no plan).
     raw.extend(plan_warnings(project, book_name).into_iter().map(|w| editorial::from_plan_warning(&w)));
@@ -97,7 +128,9 @@ pub fn collect(
                         hint: None,
                         source: "world",
                         autofixable: false,
-                    });
+                        id: Default::default(),
+                    }
+                    .about(format!("{}~{}", kind.label(), name.to_lowercase())));
                 }
                 resolve_locations(&mut raw, &h, &layout);
 
@@ -164,7 +197,7 @@ pub fn collect(
                 // scoped; self-gating (no secret:/know: tags + no events → nothing).
                 if let Ok(book) = crate::cli::resolve_user_book(&h, book_name, "editorial") {
                     for f in crate::ken::check::run(&layout, &h, &cfg, book) {
-                        raw.push(editorial::from_knowledge_finding(&f));
+                        raw.push(editorial::from_knowledge_finding(&f, &h, book));
                     }
                 }
                 // BONDS (3.1) — relationship continuity (declared `rel:` bonds vs.
@@ -174,7 +207,7 @@ pub fn collect(
                 if cfg.bonds.enabled {
                     if let Ok(book) = crate::cli::resolve_user_book(&h, book_name, "editorial") {
                         for f in crate::bonds::check::run(&layout, &h, &cfg, book) {
-                            raw.push(editorial::from_bonds_finding(&f));
+                            raw.push(editorial::from_bonds_finding(&f, &h, book));
                         }
                     }
                 }
@@ -202,8 +235,22 @@ pub fn collect(
                         raw.push(editorial::from_canon_finding(&f));
                     }
                 }
+                // 3.27 RS-A — stamp each finding's stable key and the hash of
+                // its anchor paragraph (what a dismissal is judged against).
+                editorial::stamp_ids(&mut raw, |p| {
+                    store.get_content(p).ok().flatten().map(|b| String::from_utf8_lossy(&b).into_owned())
+                });
+                if let Some(d) = delta {
+                    raw.retain(|f| d.keeps_editorial(f, &h));
+                }
+                // 3.27 RS-F — consult the ledger before triage loads: a
+                // retconned decision reopens its finding's judgement here.
+                canon_outcomes = crate::canon::intended::consult_run(&layout.root, store.raw().canon(), &raw);
             }
         }
+    }
+    for f in raw.iter_mut().filter(|f| f.id.key.is_empty()) {
+        f.id.key = f.key();
     }
 
     // --only category filter (after every source, incl. the prose scan).
@@ -211,19 +258,30 @@ pub fn collect(
         raw.retain(|f| cats.iter().any(|c| c.trim().eq_ignore_ascii_case(&f.category)));
     }
 
-    // Hide deferred findings (P2) unless explicitly included.
-    let before = raw.len();
-    if !include_deferred {
-        let dismissed = editorial::Dismissed::load(&layout.root);
-        if !dismissed.fingerprints.is_empty() {
-            raw.retain(|f| !dismissed.fingerprints.contains(&f.fingerprint()));
+    // Hide judged findings (1.3.6 P2; 3.27 RS-A triage) unless explicitly
+    // included. A judgement holds while its anchor paragraph reads the same.
+    let mut split = crate::triage::Split::default();
+    match crate::triage::TriageStore::load(&layout.root) {
+        Ok(t) => {
+            // 3.27 RS-E — every finding carries its triage state, so a view that
+            // shows judged findings can label them.
+            t.annotate(&mut raw);
+            if !include_deferred {
+                split = t.partition(&mut raw);
+            }
         }
+        Err(e) => tracing::warn!("findings triage unreadable, showing everything: {e}"),
     }
-    let deferred = before - raw.len();
+    // 3.27 RS-F — a Committed / Canonical decision hides its finding (labelled
+    // `intended — canon: …` when judged findings are shown); a softer one
+    // only annotates it.
+    split.hidden += crate::canon::intended::apply(&canon_outcomes, &mut raw, include_deferred);
 
     let mut report = editorial::aggregate(raw);
-    report.deferred = deferred;
+    report.deferred = split.hidden;
+    report.returned = split.returned;
     report.stale = stale;
+    report.since = delta.map(|d| d.since.clone());
     Ok(report)
 }
 
@@ -318,6 +376,7 @@ fn paragraph_anachronism_findings(
                 hint: None,
                 source: "style",
                 autofixable: false,
+                id: Default::default(),
             });
         }
         row_off += line.chars().count() + 1;
@@ -356,6 +415,7 @@ fn paragraph_show_tell_findings(
                 hint: None,
                 source: "style",
                 autofixable: false,
+                id: Default::default(),
             });
         }
         row_off += line.chars().count() + 1; // + the newline
@@ -395,6 +455,7 @@ fn paragraph_filter_word_findings(
                 hint: None,
                 source: "style",
                 autofixable: false,
+                id: Default::default(),
             });
         }
         row_off += line.chars().count() + 1; // + the newline
@@ -515,7 +576,11 @@ pub fn run(
     show_deferred: bool,
     deep: bool,
     provider: Option<&str>,
+    since: Option<&str>,
 ) -> Result<()> {
+    // 3.27 RS-C — a delta run: resolved before this run becomes the next
+    // `last-run` baseline.
+    let delta = super::changes::delta_scope(project, since, book_name, "edit")?;
     if deep {
         if json {
             return Err(Error::Store(
@@ -524,7 +589,50 @@ pub fn run(
         }
         deep_refresh(project, provider);
     }
-    let report = collect(project, book_name, only.as_deref(), show_deferred)?;
+    // Collected with judged findings kept, so the last-run record has them
+    // all (audit 3.27 C38); the plain view drops them as before.
+    let full = collect_since(project, book_name, only.as_deref(), true, delta.as_ref())?;
+    let mut report = if show_deferred { full.clone() } else { editorial::open_view(&full) };
+    let book_slug = crate::revision::book_slug(project, book_name)?;
+    let last_book = crate::revision::load_last_run_book(project);
+    // 3.27 RS-E — a finding is new when the baseline's record (the `--since`
+    // point, else the previous run) did not have it. Read before this run
+    // replaces the last-run record.
+    let seen = match since {
+        Some(_) => {
+            let baseline = super::changes::resolve_baseline(project, since, book_name)?;
+            crate::revision::report::recorded_keys(project, &baseline, book_name)?
+        }
+        // Only a last run that covered this book says what is new here
+        // (audit 3.27 C5: after `edit --book A`, a plain run badged every
+        // other book's finding as new).
+        None => last_book
+            .as_ref()
+            .filter(|b| crate::revision::last_run_covers(b.as_deref(), book_slug.as_deref()))
+            .and_then(|_| crate::revision::load_last_run_findings(project))
+            .map(|fs| fs.into_iter().filter_map(|f| f.key).collect()),
+    };
+    if let Some(seen) = &seen {
+        editorial::mark_new(&mut report.findings, seen);
+    }
+    // 3.27 RS-B — this run is the next `--since last-run` baseline, over the
+    // book it covered. Audit 3.27 C6: an `--only` run checked some categories
+    // only and leaves the baseline alone; a `--since` run moves the paragraph
+    // stamps (it read every change) but keeps the previous findings record.
+    if only.is_none() {
+        if let Ok(now) = crate::revision::current_for_project(project, book_name) {
+            let findings = if delta.is_none() {
+                Some(crate::chronicle::summarise(&full).1)
+            } else if last_book.as_ref().is_some_and(|b| b.as_deref() == book_slug.as_deref()) {
+                crate::revision::load_last_run_findings(project)
+            } else {
+                None
+            };
+            if let Err(e) = crate::revision::save_last_run_full(project, &now, findings, book_slug.as_deref()) {
+                tracing::warn!("edit: could not record the last run: {e}");
+            }
+        }
+    }
 
     if json {
         let out = serde_json::to_string_pretty(&report)
@@ -599,8 +707,19 @@ fn render(report: &editorial::EditorialReport) {
         println!("⚠ some AI findings (facts / drift) predate the latest edits — re-run `inkhaven edit --deep`\n");
     }
     for f in &report.findings {
+        // 3.27 RS-E — the new badge and, with --show-deferred, the triage state.
+        let mut badge = String::new();
+        if f.id.new {
+            badge.push_str("new · ");
+        }
+        match (&f.id.canon, f.id.triage) {
+            // 3.27 RS-F — the CANON decision replaces the bare state.
+            (Some(c), _) => badge.push_str(&format!("{c} · ")),
+            (None, Some(t)) => badge.push_str(&format!("{t} · ")),
+            (None, None) => {}
+        }
         println!(
-            "  {} {:<10} {:<14} {}",
+            "  {} {:<10} {:<14} {badge}{}",
             f.severity.icon(),
             f.category,
             truncate(&f.location.label(), 14),
@@ -614,6 +733,12 @@ fn render(report: &editorial::EditorialReport) {
         println!(
             "\n  ({} deferred, hidden — `--show-deferred` to include, or clear in the cockpit)",
             report.deferred
+        );
+    }
+    if report.returned > 0 {
+        println!(
+            "  ({} judged finding(s) back — their paragraph changed since; `inkhaven triage list`)",
+            report.returned
         );
     }
     println!("\n  walk + jump + defer in the cockpit: `Ctrl+V Shift+R` (1.3.6)");

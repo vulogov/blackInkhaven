@@ -376,7 +376,7 @@ fn clean(s: &str) -> String {
 
 // ── shared ───────────────────────────────────────────────────────────────────
 
-fn client() -> Result<reqwest::Client> {
+pub(super) fn client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .user_agent("inkhaven-research/1.0 (https://crates.io/crates/inkhaven)")
         .timeout(std::time::Duration::from_secs(30))

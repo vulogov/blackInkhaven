@@ -44,6 +44,7 @@ pub mod deep;
 mod grounding;
 mod harvest;
 mod harvest_llm;
+pub mod intended;
 mod merge;
 mod model;
 mod query;

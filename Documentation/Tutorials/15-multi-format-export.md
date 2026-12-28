@@ -77,13 +77,20 @@ placed one yourself; `typst compile` then resolves the citation.
 The HTML site has no footnotes, so `footnotes` and `endnotes` both
 become a superscript marker and a numbered **Notes** list at the end
 of each page. On the site a `@key` the Sources book knows — in the
-prose or in a note — reads *(Quill 1848, p. 12)*, or `[3, p. 12]`
-with `docs.html.citation_style: numeric`, and links to its entry on a
-generated `bibliography.html` of the works the site cites; an unknown
-key stays visible as `[@key]` (3.25). In a Typst or PDF export with
+prose or in a note — reads as a citation in `sources.bibliography_style`,
+the style Typst uses (`[3, p. 12]` under the default `ieee`,
+*(Quill 1848, 12)* under `chicago-author-date`; 3.27), and links to its
+entry on a generated `bibliography.html` of the works the site cites; an
+unknown key stays visible as `[@key]`. In a Typst or PDF export with
 `endnotes`, each chapter gets its own Notes section even when two
-chapters share a title (3.25). EPUB, `inkhaven docx` and `inkhaven manuscript` are
-not touched by this flag. The TUI's `Ctrl+B O` extra formats and
+chapters share a title (3.25).
+
+The EPUB (3.27) follows `export.citations` too: `footnotes` and
+`endnotes` both become its popup footnotes, `keys` adds the `@key`s, and
+every cite links to a closing **Bibliography** chapter in the same style.
+Markdown keeps pandoc's `[@key]` unless `export.markdown.citations` is
+`rendered`. `inkhaven docx` and `inkhaven manuscript` are not touched by
+this flag. The TUI's `Ctrl+B O` extra formats and
 `Ctrl+V` markdown follow `export.citations`.
 
 The exporter prints one line to stderr when citations are on —

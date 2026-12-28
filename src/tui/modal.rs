@@ -248,6 +248,13 @@ pub(super) struct FactCardEntry {
     pub via: String,
     /// RFC 3339 when the paragraph was saved with different text (LOOP-D).
     pub stale_since: Option<String>,
+    /// 3.27 RS-M — the claims `/claims` read from the paper this fact (or
+    /// typed `@key`) cites, as `"p. 12 · first line"`.
+    pub paper_claims: Vec<String>,
+    /// 3.27 RS-M — the entry stands for a paper cited only by a typed
+    /// `@key` (no fact link): `fact` is its first claim, and there is
+    /// nothing to re-cite or uncite.
+    pub typed_only: bool,
 }
 
 pub(super) enum Modal {
@@ -942,6 +949,9 @@ pub(super) enum Modal {
         /// 3.3.0 E2 — active response-kind filter (✎ Rewrite / ⇄ Decision /
         /// ✉ Brief; `None` = all); cycled by `r`. AND-ed with the category filter.
         kind_filter: Option<crate::editorial::ResponseKind>,
+        /// 3.27 RS-E — the inbox filters: reader (`g`), chapter (`c`), new only
+        /// (`n`), judged shown (`J`). `findings` holds judged ones too.
+        extra: crate::editorial::PassFilters,
     },
     /// REDLINE-1 (RD-P3) — the guided-decision prompt for a judgment finding the
     /// author must resolve (a continuity break, an unpaid setup, …). The author
@@ -951,6 +961,17 @@ pub(super) enum Modal {
         finding: crate::editorial::EditorialFinding,
         paragraph: Uuid,
         input: String,
+    },
+    /// 3.27 RS-F — after `i` (intended) in the Editorial Pass: the offered
+    /// CANON decision, pre-filled from the finding. Typing edits the gist, Tab
+    /// cycles the kind, ↑↓ the commitment level, Enter records it, Esc skips.
+    /// `back` is the pass, restored either way.
+    CanonOffer {
+        finding: crate::editorial::EditorialFinding,
+        gist: String,
+        kind: crate::canon::NarrativeKind,
+        level: smysl::Commitment,
+        back: Box<Modal>,
     },
     /// 1.3.8 WORLD-1 — `Ctrl+V Shift+L` story bible: a consolidated,
     /// navigable view of the world (characters + continuity-bible
@@ -1090,6 +1111,9 @@ pub(super) enum Modal {
     ReaderHub {
         rows: Vec<String>,
         actions: Vec<crate::tui::keybind::Action>,
+        /// 3.27 RS-E — each row's finding `source` (`None` = a reader with its
+        /// own view); `p` opens the Editorial Pass filtered to it.
+        sources: Vec<Option<String>>,
         cursor: usize,
     },
     /// ENSEMBLE (3.2, EN-P4) — the Dramatis Personae dashboard (graph hub → `c`):

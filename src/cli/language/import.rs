@@ -440,6 +440,8 @@ pub(crate) fn build_import_entry_from_row(
         era: opt(cols.era).trim().to_string(),
         notes: opt(cols.notes).trim().to_string(),
         domain: Vec::new(),
+        stress: None,
+        tone: None,
     })
 }
 

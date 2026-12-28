@@ -9,7 +9,7 @@ use std::path::Path;
 
 use crate::chronicle::store::ChronicleStore;
 use crate::chronicle::{
-    capture, diff_findings, diff_vectors, Direction, FindingDiff, FindingRef, Milestone, Trend,
+    diff_findings, diff_vectors, Direction, FindingDiff, FindingRef, Milestone, Trend,
     TrendDelta,
 };
 use crate::error::{Error, Result};
@@ -83,14 +83,19 @@ pub fn list(project: &Path, book_name: Option<&str>, json: bool) -> Result<()> {
 pub fn trend(project: &Path, book_name: Option<&str>, json: bool) -> Result<()> {
     let store = ChronicleStore::open_for_project(project).map_err(store_err)?;
     let book_slug = resolve_book_slug(project, book_name)?;
-    let Some(base) = store.latest(book_slug.as_deref()).map_err(store_err)? else {
+    let Some(base) = store.latest_in(book_slug.as_deref()).map_err(store_err)? else {
         println!("no milestone yet — `inkhaven chronicle mark <label>` captures a baseline first.");
         return Ok(());
     };
-    let (current, current_refs) = capture(project, book_name)?;
-    let base_refs = store.findings_for(base.id).map_err(store_err)?;
+    // Milestones keep judged findings; what is judged now is out of both
+    // sides (audit 3.27 C38).
+    let (current, current_refs, judged) = crate::chronicle::capture_all(project, book_name)?;
+    let open = |fs: Vec<FindingRef>| -> Vec<FindingRef> {
+        fs.into_iter().filter(|f| f.key.as_ref().is_none_or(|k| !judged.contains(k))).collect()
+    };
+    let base_refs = open(store.findings_for(base.id).map_err(store_err)?);
     let t = diff_vectors(&base.metrics, &current);
-    let fd = diff_findings(&base_refs, &current_refs);
+    let fd = diff_findings(&base_refs, &open(current_refs));
     if json {
         println!("{}", trend_json(&base.label, fmt_date(base.ts), &t, &fd));
         return Ok(());
@@ -234,7 +239,7 @@ fn store_err(e: anyhow::Error) -> Error {
 /// The canonical book slug to scope a milestone by. `None` → whole project (no
 /// hierarchy load needed). When a book is named, resolve it (slug or title) so
 /// `mark` and `list` agree regardless of which form the writer typed.
-fn resolve_book_slug(project: &Path, book_name: Option<&str>) -> Result<Option<String>> {
+pub(crate) fn resolve_book_slug(project: &Path, book_name: Option<&str>) -> Result<Option<String>> {
     let Some(name) = book_name else {
         return Ok(None);
     };

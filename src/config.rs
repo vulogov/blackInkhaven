@@ -120,6 +120,9 @@ pub struct Config {
     /// the author asks.
     #[serde(default)]
     pub export: ExportConfig,
+    /// 3.27 RS-G — the submission manuscript (`inkhaven manuscript`, `docx`).
+    #[serde(default)]
+    pub manuscript: ManuscriptConfig,
     /// TYPST-UNIVERSE (1.6.15+) — the `Ctrl+V #` package import picker source.
     #[serde(default)]
     pub typst_universe: TypstUniverseConfig,
@@ -308,6 +311,7 @@ impl Default for Config {
             frontmatter: FrontmatterConfig::default(),
             tex_export: TexExportConfig::default(),
             export: ExportConfig::default(),
+            manuscript: ManuscriptConfig::default(),
             typst_universe: TypstUniverseConfig::default(),
             myth: MythConfig::default(),
             canon: CanonConfig::default(),
@@ -1931,6 +1935,19 @@ pub struct EditorConfig {
     /// `echo-repetition` doctor scan.
     #[serde(default)]
     pub echo_overlay: bool,
+
+    /// 3.27 RS-M — mark a paragraph's lines in the line-number gutter with
+    /// the findings anchored to it (research drift, stale citations,
+    /// retracted sources, continuity, conlang forms, sourcing, …), the most
+    /// severe first: Typst error → contradiction → warning → info. The mark
+    /// is the row kind's glyph; `Ctrl+V !` opens the row on the cursor line.
+    /// `false` keeps the gutter to Typst diagnostics only. Default `true`.
+    #[serde(default = "default_gutter_marks")]
+    pub gutter_marks: bool,
+}
+
+fn default_gutter_marks() -> bool {
+    true
 }
 
 fn default_warn_uncommitted_on_exit() -> bool {
@@ -3158,6 +3175,7 @@ impl Default for EditorConfig {
             disk_warn_mb: default_disk_warn_mb(),
             warn_uncommitted_on_exit: default_warn_uncommitted_on_exit(),
             echo_overlay: false,
+            gutter_marks: default_gutter_marks(),
         }
     }
 }
@@ -3859,8 +3877,10 @@ pub struct SourcesConfig {
     /// `.bib`. `false`: only the `Sources/<BookTitle>` chapter for the assembled
     /// book (per-book scoping).
     pub all: bool,
-    /// Typst bibliography style name (`ieee`, `apa`, `chicago-author-date`,
-    /// `mla`, …).
+    /// Citation style for every format: a built-in style name (`ieee`, `apa`,
+    /// `chicago-author-date`, `mla`, …) or a path to a `.csl` file. Typst uses
+    /// it for `#bibliography(…)`; since 3.27 (RS-K) the HTML site, the EPUB
+    /// and rendered Markdown format with the same style.
     pub bibliography_style: String,
     /// `true` (default): the assembler appends `#bibliography(...)` after
     /// `#wrap_book(...)`. `false`: place it manually (e.g. in `globals.typ`).
@@ -3873,6 +3893,10 @@ pub struct SourcesConfig {
     /// lexicon term used in the book — its original-language form, senses, and the
     /// chapters that use it) after the Index Locorum. Off by default.
     pub index_verborum: bool,
+    /// 3.27 RS-I — `true`: Index Verborum also lists the conlang headwords the
+    /// prose uses (inside `#lang` spans), under the language's name. Off by
+    /// default; works with `index_verborum` off too.
+    pub index_verborum_conlang: bool,
     /// LEXICON — `true`: the assembler emits a **Glossary** chapter (every defined
     /// term, alphabetical — a lexicon term shows its original-language form and its
     /// distinct senses; an ordinary term shows its definition). Off by default.
@@ -3907,6 +3931,7 @@ impl Default for SourcesConfig {
             auto_bibliography: true,
             index_locorum: false,
             index_verborum: false,
+            index_verborum_conlang: false,
             glossary: false,
             ref_schemes: std::collections::BTreeMap::new(),
         }
@@ -4222,11 +4247,70 @@ pub struct ExportConfig {
     /// Drop notes whose fact has no Sources entry and mark a link whose
     /// paragraph changed after citing `(stale)`. `--strict-citations` on the CLI.
     pub strict_citations: bool,
+    /// 3.27 RS-K — Markdown export settings.
+    pub markdown: MarkdownExportConfig,
+    /// 3.27 RS-H / RS-I — how the conlang travels with the book.
+    pub conlang: ConlangExportConfig,
 }
 
 impl Default for ExportConfig {
     fn default() -> Self {
-        Self { citations: "off".into(), strict_citations: false }
+        Self {
+            citations: "off".into(),
+            strict_citations: false,
+            markdown: MarkdownExportConfig::default(),
+            conlang: ConlangExportConfig::default(),
+        }
+    }
+}
+
+/// 3.27 RS-H / RS-I — `export.conlang`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConlangExportConfig {
+    /// RS-H — the first use of a conlang word in a chapter: `footnote`
+    /// (default: gloss, `[surface]` pronunciation, root and cell), `gloss`
+    /// (a short gloss in parentheses) or `none`.
+    pub first_use: String,
+    /// RS-I — the Language appendix: `used` (default: the headwords the prose
+    /// uses), `full` (the whole dictionary) or `off`.
+    pub appendix: String,
+}
+
+impl Default for ConlangExportConfig {
+    fn default() -> Self {
+        Self { first_use: "footnote".into(), appendix: "used".into() }
+    }
+}
+
+/// 3.27 RS-K — how the Markdown export writes `@key` cites.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MarkdownExportConfig {
+    /// `pandoc` (default): `[@key]` / `[@key, locus]`, for pandoc's citeproc.
+    /// `rendered`: formatted citations in `sources.bibliography_style` and a
+    /// closing bibliography, for Markdown read as is.
+    pub citations: String,
+}
+
+impl Default for MarkdownExportConfig {
+    fn default() -> Self {
+        Self { citations: "pandoc".into() }
+    }
+}
+
+/// 3.27 RS-G — submission-manuscript settings.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ManuscriptConfig {
+    /// How a `#lang("…")[…]` conlang span reads in the manuscript: `italic`
+    /// (default — the Shunn convention for foreign words) or `plain`.
+    pub conlang: String,
+}
+
+impl Default for ManuscriptConfig {
+    fn default() -> Self {
+        Self { conlang: "italic".into() }
     }
 }
 
@@ -4797,11 +4881,14 @@ pub struct DocsIndexConfig {
     pub from_glossary: bool,
     /// Extra index terms (names, topics) beyond the Glossary.
     pub terms: Vec<String>,
+    /// 3.27 RS-I — add the conlang headwords the prose uses, as
+    /// `<Language> — <headword>`. Off by default.
+    pub conlang: bool,
 }
 
 impl Default for DocsIndexConfig {
     fn default() -> Self {
-        Self { from_glossary: true, terms: Vec::new() }
+        Self { from_glossary: true, terms: Vec::new(), conlang: false }
     }
 }
 
@@ -4821,8 +4908,12 @@ pub struct DocsHtmlConfig {
     pub variables_file: String,
     /// TDOC-4.2 — build the client-side search index (accepted now, wired later).
     pub search: bool,
-    /// TDOC-4.2 — `author-year` | `numeric` (accepted now, wired later).
-    pub citation_style: String,
+    /// Retired in 3.27 (RS-K, D7). The site now formats citations with
+    /// `sources.bibliography_style`, like every other format. When still set,
+    /// `author-year` maps to the CSL style `chicago-author-date` and `numeric`
+    /// to `ieee` for this release, with a note; unset (the default) follows
+    /// `sources.bibliography_style`.
+    pub citation_style: Option<String>,
     /// TDOC-4.3+ — which companion books to fold into the site (accepted now,
     /// wired in later phases).
     pub include: DocsHtmlInclude,
@@ -4836,7 +4927,7 @@ impl Default for DocsHtmlConfig {
             template_dir: "html".into(),
             variables_file: "html.hjson".into(),
             search: true,
-            citation_style: "author-year".into(),
+            citation_style: None,
             include: DocsHtmlInclude::default(),
         }
     }

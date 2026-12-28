@@ -895,6 +895,12 @@ pub enum Action {
     /// empty.
     #[serde(rename = "view.next_diagnostic")]
     ViewNextDiagnostic,
+    /// Ctrl+V ! (3.27 RS-M) — open the gutter mark on the cursor line: the
+    /// Output row behind it is selected (Enter acts on it), a Typst
+    /// diagnostic is read out; on an unmarked line the cursor moves to the
+    /// next marked one.
+    #[serde(rename = "view.open_gutter_mark")]
+    ViewOpenGutterMark,
     /// Ctrl+V Shift+W (1.2.5+) — story view of the current
     /// book: book at the centre, every chapter / subchapter /
     /// paragraph + paragraph links + lexicon mentions on
@@ -1224,6 +1230,7 @@ impl Action {
             Action::TranslateLang3 => "translate → out".into(),
             Action::ViewRenderParagraph => "render ¶".into(),
             Action::ViewNextDiagnostic => "next diag".into(),
+            Action::ViewOpenGutterMark => "gutter mark".into(),
             Action::ViewStoryGraph => "story view".into(),
             Action::ViewStoryGraphParagraph => "story view (¶)".into(),
             Action::ViewEventPicker => "events".into(),
@@ -1619,6 +1626,8 @@ impl Action {
                 "Render the open paragraph in-process and float the PNG preview on top of the editor. Esc closes; S opens a save-as picker for the full-DPI PNG.".into(),
             Action::ViewNextDiagnostic =>
                 "Jump the editor cursor to the next typst diagnostic (parse or semantic) in the open buffer. Wraps around at the end; no-op when there are no diagnostics.".into(),
+            Action::ViewOpenGutterMark =>
+                "Open the gutter mark on the cursor line — the finding anchored there (research drift, retracted source, anachronism, continuity, …) is selected in the Output pane, where Enter acts on it. On an unmarked line the cursor moves to the next marked one.".into(),
             Action::ViewStoryGraph =>
                 "Story view of the current user book — book at the centre, every chapter / subchapter / paragraph + paragraph links + lexicon mentions on concentric rings. Float a PNG on top of the editor; S saves, Esc closes.".into(),
             Action::ViewStoryGraphParagraph =>
@@ -2055,6 +2064,9 @@ impl KeyBindings {
                 entry("Shift+s", Action::ViewShowBreadcrumb, Scope::Any),
                 entry("r", Action::ViewRenderParagraph, Scope::Any),
                 entry("n", Action::ViewNextDiagnostic, Scope::Any),
+                // 3.27 RS-M — Ctrl+V ! opens the gutter mark on the cursor
+                // line (`!` = "what is flagged here"). Verified free in view_sub.
+                entry("!", Action::ViewOpenGutterMark, Scope::Editor),
                 // 1.2.6+: case differentiates view scope. Plain
                 // `w` opens the paragraph mini story view;
                 // Shift+W opens the full book story view.

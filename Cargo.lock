@@ -4079,7 +4079,7 @@ checksum = "a588916bfdfd92e71cacef98a63d9b1f0d74d6599980d11894290e7ddefffcf7"
 
 [[package]]
 name = "inkhaven"
-version = "3.26.0"
+version = "3.27.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -4102,6 +4102,7 @@ dependencies = [
  "fs2",
  "futures-util",
  "genai",
+ "hayagriva",
  "hnsw_rs",
  "humantime",
  "humantime-serde",
@@ -4141,6 +4142,7 @@ dependencies = [
  "skrifa 0.37.0",
  "slug",
  "smysl",
+ "stacker",
  "syn 2.0.119",
  "tar",
  "tempfile",

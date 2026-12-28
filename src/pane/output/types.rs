@@ -135,6 +135,21 @@ pub mod kinds {
     /// first reader (confusion, attention dip, put-down risk, unpaid setup,
     /// scene/sequel arrhythmia, and the LLM first-read). Concern → Warning, else Info.
     pub const LECTOR: &str = "lector";
+    /// 3.27 RS-E — a KEN knowledge break (who knows what, when), from the
+    /// review pass. Rows keep their state by finding key.
+    pub const KNOWLEDGE: &str = "knowledge";
+    /// 3.27 RS-E — a BONDS relationship break, from the review pass.
+    pub const BONDS: &str = "bonds";
+    /// 3.27 RS-E — a CANON ledger finding read against the manuscript (drift,
+    /// soft foundations, commitment forks), from the review pass.
+    pub const CANON: &str = "canon";
+    /// 3.27 RS-M — an `/anachronism` hit or dissolved term, anchored to the
+    /// paragraph that names it. Rows keep their state by finding key.
+    pub const RESEARCH_ANACHRONISM: &str = "research_anachronism";
+    /// 3.27 RS-L — a cited work OpenAlex reports as retracted. One
+    /// Contradiction row per citing paragraph (a typed `@key`, or a cited fact
+    /// sourced from the work); Enter opens the fact card.
+    pub const SOURCE_RETRACTED: &str = "source_retracted";
     /// 3.23 — the config trust boundary: privileged `inkhaven.hjson` keys the
     /// loader ignored because the project is not trusted.
     pub const SECURITY: &str = "security";
@@ -177,6 +192,42 @@ impl Severity {
             Severity::Progress => '↻',
         }
     }
+}
+
+/// The glyph a row kind is drawn with, beside its severity icon in the Output
+/// pane and alone in the editor gutter (3.27 RS-M). `None` for kinds that
+/// have none (the severity icon stands in).
+pub fn kind_glyph(kind: &str) -> Option<char> {
+    Some(match kind {
+        kinds::TIMELINE_ORPHAN_WARNING => '⊘',
+        kinds::TIMELINE_FUZZY_OVERLAP_WARNING => '⧉',
+        kinds::INNER_EDITOR_OBSERVATION => '✎',
+        kinds::HAIKU => '✦',
+        kinds::THEOLOGIAN => '⚖',
+        kinds::MYTH => '⊛',
+        kinds::DOC_VERIFY => '⌨',
+        kinds::SOURCING => '❝',
+        kinds::ARGUMENT => '⇉',
+        kinds::XREF => '⌘',
+        kinds::CONFRONT => '⚔',
+        kinds::LOCUS => '⚑',
+        kinds::RIGOR => '⊬',
+        kinds::ORACLE => '⌥',
+        kinds::POEM => '♪',
+        kinds::CONTINUITY => '⧗',
+        kinds::LECTOR => '❧',
+        kinds::KNOWLEDGE => '⚷',
+        kinds::BONDS => '⚭',
+        kinds::CANON => '◈',
+        kinds::RESEARCH_DRIFT => '≉',
+        kinds::RESEARCH_STALE => '◷',
+        kinds::RESEARCH_UPGRADE => '⇡',
+        kinds::FACTS_BEHIND => '◆',
+        kinds::RESEARCH_ANACHRONISM => '⧖',
+        kinds::SOURCE_RETRACTED => '✗',
+        kinds::CONLANG_FORM => 'ʘ',
+        _ => return None,
+    })
 }
 
 /// How long a message lives (RFC §7.4).

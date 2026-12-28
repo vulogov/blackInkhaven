@@ -20,7 +20,9 @@ pub struct CompanionPage {
 }
 
 /// Build an appendix page for each enabled companion book, in a stable order.
-pub fn build(layout: &ProjectLayout, store: &Store, h: &Hierarchy, cfg: &Config) -> Vec<CompanionPage> {
+/// `book` is the user book the site exports: the Language page lists the
+/// words that book uses, not every book's (audit 3.27 C13).
+pub fn build(layout: &ProjectLayout, store: &Store, h: &Hierarchy, cfg: &Config, book_id: uuid::Uuid) -> Vec<CompanionPage> {
     use crate::store::{
         SYSTEM_TAG_CHARACTERS, SYSTEM_TAG_GLOSSARY, SYSTEM_TAG_LANGUAGES, SYSTEM_TAG_MYTHOLOGY,
         SYSTEM_TAG_NOTES, SYSTEM_TAG_PLACES, SYSTEM_TAG_SOURCES, SYSTEM_TAG_WORLD,
@@ -48,9 +50,9 @@ pub fn build(layout: &ProjectLayout, store: &Store, h: &Hierarchy, cfg: &Config)
             continue;
         };
         let content = if *tag == SYSTEM_TAG_SOURCES {
-            render_sources(layout, h, book.id, &cfg.docs.html.citation_style)
+            render_sources(layout, h, book.id, cfg)
         } else if *tag == SYSTEM_TAG_LANGUAGES {
-            render_language(store, h, book.id)
+            render_language(store, h, book.id, cfg, book_id)
         } else if *tag == SYSTEM_TAG_WORLD {
             render_world(layout, h, book.id)
         } else {
@@ -111,7 +113,7 @@ fn render_generic(layout: &ProjectLayout, h: &Hierarchy, book_id: uuid::Uuid, ti
 
 /// TDOC-4.4 — the Language book: a sortable/filterable lexicon table per invented
 /// language, plus any grammar / sample prose. Returns `""` when nothing is defined.
-fn render_language(store: &Store, h: &Hierarchy, lang_root_id: uuid::Uuid) -> String {
+fn render_language(store: &Store, h: &Hierarchy, lang_root_id: uuid::Uuid, cfg: &Config, user_book: uuid::Uuid) -> String {
     use crate::cli::language::{
         load_dictionary, load_expressions, load_grammar_spec, load_morphology, load_phonology,
         load_samples,
@@ -122,14 +124,18 @@ fn render_language(store: &Store, h: &Hierarchy, lang_root_id: uuid::Uuid) -> St
 
     let mut body = String::new();
     let mut any_table = false;
+    // 3.27 RS-I — `export.conlang.appendix`: the words the prose uses
+    // (default), the whole dictionary, or no word table at all; with an IPA
+    // column and `lang` on the headword cells.
+    let appendix = crate::conlang::appendix::for_store(cfg, store, h, Some(user_book));
     for lang in h
         .children_of(Some(lang_root_id))
         .into_iter()
         .filter(|n| n.kind == NodeKind::Book)
     {
         let entries = load_dictionary(store, h, lang).unwrap_or_default();
-        if !entries.is_empty() {
-            body.push_str(&lexicon_table(&lang.title, &entries));
+        if let Some(app) = appendix.iter().find(|a| a.info.name == lang.title) {
+            body.push_str(&crate::conlang::appendix::render_html(std::slice::from_ref(app), false, true));
             any_table = true;
         }
 
@@ -187,39 +193,6 @@ fn render_language(store: &Store, h: &Hierarchy, lang_root_id: uuid::Uuid) -> St
         body.push_str(LEXICON_SCRIPT);
     }
     format!("<h1>Language</h1>\n{body}")
-}
-
-/// A sortable, filterable HTML table for one language's dictionary.
-fn lexicon_table(lang: &str, entries: &[crate::language_entry::DictionaryEntry]) -> String {
-    let mut s = format!(
-        "<h2 id=\"{}\">{} — Dictionary</h2>\n<p class=\"lexicon-count\">{} entries · click a column to sort, type to filter</p>\n",
-        slugify(&format!("{lang}-dictionary")),
-        escape_html(lang),
-        entries.len()
-    );
-    s.push_str("<input type=\"search\" class=\"lexicon-filter\" placeholder=\"Filter the dictionary…\" aria-label=\"Filter dictionary\">\n");
-    s.push_str("<table class=\"lexicon\"><thead><tr>");
-    for head in ["Word", "Part of speech", "Meaning", "Registers", "Domain", "Era", "Etymology"] {
-        s.push_str(&format!("<th>{head}</th>"));
-    }
-    s.push_str("</tr></thead><tbody>\n");
-    for e in entries {
-        s.push_str("<tr>");
-        s.push_str(&td(&e.word));
-        s.push_str(&td(&e.pos));
-        s.push_str(&td(&e.translation));
-        s.push_str(&td(&e.registers.join(", ")));
-        s.push_str(&td(&e.domain.join(", ")));
-        s.push_str(&td(e.era.as_deref().unwrap_or("")));
-        s.push_str(&td(e.etymology.as_deref().unwrap_or("")));
-        s.push_str("</tr>\n");
-    }
-    s.push_str("</tbody></table>\n");
-    s
-}
-
-fn td(text: &str) -> String {
-    format!("<td>{}</td>", escape_html(text))
 }
 
 /// Self-contained (inline) vanilla-JS: click a header to sort, type in the filter
@@ -343,8 +316,10 @@ fn scalar_text(v: &serde_json::Value) -> String {
     }
 }
 
-/// Sources → a formatted, author-sorted bibliography.
-fn render_sources(layout: &ProjectLayout, h: &Hierarchy, book_id: uuid::Uuid, style: &str) -> String {
+/// Sources → the whole reference list. 3.27 RS-K — formatted by hayagriva in
+/// `sources.bibliography_style`, like the cited bibliography; the 3.25
+/// formatter remains only as the fallback when the style cannot be loaded.
+fn render_sources(layout: &ProjectLayout, h: &Hierarchy, book_id: uuid::Uuid, cfg: &Config) -> String {
     let mut entries: Vec<crate::sources::BibEntry> = Vec::new();
     for id in h.collect_subtree(book_id) {
         let Some(n) = h.get(id) else { continue };
@@ -359,9 +334,16 @@ fn render_sources(layout: &ProjectLayout, h: &Hierarchy, book_id: uuid::Uuid, st
     if entries.is_empty() {
         return String::new();
     }
+    let (spec, _) = crate::export::csl::style_spec(cfg);
+    if let Ok(style) = crate::export::csl::load_style(&spec, &layout.root) {
+        let (f, _) = crate::export::csl::Formatter::new(style, &entries, &cfg.language);
+        let items = f.render(&[], true).items;
+        if !items.is_empty() {
+            return format!("<h1>Sources</h1>\n{}", super::cites::csl_reference_list(&items));
+        }
+    }
     entries.sort_by(|a, b| a.author.cmp(&b.author).then(a.year.cmp(&b.year)));
-
-    let numeric = style.trim().eq_ignore_ascii_case("numeric");
+    let numeric = spec.trim().eq_ignore_ascii_case(crate::export::csl::LEGACY_NUMERIC);
     let mut out = format!("<h1>Sources</h1>\n<div class=\"bibliography{}\">\n", if numeric { " numeric" } else { "" });
     for (i, e) in entries.iter().enumerate() {
         out.push_str(&format_reference(e, numeric.then_some(i + 1)));
@@ -373,7 +355,7 @@ fn render_sources(layout: &ProjectLayout, h: &Hierarchy, book_id: uuid::Uuid, st
 /// Format one reference. `number = Some(n)` selects a numbered (Vancouver-ish)
 /// style; `None` selects author-year.
 pub(super) fn format_reference(e: &crate::sources::BibEntry, number: Option<usize>) -> String {
-    let mut s = format!("<p class=\"ref\" id=\"{}\">", escape_html(&e.key));
+    let mut s = format!("<p class=\"ref\" id=\"{}\">", escape_html(&super::cites::anchor_id(&e.key)));
     if let Some(n) = number {
         s.push_str(&format!("<span class=\"ref-num\">[{n}]</span> "));
     }
@@ -398,7 +380,11 @@ pub(super) fn format_reference(e: &crate::sources::BibEntry, number: Option<usiz
         s.push_str(&format!("{}. ", escape_html(&e.year)));
     }
     if let Some(url) = e.url.as_deref().filter(|s| !s.is_empty()) {
-        s.push_str(&format!("<a href=\"{}\">{}</a>", escape_html(url), escape_html(url)));
+        if crate::export::csl::safe_link(url) {
+            s.push_str(&format!("<a href=\"{}\">{}</a>", escape_html(url), escape_html(url)));
+        } else {
+            s.push_str(&escape_html(url));
+        }
     }
     s.push_str("</p>\n");
     s

@@ -913,6 +913,8 @@ impl super::super::App {
             return;
         }
 
+        // 3.27 RS-M — the gutter marks (Typst diagnostics + anchored rows).
+        let gutter = self.gutter_marks_for_open();
         let block = self.current_block();
         let lexicon = &self.lexicon;
         let lex_gen = self.lexicon_generation;
@@ -1209,14 +1211,6 @@ impl super::super::App {
         let lineno_style = Style::default().fg(theme.line_number_fg);
         let current_bg = theme.current_line_bg;
 
-        // 1.2.6+ — set of editor lines (1-based) that carry a
-        // typst diagnostic. Used to paint a red `●` in the
-        // trailing-space slot of the line-number gutter.
-        let diag_lines: std::collections::HashSet<usize> = opened
-            .typst_diagnostics
-            .iter()
-            .map(|d| d.line)
-            .collect();
 
         let mut visible_lines: Vec<Line> = Vec::with_capacity(h);
         let row_end = (opened.scroll_row + h).min(highlighted.len());
@@ -1226,19 +1220,17 @@ impl super::super::App {
             // (which is normally a space). When this row has a
             // diagnostic, the slot turns into a bold red `●`.
             let lineno_text = format!("{:>chars$}", row + 1, chars = lineno_chars);
-            let has_diag = diag_lines.contains(&(row + 1));
+            let mark = gutter.get(&row);
             let mut lineno_span_style = lineno_style;
             if is_current {
                 lineno_span_style = lineno_span_style
                     .bg(current_bg)
                     .add_modifier(Modifier::BOLD);
             }
-            let marker_text = if has_diag { "●" } else { " " };
+            let marker_text = mark.map(|m| m.glyph.to_string()).unwrap_or_else(|| " ".to_string());
             let mut marker_style = Style::default();
-            if has_diag {
-                marker_style = marker_style
-                    .fg(Color::Red)
-                    .add_modifier(Modifier::BOLD);
+            if let Some(m) = mark {
+                marker_style = marker_style.fg(m.color).add_modifier(Modifier::BOLD);
             }
             if is_current {
                 marker_style = marker_style.bg(current_bg);
@@ -1347,6 +1339,8 @@ impl super::super::App {
             return;
         }
 
+        // 3.27 RS-M — the gutter marks (Typst diagnostics + anchored rows).
+        let gutter = self.gutter_marks_for_open();
         let block = self.current_block();
         let lexicon = &self.lexicon;
         let lex_gen = self.lexicon_generation;
@@ -1638,13 +1632,6 @@ impl super::super::App {
         let lineno_style = Style::default().fg(theme.line_number_fg);
         let current_bg = theme.current_line_bg;
 
-        // 1.2.6+ — diagnostic marker set, same shape as the
-        // unwrapped renderer.
-        let diag_lines: std::collections::HashSet<usize> = opened
-            .typst_diagnostics
-            .iter()
-            .map(|d| d.line)
-            .collect();
 
         let mut lines: Vec<Line> = Vec::with_capacity(h);
         // M6 — clamp the scroll origin into range before slicing. A
@@ -1674,14 +1661,11 @@ impl super::super::App {
             // on the first visual row of the source line (so a
             // wrapped line shows the dot once, not on every
             // visual continuation).
-            let has_diag =
-                v.src_col_start == 0 && diag_lines.contains(&(v.src_row + 1));
-            let marker_text = if has_diag { "●" } else { " " };
+            let mark = if v.src_col_start == 0 { gutter.get(&v.src_row) } else { None };
+            let marker_text = mark.map(|m| m.glyph.to_string()).unwrap_or_else(|| " ".to_string());
             let mut marker_style = Style::default();
-            if has_diag {
-                marker_style = marker_style
-                    .fg(Color::Red)
-                    .add_modifier(Modifier::BOLD);
+            if let Some(m) = mark {
+                marker_style = marker_style.fg(m.color).add_modifier(Modifier::BOLD);
             }
             if is_current {
                 marker_style = marker_style.bg(current_bg);
@@ -2132,26 +2116,9 @@ impl super::super::App {
             // TIMELINE-2-INTEGRATION — a kind glyph distinguishes the two
             // timeline-critique findings (orphan ⊘ / fuzzy overlap ⧉) without
             // colliding with the severity icons.
-            let kind_glyph = match m.kind.as_str() {
-                crate::pane::output::kinds::TIMELINE_ORPHAN_WARNING => "⊘ ",
-                crate::pane::output::kinds::TIMELINE_FUZZY_OVERLAP_WARNING => "⧉ ",
-                crate::pane::output::kinds::INNER_EDITOR_OBSERVATION => "✎ ",
-                crate::pane::output::kinds::HAIKU => "✦ ",
-                crate::pane::output::kinds::THEOLOGIAN => "⚖ ",
-                crate::pane::output::kinds::MYTH => "⊛ ",
-                crate::pane::output::kinds::DOC_VERIFY => "⌨ ",
-                crate::pane::output::kinds::SOURCING => "❝ ",
-                crate::pane::output::kinds::ARGUMENT => "⇉ ",
-                crate::pane::output::kinds::XREF => "⌘ ",
-                crate::pane::output::kinds::CONFRONT => "⚔ ",
-                crate::pane::output::kinds::LOCUS => "⚑ ",
-                crate::pane::output::kinds::RIGOR => "⊬ ",
-                crate::pane::output::kinds::ORACLE => "⌥ ",
-                crate::pane::output::kinds::POEM => "♪ ",
-                crate::pane::output::kinds::CONTINUITY => "⧗ ",
-                crate::pane::output::kinds::LECTOR => "❧ ",
-                _ => "",
-            };
+            let kind_glyph = crate::pane::output::kind_glyph(&m.kind)
+                .map(|g| format!("{g} "))
+                .unwrap_or_default();
             lines.push(Line::from(vec![
                 Span::styled(format!("{marker}{icon} "), Style::default().fg(color)),
                 Span::styled(format!("{kind_glyph}{}{timeline}{pin}", m.kind), Style::default().fg(Color::DarkGray)),
@@ -3275,6 +3242,8 @@ impl super::super::App {
         // 1.2.18+ R.3 — reading-time chip (book length
         // + time remaining at editor.reading_wpm).
         spans.extend(self.reading_time_chip_spans());
+        // 3.27 RS-M — the last `research --check` counts, until the next run.
+        spans.extend(self.research_check_chip_spans());
         // 1.3.12 DEEP-1 — background-job spinner chip (persists regardless of
         // what else writes the status line).
         spans.extend(self.bg_job_chip_spans());

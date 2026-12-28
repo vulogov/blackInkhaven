@@ -835,7 +835,7 @@ fn do_dict(vm: &mut VM) -> Result<&mut VM> {
 
 /// `serde_json::Value` → Bund `Value`, the inverse of `value_to_json` — lets any
 /// `Serialize` engine output return as native Bund data (dicts / lists).
-fn json_to_value(j: &serde_json::Value) -> Value {
+pub(crate) fn json_to_value(j: &serde_json::Value) -> Value {
     match j {
         serde_json::Value::Null => Value::nodata(),
         serde_json::Value::Bool(b) => Value::from_bool(*b),

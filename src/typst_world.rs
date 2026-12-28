@@ -55,15 +55,24 @@ impl WorldSettings {
 /// runs the in-process engine with the user's config, and an
 /// `#[ignore]` smoke test elsewhere wants defaults. Caching by
 /// the bool pair avoids re-searching the system for each.
-static FONT_CACHE: OnceLock<Mutex<HashMap<(bool, bool), Arc<LoadedFonts>>>> = OnceLock::new();
+///
+/// 3.27 RS-G — the key also carries the project's built conlang font
+/// directories (`exports/<lang>/fonts/`), so a book whose spans name a script
+/// font finds it without installing it system-wide.
+/// Each directory goes with its modification time, so a font built while the
+/// TUI is open is picked up by the next compile.
+type FontKey = (bool, bool, Vec<(PathBuf, Option<std::time::SystemTime>)>);
+static FONT_CACHE: OnceLock<Mutex<HashMap<FontKey, Arc<LoadedFonts>>>> = OnceLock::new();
 
 struct LoadedFonts {
     book: LazyHash<FontBook>,
     fonts: Vec<typst_kit::fonts::FontSlot>,
 }
 
-fn loaded_fonts(settings: &WorldSettings) -> Arc<LoadedFonts> {
-    let key = (settings.bundle_fonts, settings.use_system_fonts);
+fn loaded_fonts(settings: &WorldSettings, project_root: &Path) -> Arc<LoadedFonts> {
+    let dirs = crate::conlang::span::font_dirs(project_root);
+    let stamped = dirs.iter().map(|d| (d.clone(), std::fs::metadata(d).and_then(|m| m.modified()).ok())).collect();
+    let key = (settings.bundle_fonts, settings.use_system_fonts, stamped);
     let cache = FONT_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     {
         // 1.2.15+ Phase S.5 — recover from a
@@ -86,15 +95,21 @@ fn loaded_fonts(settings: &WorldSettings) -> Arc<LoadedFonts> {
     let mut searcher = typst_kit::fonts::FontSearcher::new();
     searcher.include_system_fonts(settings.use_system_fonts);
     searcher.include_embedded_fonts(settings.bundle_fonts);
-    let kit = searcher.search();
+    let kit = searcher.search_with(&dirs);
     let loaded = Arc::new(LoadedFonts {
         book: LazyHash::new(kit.book),
         fonts: kit.fonts,
     });
-    cache
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .insert(key, loaded.clone());
+    {
+        // One entry per (bundle, system, directory set): a rebuilt font
+        // replaces the stale entry instead of piling up beside it (audit 3.27
+        // P15 — each rebuild in a long session kept a full font set).
+        let mut c = cache.lock().unwrap_or_else(|p| p.into_inner());
+        let dirs_of = |k: &FontKey| k.2.iter().map(|(d, _)| d.clone()).collect::<Vec<_>>();
+        let mine = dirs_of(&key);
+        c.retain(|k, _| !(k.0 == key.0 && k.1 == key.1 && dirs_of(k) == mine));
+        c.insert(key, loaded.clone());
+    }
     loaded
 }
 
@@ -163,7 +178,7 @@ impl InkhavenWorld {
             .to_path_buf();
         let vpath = VirtualPath::new(main_rel);
         let main = FileId::new(None, vpath);
-        let fonts = loaded_fonts(&settings);
+        let fonts = loaded_fonts(&settings, &root);
         Ok(Self {
             root,
             main,
@@ -184,7 +199,7 @@ impl InkhavenWorld {
     /// filesystem.
     pub fn in_memory(root: PathBuf, body: String, settings: WorldSettings) -> Self {
         let main = FileId::new(None, VirtualPath::new("__main__.typ"));
-        let fonts = loaded_fonts(&settings);
+        let fonts = loaded_fonts(&settings, &root);
         Self {
             root,
             main,

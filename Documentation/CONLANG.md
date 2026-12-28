@@ -569,6 +569,38 @@ SPE notation as allophony), declared in a `diachronics` block in the
 The proto's inventory drives segmentation and the rule classes (the changes are
 defined on proto sounds).
 
+**Daughter languages (3.27).**
+
+- `inkhaven language derive-lexicon Eldar --at late_age [--yes]` applies only
+  the rules dated up to that point (a year, a range or an era of the daughter's
+  `Meta/overview`; undated rules always apply), so a daughter can be derived as
+  it stood mid-history. The derived forms are written in the **daughter's**
+  orthography: its default romanization scheme when it declares one, else each
+  phoneme's grapheme in its own inventory (a sound it does not list falls back
+  to the proto's spelling). A proto entry's lexical `stress` carries over when
+  the daughter still has that syllable and declares no stress rule of its own;
+  its `tone` carries when the daughter has a tone system and the word kept its
+  syllable count. Before 3.27 every rule applied regardless of `since`, and the
+  forms came out in the proto's spelling.
+- `inkhaven language new-daughter ProtoEldarin Sindarin [--at <year|era>]
+  [--rule "p > f / _ #"] [--rule "k > h / V _ V@late_age"]` scaffolds the
+  daughter in one step:
+  - the language book with the usual chapters;
+  - a `Meta/overview` whose `family` names the proto (`<proto family> ›
+    <proto>`), with the proto's `eras` copied so `since` and `--at` mean the
+    same years, and a note that it is a daughter;
+  - a `Phonology/inventory` of the sounds the derived lexicon uses (the proto's
+    definitions, new sounds classed vowel or consonant by their IPA);
+  - a `Phonology/diachronics` block naming the proto, with the `--rule`s in
+    order (`rule@since` dates one), or empty;
+  - the derived Dictionary, each entry's etymology naming its proto form.
+
+  With no rules the daughter starts as a copy of the proto's lexicon: add rules
+  to `Phonology/diachronics`, then re-run `derive-lexicon --yes`. A
+  diachronics block that names its proto but has no rules yet is read as the
+  language's history (before 3.27 it was ignored). `family-tree` and
+  `cognates` pick the daughter up unchanged.
+
 - `inkhaven language family-tree` prints the genealogical tree (each language
   under its declared `proto`).
 - `inkhaven language cognates ProtoEldarin --form takap` traces a proto-form's
@@ -898,7 +930,9 @@ inkhaven language export Avesha --format ipa-chart
 - **`xliff`** — XLIFF 1.2 translation memory: each entry is a `trans-unit`
   (working-language *source* → invented-word *target*), loadable into CAT tools
   (OmegaT, memoQ, Weblate). The source language code follows the project working
-  language; the conlang gets a BCP-47 `art-x-<slug>` tag.
+  language; the conlang gets its `iso_code` when that is a valid tag, else the
+  private-use `x-<slug>` — the same tag its prose spans export under (3.27; before
+  3.27 XLIFF wrote `art-x-<slug>`).
 - **`linguex`** — LaTeX using the `linguex` package: bold headword + POS + gloss,
   with any example as a numbered `\ex.` — paste-ready for a paper or grammar sketch.
 - **`ipa-chart`** — Markdown IPA inventory: consonants and vowels grouped, each
@@ -1224,15 +1258,90 @@ case. A span is inline: it may break across lines but not across a blank line.
 
   | Format | What the span becomes |
   | ------ | --------------------- |
-  | Typst / PDF (and the assembled book) | `#text(font: ("Kel Script",), fallback: true, hyphenate: false)[…]` — the writing system's font when the language has glyphs, hyphenation off |
+  | Typst / PDF (and the assembled book) | `#text(font: ("Kel Script",), fallback: true, hyphenate: false)[…]` — the writing system's font when the language has glyphs, hyphenation off; (3.27) plus `lang: "qya"` (and `region:`) when the `iso_code` is a real ISO 639 code |
   | HTML | `<span lang="x-kel" class="conlang" data-language="Kel">…</span>` |
   | EPUB | the same, with `xml:lang` |
+  | Submission manuscript (`inkhaven manuscript`, `docx`) | (3.27) the inner text in italics, the Shunn convention for foreign words; `manuscript.conlang: "plain"` keeps it roman |
   | Markdown | the markup as written |
   | TeX, plain text, audiobook | the inner text |
 
   The `lang` value is the `iso_code` when it is a well-formed tag, else the
   private-use `x-<name>`, so screen readers switch voice and the browser does
-  not hyphenate the conlang as English.
+  not hyphenate the conlang as English. The XLIFF export uses the same tag
+  (3.27; it used to write `art-x-<name>`).
+
+  Before 3.27 the manuscript printed the span markup as literal text
+  (`#lang("kel")[…]`); it now unwraps it.
+- **The script font ships with the book (3.27).** Build the font once with
+  `inkhaven language font-build --language Kel --format ttf`; it lands in
+  `exports/kel/fonts/`. From then on:
+  - **PDF** — the in-process compiler searches every `exports/<lang>/fonts/`
+    (and `exports/fonts/`) folder, and `inkhaven export pdf` passes them to
+    `typst compile --font-path`. No system-wide install.
+  - **HTML** — the fonts of the languages the prose uses are copied into the
+    site's `fonts/`, and `theme.css` gains an `@font-face` and a
+    `span.conlang[data-language="Kel"]` rule.
+  - **EPUB** — the same fonts are packaged under `OEBPS/fonts/`, listed in the
+    OPF manifest and declared in `style.css`.
+
+  The font is found as `<family-slug>.ttf` (or `.otf`) in the language's own
+  folder, then in `exports/fonts/`, else the only font file in the language's
+  folder. A language with no glyphs, or no built font, exports as before.
+- **The gloss and the pronunciation travel with the span (3.27).** The first
+  time a conlang word appears in a chapter, the export adds a note
+  (`export.conlang.first_use`):
+
+  | Value | What the first use gets |
+  | ----- | ----------------------- |
+  | `footnote` (default) | a note with the word, its `[surface]` pronunciation (stress and tone marked), its gloss, and for an inflected form the root and the cell: _sinoi_ [ˈsi.noi] “stone” (sino, PL) |
+  | `gloss` | the gloss in parentheses after the span: katan sino (river stone) |
+  | `none` | nothing (the appendix only) |
+
+  Typst and PDF get a real `#footnote`, the EPUB its popup footnotes. The HTML
+  site has no footnotes, so the note joins the page's numbered Notes section
+  (with the cited facts) behind a superscript marker, and every occurrence of
+  the span carries its gloss as a `title` tooltip. A word is noted once per
+  chapter: the export forgets at each chapter. Words the dictionary does not
+  know get no note. Markdown, TeX, the manuscript and the audiobook get none.
+
+  Two arguments on the span override it:
+
+  ```typst
+  #lang("kel", gloss: "the low river")[katan sino]   // the author's gloss
+  #lang("kel", note: false)[katan]                    // no note here
+  ```
+
+  The author's gloss replaces the dictionary glosses (the pronunciation is still
+  added). Both arguments are optional and the editor, the checks and the gloss
+  card read the span as before.
+- **Interlinear blocks export aligned (3.27).** A `para:igt` paragraph (the
+  `// igt: Kel` line and the ```` ```text ```` block that `Ctrl+B ;` inserts)
+  used to export as a raw monospace block. Now the surface, gloss and `'free'`
+  lines become a Typst grid (the surface line in the language's font, italic,
+  with `lang:` for a real ISO code), an HTML / EPUB `<table class="igt">` with
+  `lang` (and `xml:lang`) on the source row, and stay a plain block in
+  Markdown. Columns are split on whitespace, so keep one word per column.
+- **A Language appendix in every format (3.27).** `export.conlang.appendix`:
+
+  | Value | What it lists |
+  | ----- | ------------- |
+  | `used` (default) | the headwords the prose uses: the words inside `#lang` spans, each inflected form resolved to its root, listed once |
+  | `full` | the whole dictionary |
+  | `off` | no appendix |
+
+  Each row has the headword, the script form (when the language has glyphs, in
+  its font), `/IPA/`, the meaning, the part of speech and the chapter of first
+  use. It closes the assembled Typst book (`language.typ`, after the Glossary),
+  `inkhaven export typst|pdf`, and the EPUB (a last *Language* chapter; a script
+  ships its font). The HTML site's Language page (`docs.html.include.language`)
+  uses the same rows, with an IPA column and `lang` on the headword cells,
+  instead of the whole dictionary.
+  - **Indexes (opt-in).** `sources.index_verborum_conlang: true` adds the used
+    headwords to the Index Verborum, each with the language's name, its gloss
+    and its chapters (it works with `index_verborum` off too).
+    `docs.index.conlang: true` adds them to the back-of-book index (`inkhaven
+    index` and the HTML index page) as `Kel — katan`, so a language's words sort
+    together under its name.
 - **Who speaks what.** A span inside a line of dialogue that the dialogue
   engine attributes to a character with certainty counts toward that
   character's language mix. The ConLang hub (`Ctrl+B X`) and
@@ -1606,7 +1715,8 @@ Every `inkhaven language` subcommand, one line each, generated from the CLI's ow
 - `import` — Import a dictionary from another conlang/linguistics tool
 - `export` — Export a language's content to a portable artefact · `-o`
 - `generate-lexicon` — AI-assisted dictionary generation
-- `derive-lexicon` — Derive a daughter language's lexicon from its proto by applying the daughter's diachronic sound-change chain to every proto dictionary entry
+- `derive-lexicon` — Derive a daughter language's lexicon from its proto by applying the daughter's diachronic sound-change chain to every proto dictionary entry · `--at`
+- `new-daughter` — Scaffold a daughter language of `proto`: the book, a Meta overview pointing at the proto (with its eras), the inventory after the sound-change chain, the diachronics block (empty unless `--rule` is given), then the derived lexicon · `--at`, `--rule`
 - `derive` — Propose derived lexemes for a root: apply the language's derivational rules (agent nouns, diminutives, …) to the root, with allophony, and print the new word + sense + POS for each rule that fires
 - `gaps` — Semantic-gap finder · `--json`
 - `audit` — Audit a language's dictionary for consistency: headwords that break the phonotactics, homophones (entries sharing a surface form), and duplicate meanings (accidental synonyms) · `--json`

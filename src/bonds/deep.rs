@@ -41,6 +41,7 @@ pub(crate) fn run(
     book_name: Option<&str>,
     max_cost: usize,
     force: bool,
+    delta: Option<&crate::revision::DeltaScope>,
 ) -> Result<Vec<BondFinding>, String> {
     let layout = ProjectLayout::new(project);
     layout.require_initialized().map_err(|e| e.to_string())?;
@@ -54,14 +55,34 @@ pub(crate) fn run(
         return Ok(Vec::new());
     }
 
-    let prompt = build_cooling_prompt(&build_ledger(&declared), &group_scenes(&paras));
-    let findings = crate::cli::realworld::slow_llm_call(
+    let ledger = build_ledger(&declared);
+    let scenes = group_scenes(&paras);
+    // 3.27 RS-C — under `--since`, only the changed chapters' scenes are sent;
+    // the ledger stays whole (it is the forward state, computed for free).
+    let (prompt, whole) = match delta {
+        Some(d) => {
+            let view = d.view_book(&h, book);
+            let changed: Vec<_> =
+                scenes.iter().filter(|(at, _, _)| view.chapter_changed(at.chapter_ord)).cloned().collect();
+            if changed.is_empty() {
+                return Ok(Vec::new());
+            }
+            let total = scenes.iter().map(|(at, _, _)| at.chapter_ord).collect::<std::collections::BTreeSet<_>>().len();
+            if crate::pane::output::active().is_none() {
+                eprintln!("bonds-cooling: reading {}", view.chapters(total));
+            }
+            (build_cooling_prompt(&ledger, &changed), Some(build_cooling_prompt(&ledger, &scenes)))
+        }
+        None => (build_cooling_prompt(&ledger, &scenes), None),
+    };
+    let findings = crate::cli::realworld::slow_llm_call_delta(
         project,
         "bonds-cooling",
         COOLING_SYSTEM,
         prompt,
         max_cost,
         force,
+        whole.as_deref(),
     )
     .map_err(|e| e.to_string())?;
 

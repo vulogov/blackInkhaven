@@ -84,6 +84,8 @@ pub(super) enum Command {
     DeadSources,
     /// `/sources` — list each fact's recorded provenance (RESRCH-2.1).
     Sources,
+    /// 3.27 RS-L — `/sources health [--refresh]`: retraction check on OpenAlex.
+    SourcesHealth { refresh: bool },
     /// `/import [path]` — ingest a document as a research source, or list the
     /// imported sources when bare (RESRCH-2 / R2-B).
     Import(Option<String>),
@@ -182,7 +184,7 @@ pub(super) const SPECS: &[CommandSpec] = &[
     CommandSpec { name: "about", summary: "every fact about a character, place or term", usage: "/about <name>" },
     CommandSpec { name: "deadsources", summary: "check web/document sources for link rot", usage: "/deadsources" },
     CommandSpec { name: "whatswrong", summary: "explain a flagged fact (AI)", usage: "/whatswrong [facts/path]" },
-    CommandSpec { name: "sources", summary: "list each fact's provenance", usage: "/sources" },
+    CommandSpec { name: "sources", summary: "list each fact's provenance · health: retracted sources (OpenAlex)", usage: "/sources [health [--refresh]]" },
     CommandSpec { name: "import", summary: "ingest a file / folder / .bib / .json / zotero", usage: "/import [path | zotero [path] [--collection NAME] [--dry-run]]" },
     CommandSpec { name: "forget", summary: "remove an imported source", usage: "/forget <name>" },
     CommandSpec { name: "web", summary: "web search & fetch", usage: "/web [--ingest|--chat] <query>" },
@@ -366,7 +368,12 @@ pub(super) fn parse(input: &str) -> Option<Command> {
         "event" => Command::Event(rest.to_string()),
         "about" => Command::About(rest.to_string()),
         "deadsources" | "deadlinks" => Command::DeadSources,
-        "sources" => Command::Sources,
+        "sources" => match rest.split_whitespace().next() {
+            Some(w) if w.eq_ignore_ascii_case("health") => {
+                Command::SourcesHealth { refresh: rest.split_whitespace().any(|w| w == "--refresh") }
+            }
+            _ => Command::Sources,
+        },
         "import" => Command::Import(if rest.is_empty() { None } else { Some(rest.to_string()) }),
         "forget" => Command::Forget(rest.to_string()),
         "web" => {
@@ -529,6 +536,8 @@ mod tests {
         assert_eq!(parse("/anachronism harbor").unwrap(), Command::Anachronism(Some("harbor".into())));
         assert_eq!(parse("/anachronism harbor --deep --max 2").unwrap(), Command::Anachronism(Some("harbor --deep --max 2".into())));
         assert_eq!(parse("/sources").unwrap(), Command::Sources);
+        assert_eq!(parse("/sources health").unwrap(), Command::SourcesHealth { refresh: false });
+        assert_eq!(parse("/sources health --refresh").unwrap(), Command::SourcesHealth { refresh: true });
         assert_eq!(parse("/import /docs/rome.md").unwrap(), Command::Import(Some("/docs/rome.md".into())));
         assert_eq!(parse("/import").unwrap(), Command::Import(None));
         assert_eq!(parse("/forget rome").unwrap(), Command::Forget("rome".into()));

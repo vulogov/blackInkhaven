@@ -141,7 +141,7 @@ pub fn assemble_book(
 
     // LEXICON: an Index Verborum of the scholarly-lexicon terms used in this book,
     // when enabled. Written as `index_verborum.typ`, `#include`d after the loci.
-    let index_verborum_terms = if cfg.sources.index_verborum {
+    let index_verborum_terms = if cfg.sources.index_verborum || cfg.sources.index_verborum_conlang {
         emit_index_verborum(store, layout, cfg, &hierarchy, book_node, &out_book)?
     } else {
         0
@@ -154,6 +154,10 @@ pub fn assemble_book(
     } else {
         0
     };
+
+    // 3.27 RS-I — the Language appendix (`export.conlang.appendix`), written as
+    // `language.typ` and `#include`d after the Glossary.
+    let language_words = emit_language_appendix(store, cfg, &hierarchy, book_node, &out_book)?;
 
     // REUSE-1: copy reusable snippets to `<out_book>/snippets/` so prose
     // `#include "…/snippets/…"` calls resolve. No-op when no Snippets book.
@@ -188,12 +192,13 @@ pub fn assemble_book(
         index_verborum_terms > 0,
         glossary_terms > 0,
     );
+    let root_body = if language_words > 0 { format!("{root_body}\n#include \"language.typ\"\n") } else { root_body };
     std::fs::write(&root_typ, root_body.as_bytes()).map_err(Error::Io)?;
     done += 1;
     progress(done, total, &PathBuf::from(format!("{}.typ", book_node.slug)));
 
     // 3.26 LP-D — language spans compile in every assembled file.
-    expand_language_spans(store, &hierarchy, &out_book)?;
+    expand_language_spans(store, cfg, &hierarchy, &out_book)?;
 
     Ok(AssemblyReport {
         files_written: done,
@@ -207,8 +212,12 @@ pub fn assemble_book(
 /// builds, so a span compiles where no `lang` definition is in scope (an
 /// `#include`d file sees none). The language table is built only when a span
 /// is found.
-fn expand_language_spans(store: &Store, hierarchy: &Hierarchy, out_book: &Path) -> Result<()> {
-    let mut table: Option<crate::conlang::span::LangTable> = None;
+///
+/// 3.27 RS-H — files are visited in book order, and a conlang word gets its
+/// first-use note (`export.conlang.first_use`) once per chapter (the first
+/// directory under `book/`). `para:igt` blocks become Typst grids.
+fn expand_language_spans(store: &Store, cfg: &Config, hierarchy: &Hierarchy, out_book: &Path) -> Result<()> {
+    let mut files: Vec<std::path::PathBuf> = Vec::new();
     let mut stack = vec![out_book.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
@@ -216,20 +225,33 @@ fn expand_language_spans(store: &Store, hierarchy: &Hierarchy, out_book: &Path) 
             let path = e.path();
             if path.is_dir() {
                 stack.push(path);
-                continue;
+            } else if path.extension().and_then(|x| x.to_str()) == Some("typ") {
+                files.push(path);
             }
-            if path.extension().and_then(|x| x.to_str()) != Some("typ") {
-                continue;
-            }
-            let Ok(body) = std::fs::read_to_string(&path) else { continue };
-            if !body.contains("#lang(") {
-                continue;
-            }
-            let t = table.get_or_insert_with(|| crate::conlang::span::LangTable::load(store, hierarchy));
-            let expanded = crate::conlang::span::expand_for_typst(&body, t);
-            if expanded != body {
-                std::fs::write(&path, expanded.as_bytes()).map_err(Error::Io)?;
-            }
+        }
+    }
+    // `NN-` prefixes give the book's order, compared as numbers per path
+    // component: `fs_name` pads to two digits, so `100-…` sorted before
+    // `11-…` as text (audit 3.27 C15).
+    files.sort_by_cached_key(|p| book_order_key(p));
+    let mut table: Option<crate::conlang::span::LangTable> = None;
+    let mut glosser = crate::conlang::span_notes::Glosser::for_store(cfg, store, hierarchy);
+    let book_dir = out_book.join("book");
+    let mut chapter: Option<std::path::PathBuf> = None;
+    for path in files {
+        let Ok(body) = std::fs::read_to_string(&path) else { continue };
+        if !body.contains("#lang(") && !body.contains("// igt:") {
+            continue;
+        }
+        let this_chapter = path.strip_prefix(&book_dir).ok().and_then(|r| r.components().next()).map(|c| book_dir.join(c));
+        if this_chapter != chapter {
+            glosser.reset();
+            chapter = this_chapter;
+        }
+        let t = table.get_or_insert_with(|| crate::conlang::span::LangTable::load(store, hierarchy));
+        let expanded = crate::conlang::span::expand_for_typst_with(&body, t, Some(&mut glosser));
+        if expanded != body {
+            std::fs::write(&path, expanded.as_bytes()).map_err(Error::Io)?;
         }
     }
     Ok(())
@@ -392,6 +414,21 @@ fn emit_index_locorum(
     Ok(entries.len())
 }
 
+/// 3.27 RS-I — the Language appendix chapter (`export.conlang.appendix`) of
+/// the conlang words this book uses (or the whole dictionary with `full`).
+/// Returns the number of headwords written (0 → no file).
+fn emit_language_appendix(store: &Store, cfg: &Config, hierarchy: &Hierarchy, book_node: &Node, out_book: &Path) -> Result<usize> {
+    let apps = crate::conlang::appendix::for_store(cfg, store, hierarchy, Some(book_node.id));
+    let words: usize = apps.iter().map(|a| a.rows.len()).sum();
+    if words == 0 {
+        return Ok(0);
+    }
+    let heading = crate::export::html::labels::Labels::for_language(&cfg.language).language;
+    let body = crate::conlang::appendix::render_typst(&apps, heading);
+    std::fs::write(out_book.join("language.typ"), body.as_bytes()).map_err(Error::Io)?;
+    Ok(words)
+}
+
 /// LEXICON — harvest the scholarly-lexicon terms used in this book, and write
 /// `<out_book>/index_verborum.typ` (a `= Index Verborum` chapter: each term's
 /// original-language form, senses, and the chapters that use it). Returns the
@@ -405,9 +442,24 @@ fn emit_index_verborum(
     out_book: &Path,
 ) -> Result<usize> {
     use crate::index_verborum::{LexTerm, SenseRow, TermUsage};
-    let mut lex = crate::glossary::glossary_entries_from_store(store, hierarchy, Some(&book_node.slug));
+    let mut lex = if cfg.sources.index_verborum {
+        crate::glossary::glossary_entries_from_store(store, hierarchy, Some(&book_node.slug))
+    } else {
+        Vec::new()
+    };
     lex.retain(|e| e.is_valid() && e.is_lexicon_term());
-    if lex.is_empty() {
+    // 3.27 RS-I — the conlang headwords the prose uses, under their language.
+    let conlang = if cfg.sources.index_verborum_conlang {
+        crate::conlang::appendix::verborum_entries(&crate::conlang::appendix::for_store_mode(
+            crate::conlang::appendix::AppendixMode::Used,
+            store,
+            hierarchy,
+            Some(book_node.id),
+        ))
+    } else {
+        Vec::new()
+    };
+    if lex.is_empty() && conlang.is_empty() {
         return Ok(0);
     }
     let lexicon: Vec<LexTerm> = lex
@@ -469,7 +521,9 @@ fn emit_index_verborum(
         }
     }
 
-    let idx = crate::index_verborum::build(&lexicon, &usages, &sense_usages);
+    let mut idx = crate::index_verborum::build(&lexicon, &usages, &sense_usages);
+    idx.extend(conlang);
+    idx.sort_by(|a, b| a.term.to_lowercase().cmp(&b.term.to_lowercase()));
     if idx.is_empty() {
         return Ok(0);
     }
@@ -1473,6 +1527,20 @@ fn escape_typst_string(s: &str) -> String {
 /// without a stray `$`/`#`/`@`/… breaking the compile or injecting markup. The
 /// canonical content-mode escaper (front matter and the paragraph seed heading
 /// both use it).
+/// Sort key for a book path: each component as (numeric `NN-` prefix, rest).
+fn book_order_key(p: &std::path::Path) -> Vec<(u64, String)> {
+    p.components()
+        .map(|c| {
+            let s = c.as_os_str().to_string_lossy();
+            let digits: String = s.chars().take_while(|ch| ch.is_ascii_digit()).collect();
+            match digits.parse::<u64>() {
+                Ok(n) => (n, s[digits.len()..].to_string()),
+                Err(_) => (u64::MAX, s.into_owned()),
+            }
+        })
+        .collect()
+}
+
 pub(crate) fn escape_typst_content(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -1487,6 +1555,15 @@ pub(crate) fn escape_typst_content(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn book_paths_sort_by_number_not_text() {
+        use std::path::PathBuf;
+        let mut v = vec![PathBuf::from("b/01-a/100-x.typ"), PathBuf::from("b/01-a/11-y.typ"), PathBuf::from("b/01-a/02-z.typ")];
+        v.sort_by_cached_key(|p| super::book_order_key(p));
+        assert_eq!(v[0], PathBuf::from("b/01-a/02-z.typ"));
+        assert_eq!(v[2], PathBuf::from("b/01-a/100-x.typ"));
+    }
 
     #[test]
     fn escape_typst_content_escapes_markup_metachars() {

@@ -20,14 +20,14 @@ pub fn escape_html(s: &str) -> String {
 
 /// A URL-safe slug for heading anchors.
 pub fn slugify(s: &str) -> String {
-    // A cite placeholder (U+E002 n U+E003, see `cites.rs`) is not part of the
+    // A cite placeholder (U+FDD0 n U+FDD1, see `cites.rs`) is not part of the
     // heading's name: its number would change whenever an earlier cite does.
     let mut plain = String::with_capacity(s.len());
     let mut in_cite = false;
     for c in s.chars() {
         match c {
-            '\u{E002}' => in_cite = true,
-            '\u{E003}' => in_cite = false,
+            '\u{FDD0}' => in_cite = true,
+            '\u{FDD1}' => in_cite = false,
             c if !in_cite => plain.push(c),
             _ => {}
         }
@@ -256,9 +256,9 @@ fn stash_math(s: &str, stash: &mut Vec<String>) -> String {
         out.push_str(&rest[..start]);
         let idx = stash.len();
         stash.push(super::math_html::render_inline(&after[..end]));
-        out.push('\u{E000}');
+        out.push('\u{FDD2}');
         out.push_str(&idx.to_string());
-        out.push('\u{E001}');
+        out.push('\u{FDD3}');
         rest = &after[end + 1..];
     }
     out.push_str(rest);
@@ -268,7 +268,7 @@ fn stash_math(s: &str, stash: &mut Vec<String>) -> String {
 fn restore_math(s: &str, stash: &[String]) -> String {
     let mut out = s.to_string();
     for (i, m) in stash.iter().enumerate() {
-        out = out.replace(&format!("\u{E000}{i}\u{E001}"), m);
+        out = out.replace(&format!("\u{FDD2}{i}\u{FDD3}"), m);
     }
     out
 }

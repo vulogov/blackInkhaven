@@ -130,11 +130,10 @@ impl App {
                 return;
             }
         };
-        if cited.is_empty() {
-            self.status = "no facts behind this paragraph — Ctrl+V @ then Tab to cite one".into();
-            return;
-        }
         let prov = crate::research::provenance::Provenance::load(&self.layout);
+        let cited_ids: std::collections::HashSet<Uuid> = cited.iter().map(|c| c.fact).collect();
+        // 3.27 RS-M — the papers already shown through a cited fact.
+        let mut papers_seen: Vec<(Option<String>, Option<String>)> = Vec::new();
         let mut entries = Vec::with_capacity(cited.len());
         for c in &cited {
             let node = self.hierarchy.get(c.fact);
@@ -145,6 +144,15 @@ impl App {
             let rec = prov.for_node(&c.fact.to_string());
             let provenance = rec.map(|r| r.summary()).unwrap_or_else(|| "manual (typed in the Facts book)".to_string());
             let source_key = rec.and_then(|r| ms::source_key_for_detail(&self.store, &self.hierarchy, &r.detail));
+            let paper = rec.and_then(|r| ms::source_matchers(&r.detail));
+            let paper_claims = match &paper {
+                Some(p) => {
+                    let claims = crate::research::claims::claims_of_paper(&prov, &self.store, &self.layout, &self.hierarchy, p, &cited_ids);
+                    papers_seen.push(p.clone());
+                    claims.into_iter().map(|(_, l)| l).collect()
+                }
+                None => Vec::new(),
+            };
             entries.push(FactCardEntry {
                 fact: c.fact,
                 path,
@@ -153,7 +161,49 @@ impl App {
                 source_key,
                 via: c.via.clone(),
                 stale_since: c.stale_since.clone(),
+                paper_claims,
+                typed_only: false,
             });
+        }
+        // 3.27 RS-M — a paper cited by a typed `@key` whose claims `/claims`
+        // read: listed too, so the sentence can be read against the paper.
+        let text = self
+            .hierarchy
+            .get(paragraph)
+            .and_then(|n| ms::paragraph_text(&self.store, &self.layout, n))
+            .unwrap_or_default();
+        let keys = crate::sources::extract_cite_keys(&text);
+        if !keys.is_empty() {
+            let bib = crate::export::bundle::collect_bib_entries(&self.layout, &self.hierarchy);
+            for key in keys {
+                let Some(e) = bib.iter().find(|e| e.key == key) else { continue };
+                let Some(doi) = e.doi.as_deref().map(crate::research::health::norm_doi).filter(|d| !d.is_empty()) else {
+                    continue;
+                };
+                let p = (Some(doi.clone()), None);
+                if papers_seen.contains(&p) {
+                    continue;
+                }
+                let claims = crate::research::claims::claims_of_paper(&prov, &self.store, &self.layout, &self.hierarchy, &p, &cited_ids);
+                let Some((first, _)) = claims.first().cloned() else { continue };
+                papers_seen.push(p);
+                let year = if e.year.is_empty() { String::new() } else { format!(" ({})", e.year) };
+                entries.push(FactCardEntry {
+                    fact: first,
+                    path: format!("@{key}"),
+                    body: format!("{}{year}\n\nCited by a typed `@{key}`. `/claims` read {} claim(s) from it — Enter opens the first.", e.title, claims.len()),
+                    provenance: format!("typed @key · doi:{doi}"),
+                    source_key: Some(key.clone()),
+                    via: "@key".into(),
+                    stale_since: None,
+                    paper_claims: claims.into_iter().map(|(_, l)| l).collect(),
+                    typed_only: true,
+                });
+            }
+        }
+        if entries.is_empty() {
+            self.status = "no facts behind this paragraph — Ctrl+V @ then Tab to cite one".into();
+            return;
         }
         let index = select.and_then(|f| entries.iter().position(|e| e.fact == f)).unwrap_or(0);
         let n = entries.len();
@@ -183,6 +233,14 @@ impl App {
             Modal::FactCard { entries, .. } => entries.get(index).map(|e| (e.fact, e.path.clone(), e.via.clone())),
             _ => None,
         };
+        let typed_only = match &self.modal {
+            Modal::FactCard { entries, .. } => entries.get(index).is_some_and(|e| e.typed_only),
+            _ => false,
+        };
+        if typed_only && matches!(key.code, KeyCode::Char('r') | KeyCode::Char('u')) {
+            self.status = "a typed @key — no fact link to re-cite or uncite".into();
+            return;
+        }
         match key.code {
             KeyCode::Esc => {
                 self.modal = Modal::None;

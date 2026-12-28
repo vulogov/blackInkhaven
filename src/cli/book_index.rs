@@ -31,14 +31,26 @@ pub fn run(project: &Path, book_name: Option<&str>, format: &str, out: Option<&P
         }
     }
     terms.extend(cfg.docs.index.terms.iter().cloned());
-    if terms.is_empty() {
+    // 3.27 RS-I — `docs.index.conlang`: the conlang headwords the prose uses.
+    let conlang = if cfg.docs.index.conlang {
+        let only = match book_name {
+            Some(_) => Some(super::resolve_user_book(&h, book_name, "index").map_err(Error::Store)?.id),
+            None => None,
+        };
+        let apps = crate::conlang::appendix::for_store_mode(crate::conlang::appendix::AppendixMode::Used, &store, &h, only);
+        crate::conlang::appendix::index_entries(&apps, &|c| c.to_string())
+    } else {
+        Vec::new()
+    };
+    if terms.is_empty() && conlang.is_empty() {
         return Err(Error::Config(
             "index: no terms to index — add Glossary entries or list them in `docs.index.terms`".into(),
         ));
     }
 
     let units = gather_units(&layout, &h, book_name)?;
-    let entries = book_index::build(&terms, &see_refs, &units);
+    let mut entries = book_index::build(&terms, &see_refs, &units);
+    crate::conlang::appendix::merge_index(&mut entries, conlang);
 
     let rendered = match format.to_ascii_lowercase().as_str() {
         "md" | "markdown" => render_md(&entries),
@@ -92,14 +104,45 @@ fn gather_units(layout: &ProjectLayout, h: &Hierarchy, book_name: Option<&str>) 
     Ok(units)
 }
 
+/// Terms, cross-references and chapter titles are project data (conlang
+/// headwords from a cloned project among them): escaped before they meet
+/// the markup (audit 3.27 S4 — `x* #read("/etc/hosts") *` ran as Typst).
+fn esc_typst(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if matches!(c, '#' | '*' | '_' | '`' | '$' | '@' | '<' | '>' | '\\' | '[' | ']' | '/' | '~' | '=' | '-' | '+') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn esc_md(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '&' => out.push_str("&amp;"),
+            '*' | '_' | '`' | '[' | ']' | '\\' | '#' | '|' => {
+                out.push('\\');
+                out.push(c);
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 fn render_md(entries: &[IndexEntry]) -> String {
     let mut s = String::from("# Index\n\n");
     for e in entries {
         match &e.see {
-            Some(canonical) => s.push_str(&format!("**{}** — *see* {}\n\n", e.term, canonical)),
+            Some(canonical) => s.push_str(&format!("**{}** — *see* {}\n\n", esc_md(&e.term), esc_md(canonical))),
             None => {
-                let locs: Vec<&str> = e.locations.iter().map(|l| l.chapter.as_str()).collect();
-                s.push_str(&format!("**{}** — {}\n\n", e.term, locs.join(", ")));
+                let locs: Vec<String> = e.locations.iter().map(|l| esc_md(&l.chapter)).collect();
+                s.push_str(&format!("**{}** — {}\n\n", esc_md(&e.term), locs.join(", ")));
             }
         }
     }
@@ -110,10 +153,10 @@ fn render_typst(entries: &[IndexEntry]) -> String {
     let mut s = String::from("= Index\n\n");
     for e in entries {
         match &e.see {
-            Some(canonical) => s.push_str(&format!("*{}* — _see_ {}\n\n", e.term, canonical)),
+            Some(canonical) => s.push_str(&format!("*{}* — _see_ {}\n\n", esc_typst(&e.term), esc_typst(canonical))),
             None => {
-                let locs: Vec<String> = e.locations.iter().map(|l| l.chapter.clone()).collect();
-                s.push_str(&format!("*{}* — {}\n\n", e.term, locs.join(", ")));
+                let locs: Vec<String> = e.locations.iter().map(|l| esc_typst(&l.chapter)).collect();
+                s.push_str(&format!("*{}* — {}\n\n", esc_typst(&e.term), locs.join(", ")));
             }
         }
     }
@@ -135,4 +178,16 @@ fn render_json(entries: &[IndexEntry]) -> String {
         .collect();
     serde_json::to_string_pretty(&serde_json::json!({ "index": arr, "count": entries.len() }))
         .unwrap_or_else(|_| "{}".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn index_terms_cannot_inject_markup() {
+        let t = esc_typst("x* #read(\"/etc/hosts\") *");
+        assert!(!t.contains(" #") && t.contains("\\#") && t.contains("\\*"), "{t}");
+        assert_eq!(esc_md("<b>*x*</b>"), "&lt;b&gt;\\*x\\*&lt;/b&gt;");
+    }
 }

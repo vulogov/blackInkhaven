@@ -5623,12 +5623,12 @@ impl super::super::App {
     ) {
         use crate::editorial::Severity;
         use ratatui::style::Color;
-        let Modal::EditorialPass { findings, cursor, filter, kind_filter, .. } = &self.modal else {
+        let Modal::EditorialPass { findings, cursor, filter, kind_filter, extra, .. } = &self.modal else {
             return;
         };
         let kind_filter = *kind_filter;
         let keep = |fnd: &&crate::editorial::EditorialFinding| {
-            crate::editorial::matches_view(fnd, filter.as_deref(), kind_filter)
+            crate::editorial::matches_pass(fnd, filter.as_deref(), kind_filter, extra)
         };
         let shown: Vec<&crate::editorial::EditorialFinding> = findings.iter().filter(keep).collect();
         let (mut ne, mut nw, mut ni) = (0usize, 0usize, 0usize);
@@ -5650,12 +5650,16 @@ impl super::super::App {
         let filt = {
             let cat = filter.as_deref().map(|c| format!(" · {c}")).unwrap_or_default();
             let kind = kind_filter.map(|k| format!(" · {}{}", k.glyph(), k.label())).unwrap_or_default();
-            format!("{cat}{kind}")
+            let inbox = extra.describe();
+            let inbox = if inbox.is_empty() { String::new() } else { format!(" · {inbox}") };
+            format!("{cat}{kind}{inbox}")
         };
+        let new_n = shown.iter().filter(|f| f.id.new).count();
+        let new_note = if new_n > 0 { format!(" · {new_n} new") } else { String::new() };
         let block = Block::default()
             .borders(Borders::ALL)
             .title(format!(
-                " Editorial Pass · {} finding(s){filt} · {ne}✗ {nw}⚠ {ni}· ",
+                " Editorial Pass · {} finding(s){filt}{new_note} · {ne}✗ {nw}⚠ {ni}· ",
                 shown.len()
             ))
             .border_style(Style::default().fg(self.theme.modal_border).add_modifier(Modifier::BOLD))
@@ -5701,13 +5705,25 @@ impl super::super::App {
                 _ if fnd.location.paragraph.is_some() => '→',
                 _ => ' ',
             };
+            // 3.27 RS-E — the new badge, and the triage state when judged
+            // findings are shown (or a judgement lapsed: `returned`).
+            let mut badge = String::new();
+            if fnd.id.new {
+                badge.push_str("● new ");
+            }
+            match (&fnd.id.canon, fnd.id.triage) {
+                // 3.27 RS-F — the CANON decision replaces the bare state.
+                (Some(c), _) => badge.push_str(&format!("[{c}] ")),
+                (None, Some(t)) => badge.push_str(&format!("[{t}] ")),
+                (None, None) => {}
+            }
             let row = format!(
-                "{} {} {:<10} {:<12} {}",
+                "{} {} {:<10} {:<12} {badge}{}",
                 fnd.severity.icon(),
                 mark,
                 truncate_to(&fnd.category, 10),
                 truncate_to(&fnd.location.label(), 12),
-                truncate_to(&fnd.message, msg_w),
+                truncate_to(&fnd.message, msg_w.saturating_sub(badge.chars().count())),
             );
             let line = Line::from(Span::styled(row, Style::default().fg(color)));
             lines.push(if i == cur {
@@ -5738,7 +5754,7 @@ impl super::super::App {
         }
         f.render_widget(
             Paragraph::new(Line::from(Span::styled(
-                " ↑↓ · [ ] category · r kind (✎⇄✉) · ⏎ jump · f act · F fix-all · s skip · d defer · Esc ",
+                " ⏎ jump · f act · F fix-all · d dismiss · i intended · z snooze · u reopen · s skip · [ ] category · r kind · g reader · c chapter · n new · J judged · Esc ",
                 Style::default().add_modifier(Modifier::DIM),
             ))),
             footer_rect,
@@ -7085,7 +7101,7 @@ impl super::super::App {
         f.render_widget(Paragraph::new(lines), body_rect);
 
         let footer = Rect { x: inner.x, y: inner.y + inner.height.saturating_sub(1), width: inner.width, height: 1 };
-        let footer_text = dashboard_footer("Enter open the reader", start, list_h, rows.len());
+        let footer_text = dashboard_footer("Enter open the reader · p its findings", start, list_h, rows.len());
         f.render_widget(
             Paragraph::new(Line::from(Span::styled(footer_text, dim))),
             footer,
@@ -7135,6 +7151,59 @@ impl super::super::App {
                 " the AI applies YOUR decision · Enter reconcile · Esc cancel",
                 dim,
             ))),
+            footer,
+        );
+    }
+
+    /// 3.27 RS-F — the CANON decision offered after marking a finding intended.
+    pub(in crate::tui::app) fn draw_canon_offer_modal(&self, f: &mut ratatui::Frame, area: Rect) {
+        let Modal::CanonOffer { finding, gist, kind, level, .. } = &self.modal else {
+            return;
+        };
+        let width = area.width.saturating_sub(6).clamp(52, 92);
+        let height = 13u16.min(area.height.saturating_sub(2));
+        let x = area.x + (area.width.saturating_sub(width)) / 2;
+        let y = area.y + (area.height.saturating_sub(height)) / 2;
+        let rect = Rect { x, y, width, height }.intersection(area);
+        f.render_widget(ratatui::widgets::Clear, rect);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .title(" Intended — record a CANON decision? ")
+            .border_style(Style::default().fg(self.theme.modal_border).add_modifier(Modifier::BOLD))
+            .style(Style::default().bg(self.theme.modal_bg).fg(self.theme.modal_fg));
+        let inner = block.inner(rect);
+        f.render_widget(block, rect);
+        let dim = Style::default().add_modifier(Modifier::DIM);
+        let head = Style::default().fg(self.theme.modal_border).add_modifier(Modifier::BOLD);
+        let w = inner.width.saturating_sub(4) as usize;
+        let suppress = matches!(level, smysl::Commitment::Committed | smysl::Commitment::Canonical);
+        let lines: Vec<Line> = vec![
+            Line::from(Span::styled(truncate_to(&format!("{} · {}", finding.category, finding.message), w + 2), dim)),
+            Line::from(""),
+            Line::from(Span::styled("The decision (what the author meant):", head)),
+            // The tail, where typing happens (audit 3.27 C25: the head was
+            // shown and edits landed out of sight).
+            Line::from(vec![
+                Span::styled(if gist.chars().count() > w { "…" } else { "› " }, head),
+                Span::raw(gist.chars().skip(gist.chars().count().saturating_sub(w)).collect::<String>()),
+                Span::styled("▏", head),
+            ]),
+            Line::from(""),
+            Line::from(vec![Span::styled("kind   ", dim), Span::raw(kind.schema_str().trim_start_matches("x.narrative/").to_string())]),
+            Line::from(vec![
+                Span::styled("level  ", dim),
+                Span::raw(level.to_string()),
+                Span::styled(
+                    if suppress { "  — the readers stop reporting it" } else { "  — the finding stays, annotated" },
+                    dim,
+                ),
+            ]),
+        ];
+        let body = Rect { x: inner.x, y: inner.y, width: inner.width, height: inner.height.saturating_sub(1) };
+        f.render_widget(Paragraph::new(lines), body);
+        let footer = Rect { x: inner.x, y: inner.y + inner.height.saturating_sub(1), width: inner.width, height: 1 };
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(" type to edit · Tab kind · ↑↓ level · Enter record · Esc skip", dim))),
             footer,
         );
     }
@@ -7754,10 +7823,22 @@ impl super::super::App {
                     ),
                 ]));
             }
+            None if entry.typed_only => {}
             None => lines.push(Line::from(vec![
                 Span::styled("link        ", dim),
                 Span::styled("in step with the paragraph", Style::default().fg(Color::Green)),
             ])),
+        }
+        // 3.27 RS-M — what the cited paper says, as `/claims` read it.
+        if !entry.paper_claims.is_empty() {
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                format!("the paper's claims ({}) — does the sentence say what the paper says?", entry.paper_claims.len()),
+                Style::default().fg(Color::Cyan),
+            )));
+            for c in &entry.paper_claims {
+                lines.push(Line::from(vec![Span::styled("  · ", dim), Span::raw(c.clone())]));
+            }
         }
 
         let body_h = inner.height.saturating_sub(1) as usize;

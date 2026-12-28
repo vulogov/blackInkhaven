@@ -27,43 +27,40 @@ one HJSON line away.
 
 ![Inkhaven screenshot](screen.png)
 
-## Latest release · 3.26.0 — The Language Lives in the Prose
+## Latest release · 3.27.0 — What Changed, and What Ships
 
-3.26.0 brings a constructed language into the prose itself, not just the
-lexicon beside it. No new dependency; minimum Rust 1.89:
+3.27.0 makes revision a first-class workflow and sends the constructed
+language and the research out with the book. Minimum Rust 1.89:
 
-- **Rules in features**: sound changes and allophony accept feature
-  matrices, sets, optional and repeated groups and syllable / morpheme
-  boundaries. `language rules` reports which rules feed, bleed or never
-  fire.
-- **The gloss card** (`Ctrl+B ;`): the word under the cursor with its
-  readings, pronunciation, script and paradigm. A selection becomes an
-  interlinear gloss.
-- **Impossible inflections are flagged** on save, in review and by
-  `language scan-manuscript`, with the nearest valid form.
-- **`#lang("kel")[…]` spans**: a passage is checked, glossed, typed in its
-  script (`Ctrl+B '`), exported with its font and `lang` attribute, and
-  counted in each character's language mix.
-- **Linguistic anachronism**: dated rules, eras and attestations;
-  `language at <year>` shows the language then, and
-  `/anachronism --language` flags words used before their time.
-- **The Inner Linguist checks itself**: grounded on the language's
-  structure, every form it proposes is checked and one repair turn fixes
-  the invalid ones.
-- **Real prosody and morphology**: secondary stress and weight, tone
-  mapped across the word, root-and-pattern morphology, word classes and
-  an analyser that guesses unknown roots.
-- **Translation for a novel**: tense, aspect, mood, evidentiality,
-  obliques, possessors and relative clauses, negation and questions, from
-  English, Russian, German, French or Spanish.
-- **An audit of the whole codebase**: trust kept outside the project, no
-  lost buffers on a failed save, hardened imports and fetches, and a long
-  list of correctness and performance fixes.
+- **Findings with a stable identity**: each finding is keyed by what it is
+  about, and `.inkhaven/findings.duckdb` remembers what you dismissed,
+  intended or snoozed. A dismissal holds until the paragraph changes.
+- **What changed since a point**: `--since` takes a milestone, a date, a
+  git ref or `last-run`. `inkhaven changes` lists the change set, and the
+  readers report only what it touched. The LLM passes send only the
+  changed chapters.
+- **The regression report**: `changes --report` lists findings introduced
+  and cleared by your edits, threads opened and closed, and voices that
+  moved. `--fail-on-introduced` makes it a pre-push gate.
+- **The Editorial Pass is the inbox**: a *new* badge, intended, snooze,
+  filters by reader and chapter. An intended finding can become a CANON
+  decision.
+- **The conlang ships with the book**: spans are right in every format and
+  carry their fonts. First uses get a gloss note, interlinear blocks are
+  real tables, a Language appendix lists the words the book uses, and
+  daughter languages are derived to a date.
+- **Research reaches the reader**: one CSL style for PDF, HTML, EPUB and
+  Markdown, EPUB citations with a Bibliography chapter, retraction checks
+  through OpenAlex, Zotero updates, and research marks in the editor's
+  gutter (`Ctrl+V !`).
+- **A second audit**: scripts stay inside their time limit, source entries
+  are written safely, the gates tell the truth, and a set of export and
+  performance fixes.
 
-Read the full notes: [`Documentation/RELEASE_NOTES/3.26.0.md`](Documentation/RELEASE_NOTES/3.26.0.md).
+Read the full notes: [`Documentation/RELEASE_NOTES/3.27.0.md`](Documentation/RELEASE_NOTES/3.27.0.md).
 Behaviour changes are listed there under *Upgrade notes*. Most important:
-**a project trusted before 3.26 must be trusted again** with
-`inkhaven trust --grant`. Existing projects and languages open unchanged.
+triage moves to `.inkhaven/findings.duckdb` (the old dismissals are migrated
+on first open). Existing projects and languages open unchanged.
 
 **Stable baseline · 3.0.0.** 3.0.0 remains the stable, maintained edition — the
 intelligence suite that watches, reads, and remembers itself (SEMNET → GRAPHMIND →

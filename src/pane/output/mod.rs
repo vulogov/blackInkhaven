@@ -9,10 +9,11 @@
 
 pub mod filter;
 pub mod install;
+pub mod reconcile;
 pub mod store;
 pub mod types;
 
 pub use filter::{message_source, OutputFilter};
 pub use install::{active, emit, emit_task_complete, install, uninstall};
 pub use store::OutputStore;
-pub use types::{kinds, ActionId, Lifetime, Message, Severity};
+pub use types::{kind_glyph, kinds, ActionId, Lifetime, Message, Severity};

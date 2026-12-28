@@ -4,10 +4,10 @@
 //! book's language, with images copied and TDOC-3 profiles/variables applied.
 
 mod assets;
-mod cites;
+pub(crate) mod cites;
 mod companions;
-mod labels;
-mod markdown_html;
+pub(crate) mod labels;
+pub(crate) mod markdown_html;
 mod math_html;
 mod render;
 mod search;
@@ -91,10 +91,16 @@ pub fn export_html(
 
     // 3.25 READ-F (K2) — `@key` resolves against the Sources book and links
     // to the generated bibliography page.
-    let mut linker = cites::CiteLinker::new(super::bundle::collect_bib_entries(layout, h), &hcfg.citation_style);
+    // 3.27 RS-K — in `sources.bibliography_style`, the style Typst uses.
+    let (mut linker, cite_notes) = cites::CiteLinker::for_project(super::bundle::collect_bib_entries(layout, h), cfg, &layout.root);
+    for n in cite_notes {
+        eprintln!("{n}");
+    }
     // 3.26 LP-D — `#lang("…")[…]` spans become `<span lang="…">`.
     let lang_table = crate::conlang::span::LangTable::from_disk(layout, h);
     let mut lang_spans = crate::conlang::span::HtmlSpans::default();
+    // 3.27 RS-H — first-use notes, once per page (a page is a chapter).
+    let mut glosser = crate::conlang::span_notes::Glosser::for_store(cfg, store, h);
 
     // Index — book-level front matter.
     let mut index_html = String::new();
@@ -107,7 +113,7 @@ pub fn export_html(
         if let Some(body) = read_body(layout, h, cfg, &renderer, node)? {
             let body = cite_body(citations, node, &body, &mut index_notes);
             let body = link_cites(&mut linker, &node.tags, &body);
-            let body = stash_lang_spans(&mut lang_spans, &lang_table, &node.tags, &body);
+            let body = stash_lang_spans(&mut lang_spans, &lang_table, &mut glosser, &mut index_notes, &node.tags, &body);
             index_html.push_str(&render::render_body(&node.tags, &body, variables));
         }
     }
@@ -127,6 +133,7 @@ pub fn export_html(
             markdown_html::escape_html(&ch.title)
         );
         let mut page_notes = super::citations::Endnotes::default();
+        glosser.reset();
         for cnode in &ch.content {
             let Some(n) = h.get(cnode.id) else { continue };
             if !super::profile_matches(&n.tags, profiles) {
@@ -147,7 +154,7 @@ pub fn export_html(
                     if let Some(body) = read_body(layout, h, cfg, &renderer, n)? {
                         let body = cite_body(citations, n, &body, &mut page_notes);
                         let body = link_cites(&mut linker, &n.tags, &body);
-                        let body = stash_lang_spans(&mut lang_spans, &lang_table, &n.tags, &body);
+                        let body = stash_lang_spans(&mut lang_spans, &lang_table, &mut glosser, &mut page_notes, &n.tags, &body);
                         content.push_str(&render::render_body(&n.tags, &body, variables));
                     }
                 }
@@ -165,7 +172,7 @@ pub fn export_html(
 
     // TDOC-4.3 — enabled companion books (Sources, Glossary, Places, the Language,
     // the World, …) become appendix pages of the same site.
-    let companion_pages = companions::build(layout, store, h, cfg);
+    let companion_pages = companions::build(layout, store, h, cfg, book.id);
     for cp in companion_pages {
         pages.push(Page {
             file: cp.file,
@@ -179,7 +186,21 @@ pub fn export_html(
     // (the numeric style numbers by the cited set), and the cited works get
     // their page.
     for p in pages.iter_mut() {
-        p.content = lang_spans.restore(&linker.restore(&p.content), false);
+        // Spans and IGT blocks first: a cite inside one was stashed by the
+        // linker before the block was, so the linker restores it after
+        // (audit 3.27 C40).
+        p.content = linker.restore(&lang_spans.restore(&p.content, false));
+    }
+    // 3.27 RS-G — the script fonts of the languages the prose uses ship with
+    // the site: copied to `fonts/`, declared in `theme.css`.
+    let fonts = crate::conlang::span::fonts_for(&layout.root, &lang_table, &lang_spans.languages());
+    if !fonts.is_empty() {
+        std::fs::create_dir_all(out_dir.join("fonts"))?;
+        for f in &fonts {
+            std::fs::copy(&f.path, out_dir.join("fonts").join(f.file_name()))?;
+        }
+        let css = format!("{}\n/* conlang fonts (inkhaven) */\n{}", tmpl.css, crate::conlang::span::font_css(&fonts, "fonts"));
+        std::fs::write(out_dir.join("theme.css"), css)?;
     }
     if let Some(content) = linker.bibliography_page(labels.bibliography) {
         pages.push(Page {
@@ -192,7 +213,7 @@ pub fn export_html(
 
     // INDEX-1 — a back-of-book index page, with each location a real anchor link.
     if hcfg.include.index {
-        if let Some(content) = build_index_page(layout, store, h, cfg, &model) {
+        if let Some(content) = build_index_page(layout, store, h, cfg, &model, book.id) {
             pages.push(Page {
                 file: "appendix-index.html".into(),
                 title: "Index".into(),
@@ -335,16 +356,24 @@ fn cite_body(
 /// and math paragraphs are left as written.
 /// 3.26 LP-D — a paragraph's `#lang` spans, stashed for the `<span lang>`
 /// restore. Code and math paragraphs are left as written, like the cites.
+/// 3.27 RS-H — a first-use footnote becomes a page endnote (the site has no
+/// footnote renderer), with its superscript marker after the span; the span's
+/// gloss becomes its tooltip.
 fn stash_lang_spans(
     spans: &mut crate::conlang::span::HtmlSpans,
     table: &crate::conlang::span::LangTable,
+    glosser: &mut crate::conlang::span_notes::Glosser<'_>,
+    page_notes: &mut super::citations::Endnotes,
     tags: &[String],
     body: &str,
 ) -> String {
     if tags.iter().any(|t| t == "para:code" || t == "para:math") {
         return body.to_string();
     }
-    spans.stash(body, table)
+    spans.stash_noted(body, table, Some(glosser), &mut |n| match &n.footnote {
+        Some(text) => super::citations::superscript(page_notes.push(&super::citations::NoteChapter::default(), text)),
+        None => n.typst.clone(),
+    })
 }
 
 fn link_cites(linker: &mut cites::CiteLinker, tags: &[String], body: &str) -> String {
@@ -391,6 +420,7 @@ fn build_index_page(
     h: &Hierarchy,
     cfg: &Config,
     model: &toc::SiteModel,
+    book_id: Uuid,
 ) -> Option<String> {
     let icfg = &cfg.docs.index;
     let mut terms: Vec<String> = Vec::new();
@@ -404,7 +434,16 @@ fn build_index_page(
         }
     }
     terms.extend(icfg.terms.iter().cloned());
-    if terms.is_empty() {
+    // 3.27 RS-I — `docs.index.conlang`: the conlang headwords the prose uses.
+    let conlang = if icfg.conlang {
+        let apps = crate::conlang::appendix::for_store_mode(crate::conlang::appendix::AppendixMode::Used, store, h, Some(book_id));
+        crate::conlang::appendix::index_entries(&apps, &|chapter| {
+            model.chapters.iter().find(|c| c.title == chapter).map(|c| c.file.clone()).unwrap_or_default()
+        })
+    } else {
+        Vec::new()
+    };
+    if terms.is_empty() && conlang.is_empty() {
         return None;
     }
 
@@ -427,7 +466,8 @@ fn build_index_page(
             }
         }
     }
-    let entries = crate::book_index::build(&terms, &see_refs, &units);
+    let mut entries = crate::book_index::build(&terms, &see_refs, &units);
+    crate::conlang::appendix::merge_index(&mut entries, conlang);
     if entries.is_empty() {
         return None;
     }

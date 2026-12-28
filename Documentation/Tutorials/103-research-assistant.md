@@ -470,6 +470,12 @@ source name (any unique part of it, e.g. `/claims attention`) or by its DOI or a
 Headless: **`inkhaven research --claims <paper> [--section S] [--max N] [--dry-run] [--json]`** — exits 2
 when a provider failure stopped the run.
 
+**Claims meet the citation (3.27).** In the editor, the fact card (`Ctrl+V =`, or `Enter` on a research
+row) now lists, under each cited fact, the other claims `/claims` read from the same paper — *p. 4 ·
+§ 3 · The model reaches 28.4 BLEU…* — so you can see whether your sentence says what the paper says. A
+paper the paragraph cites only by a typed `@key` (no fact link) gets a card entry of its own when its
+claims were read: `Enter` opens the first claim; there is nothing to re-cite or uncite.
+
 ### Your own library — `/import zotero` (3.25)
 
 **`/import zotero [path]`** reads your **Zotero** library directly — no export step. The path is your
@@ -500,6 +506,17 @@ ever written back to it.
   **`--dry-run`** reports what would be added and read, and writes nothing.
 
 Headless: **`inkhaven research --zotero [path] [--collection NAME] [--dry-run] [--json]`**.
+
+- **`--update` — Zotero's corrections reach Sources (3.27).** A re-run never touched an entry it had
+  already matched, so a title fixed or pages added in Zotero stayed stale. `--update` (or
+  `/import zotero --update`) refreshes a matched entry's metadata from the item — type, authors,
+  title, year, journal, volume, issue, pages, publisher, book title, editors, edition, URL, DOI,
+  ISBN, abstract — and prints a field diff per entry (`title: “A study” → “A study, revised”`). A
+  field Zotero leaves empty is kept as the entry has it; the cite key, the `note` (the entry's
+  identity) and Inkhaven's own fields (`status`, `scheme`, …) are never touched, and the fields are
+  rewritten in place, so your comments in the entry stay. The item's `dateModified` is recorded in
+  the entry (`zotero_modified`), so an item unchanged since is skipped next time. Still one-way:
+  Zotero is only read. `--dry-run` shows the diffs and writes nothing.
 
 ## 6.9. Triangulation — `/triangulate` (1.5.5)
 
@@ -701,6 +718,26 @@ A knowledge base decays; these tend it.
 
   Add `--probe --max-dead 0` when the network is at hand, or run `inkhaven research --deadsources`
   from time to time so the cache the gate reads is fresh.
+
+  Since 3.27 an eighth line counts the **retracted sources** — as `sources health` last found them
+  (its cache and the entries' `status`; the gate never looks anything up) — with
+  **`--max-retracted N`**. And the gate is **remembered**: each run writes
+  `.inkhaven/research-check.json`, and the editor's status bar shows a chip with its non-zero counts
+  (`research 3 unsupported · 1 stale · 1 retracted`, red with `✗` when a threshold failed, `research
+  ✓` when clean, `· 6d ago` once it is a day old) until the next run.
+- **Source health — `/sources health` (3.27).** Looks every Sources entry with a DOI up on
+  **OpenAlex** — the host Inkhaven already asks — and reads its retraction flag (`is_retracted`).
+  The answers are cached in `.inkhaven/source-health.json` for 30 days; `--refresh` asks again. A
+  status that changed is written into the entry, in place (`status: "retracted"`, `checked_at:
+  "2026-12-26"`); an unchanged one leaves the entry alone. Exporters ignore both fields;
+  `inkhaven sources check` lists every entry whose status is not `ok`, with how often it is cited.
+  OpenAlex reports retractions, not errata, so a lookup sets `retracted` or `ok` only; `status:
+  "erratum"` is yours to set by hand, and a lookup never overwrites it with `ok`. Every paragraph
+  that cites a retracted work — by a typed `@key`, or through a cited fact whose source is the work
+  — gets a **`source_retracted`** Output row (a contradiction, so it marks the line in red in the
+  gutter); `Enter` opens the fact card. From the shell: **`inkhaven sources health [--refresh |
+  --offline] [--json]`**, exit 1 when a cited source is retracted; `--offline` reports what the
+  cache and the entries already say.
 - **Insert-time contradiction warning.** When a `/fact` about to be confirmed is a near-duplicate of a
   fact you already hold *and* flips its polarity or changes its number (*X is Y* vs *X is not Y*,
   *40 km* vs *60 km*), the overlay says `⚠ contradicts <path>` instead of `similar to`; `Ctrl+S` again
@@ -952,10 +989,10 @@ research assistant.
   A keyed Typst/PDF export written with `-o` gets `sources.bib` beside it. `/bibliography` reminds
   you of the flag. Tutorial 15 has the full story.
 - **Cites on the HTML site (3.25).** `inkhaven export html` renders a `@key` or `@key[p. 12]` the
-  Sources book knows — typed in the prose or put there by `--citations` — as *(Quill 1848, p. 12)*
-  (*Smith and Jones*, *Smith et al.*, *n.d.* for no year), or as `[3, p. 12]` under
-  `docs.html.citation_style: numeric`, linked to its entry on a generated **`bibliography.html`**
-  that lists the works the site cites, in author order (numbered in that order under `numeric`). A
+  Sources book knows — typed in the prose or put there by `--citations` — as a citation linked
+  to its entry on a generated **`bibliography.html`** that lists the works the site cites. Since
+  3.27 the citation and the list are in `sources.bibliography_style`, the style Typst uses, and the
+  EPUB does the same with a closing Bibliography chapter (see Tutorial 15). A
   key the Sources book does not know stays visible as `[@key]`, so a typo is never hidden; code and
   math paragraphs are left as written.
 - **`/anachronism [book|book/chapter|all]` — the Timeline meets the world.** Deterministic, no
@@ -1001,6 +1038,13 @@ research assistant.
   says `(cut)`). From the shell: `inkhaven research --anachronism [scope] --deep [--max N]
   [--dry-run] [--json]`; exit 1 on a hit, 2 when a provider call failed (what was gathered is
   still reported). Deep terms need Wikidata to be dated — with it disabled they stay pending.
+- **The findings stay (3.27).** Each `/anachronism` run (or `--anachronism` from the shell) keeps
+  its hits and dissolved terms in `.inkhaven/anachronism-findings.json` — a run over one chapter
+  replaces that chapter's and keeps the rest — and posts each as a **`research_anachronism`** Output
+  row anchored to its paragraph, so the term's line is marked in the editor gutter. The rows keep
+  their state by finding key: one you dismissed stays dismissed while the paragraph reads the same.
+  The Editorial Pass lists them too (reader `research`, category `anachronism`), with the inbox's
+  new badge, triage and snooze.
 
 ---
 

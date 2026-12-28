@@ -30,6 +30,46 @@ use crate::project::ProjectLayout;
 use crate::store::hierarchy::Hierarchy;
 use crate::store::{InsertPosition, NodeKind, Store};
 
+/// 3.27 RS-M — the claims `/claims` read from one paper: the facts whose
+/// provenance names the paper (its `doi:` or provider id, as
+/// [`super::manuscript::source_matchers`] reads it) on the `claims` thread,
+/// skipping `skip`. Each as `(fact, "p. 12 · § 3 · first line")`, in tree
+/// order.
+pub(crate) fn claims_of_paper(
+    prov: &Provenance,
+    store: &Store,
+    layout: &ProjectLayout,
+    h: &Hierarchy,
+    paper: &(Option<String>, Option<String>),
+    skip: &HashSet<Uuid>,
+) -> Vec<(Uuid, String)> {
+    let mut out: Vec<(usize, Uuid, String)> = Vec::new();
+    // Hierarchy order, built only if a claim matches (audit 3.27 P11: a
+    // `position()` scan per claim).
+    let mut order_of: Option<std::collections::HashMap<Uuid, usize>> = None;
+    for (id, rec) in &prov.facts {
+        if rec.thread != THREAD {
+            continue;
+        }
+        if super::manuscript::source_matchers(&rec.detail).as_ref() != Some(paper) {
+            continue;
+        }
+        let Some(fact) = Uuid::parse_str(id).ok().filter(|u| !skip.contains(u)) else { continue };
+        let Some(node) = h.get(fact) else { continue };
+        let text = super::manuscript::paragraph_text(store, layout, node).unwrap_or_default();
+        let line = super::manuscript::first_line(&text);
+        let w = rec.where_label();
+        let label = if w.is_empty() { line } else { format!("{w} · {line}") };
+        let order = *order_of
+            .get_or_insert_with(|| h.iter().enumerate().map(|(i, n)| (n.id, i)).collect())
+            .get(&fact)
+            .unwrap_or(&usize::MAX);
+        out.push((order, fact, label));
+    }
+    out.sort_by_key(|(o, _, _)| *o);
+    out.into_iter().map(|(_, f, l)| (f, l)).collect()
+}
+
 /// Sections read per run unless `--max` says otherwise.
 pub(crate) const DEFAULT_MAX: usize = 8;
 /// The provenance `thread` that puts a fact in the `/review` queue.

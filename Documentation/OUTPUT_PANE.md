@@ -114,6 +114,32 @@ have selected:
 | `translation_result` | Insert the target text at the editor cursor. |
 | `lexicon_proposal` | Promote — commit the proposed words into the Dictionary. |
 | `ai_task_complete` | Open the task's target paragraph. |
+| `facts_behind`, `research_drift`, `research_stale` | Open the fact card on the citing paragraph. |
+| `source_retracted` (3.27) | Open the fact card on the citing paragraph (the paper's claims, when `/claims` read it); a paragraph that cites the work only by a typed `@key` opens itself. |
+| anything anchored to a paragraph | Open that paragraph. |
+
+### In the editor gutter (3.27)
+
+A row anchored to a paragraph also **marks that paragraph's line** in the
+editor's line-number gutter, in the cell after the digits that used to show
+only Typst diagnostics. The mark is the row kind's glyph — the one the pane
+draws beside the severity icon (`≉` drift, `◷` stale citation, `✗`
+retracted source, `⧖` anachronism, `⧗` continuity, `ʘ` conlang form, `❝`
+sourcing, …) — in the severity's colour. One mark per line, the most severe
+first: a **Typst error** (`●`, red), then a **contradiction**, a
+**warning**, an **info**. A row lands on the line holding the text it names
+(its sentence, excerpt, word or term), else on the paragraph's first written
+line. Notices that are not about the text (translations, task-complete,
+Bund output, haiku) never mark a line, nor does a dismissed or snoozed row.
+
+`Ctrl+V !` on a marked line selects its row here, ready for `Enter`; on an
+unmarked line it moves the cursor to the next marked one. When the pane's
+filter hides the row, the status line says so. `editor.gutter_marks: false`
+keeps the gutter to Typst diagnostics.
+
+The Output filter's **`research`** source (3.27) groups the research rows:
+`facts_behind`, `research_stale`, `research_drift`, `research_upgrade`,
+`research_anachronism`, `source_retracted`.
 
 ### Ask AI (`a`) — the bridge
 
@@ -149,6 +175,8 @@ those words to the Dictionary first.
 | **Lexicon generation** | `lexicon_proposal` | `inkhaven language generate-lexicon` (dry run) and `ink.lang.generate_lexicon`. Promote with `Enter`. |
 | **Variety rendering** | `variety_rendering` | `inkhaven language lect` and `ink.lang.lect`. |
 | **Bund scripts** | `bund_print`, `bund_log`, *any* | `ink.io.print` / `log` / `notify`. A bare `print` / `println` is also mirrored here (one message per line) so script output is visible in the pane, not only in the transient floating Bund pane. |
+| **`/anachronism`** (3.27) | `research_anachronism` | One Warning row per term younger than (or gone before) its scene, anchored to the paragraph that names it — from the research console or `inkhaven research --anachronism`. Rows keep their state by finding key (a dismissed row stays dismissed while the paragraph reads the same); the findings also reach the Editorial Pass. |
+| **`sources health`** (3.27) | `source_retracted` | One Contradiction row per paragraph citing a work OpenAlex reports retracted (a typed `@key`, or a cited fact sourced from it). |
 | **Background / long AI tasks** | `ai_task_complete` | A single completion notice when a long task finishes — the deep world refresh (`Ctrl+V Shift+F`) and a full-chapter fact-check (`Ctrl+B Shift+X`) post one — so you can switch panes during it and still be told. The fact-check's notice jumps to the checked paragraph via `Enter`. |
 
 > Emission is **active-aware**: a producer posts to Output only when an

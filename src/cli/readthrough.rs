@@ -16,7 +16,9 @@ use crate::store::hierarchy::Hierarchy;
 use crate::store::Store;
 
 /// Run the read-through report.
-pub fn run(project: &Path, deep: bool, max_cost: usize, force: bool, json: bool) -> Result<()> {
+pub fn run(project: &Path, deep: bool, max_cost: usize, force: bool, json: bool, since: Option<&str>) -> Result<()> {
+    // 3.27 RS-C — a delta run: the scope is resolved before the store opens.
+    let delta = crate::cli::changes::delta_scope(project, since, None, "readthrough")?;
     let layout = ProjectLayout::new(project);
     layout.require_initialized()?;
     let cfg = Config::load_layered(&layout.config_path())?;
@@ -29,9 +31,15 @@ pub fn run(project: &Path, deep: bool, max_cost: usize, force: bool, json: bool)
 
     // Gather findings: walk + scene/sequel arrhythmia + shape sags (+ opt synthetic).
     let mut findings: Vec<ReaderFinding> = crate::lector::deterministic_findings(&rt, &layout, &h, &cfg);
+    // 3.27 RS-C — the book is read forward in full (each chapter's state needs
+    // every earlier one); only findings touching the change set are reported.
+    if let Some(d) = &delta {
+        let view = d.view_global(&h);
+        findings.retain(|f| view.keeps(f.anchor, f.chapter, f.entities.iter().map(String::as_str)));
+    }
     if deep {
         eprintln!("readthrough: running the synthetic first-read (LLM, cost-capped)…");
-        findings.extend(synthetic::run(project, max_cost, force).map_err(Error::Store)?);
+        findings.extend(synthetic::run(project, max_cost, force, delta.as_ref()).map_err(Error::Store)?);
         crate::lector::rank(&mut findings);
         findings = crate::lector::dedupe(findings);
     }

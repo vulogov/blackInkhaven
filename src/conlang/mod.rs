@@ -40,6 +40,8 @@ pub mod history;
 pub mod hypothesis;
 pub mod hover;
 pub mod span;
+pub mod span_notes;
+pub mod appendix;
 pub mod speech;
 pub mod igt;
 pub mod interchange;

@@ -28,6 +28,7 @@
 
 pub mod bundle;
 pub mod citations;
+pub mod csl;
 pub mod docx;
 pub mod html;
 pub mod markdown;
@@ -326,6 +327,34 @@ impl Artefact {
 /// Build `Artefact::Markdown` from a Typst source string.
 pub fn build_markdown(combined: &str) -> Artefact {
     Artefact::Markdown(markdown::typst_to_markdown(combined))
+}
+
+/// 3.27 RS-K — the Markdown export as `export.markdown.citations` asks:
+/// `pandoc` (default) is [`build_markdown`]; `rendered` formats each `@key` in
+/// `sources.bibliography_style` (as Typst and the HTML site do) and closes
+/// with the cited works. Notes for the user (a retired or unloadable style)
+/// come back beside the artefact.
+pub fn build_markdown_for(
+    combined: &str,
+    layout: &crate::project::ProjectLayout,
+    h: &crate::store::hierarchy::Hierarchy,
+    cfg: &crate::config::Config,
+) -> (Artefact, Vec<String>) {
+    if !cfg.export.markdown.citations.trim().eq_ignore_ascii_case("rendered") {
+        return (build_markdown(combined), Vec::new());
+    }
+    let entries = bundle::collect_bib_entries(layout, h);
+    let (mut linker, notes) = html::cites::CiteLinker::for_project(entries, cfg, &layout.root);
+    let stashed = linker.stash(combined);
+    let mut md = linker.restore_as(&markdown::typst_to_markdown(&stashed), csl::Out::Markdown);
+    let heading = html::labels::Labels::for_language(&cfg.language).bibliography;
+    if let Some(bib) = linker.bibliography_markdown(heading) {
+        if !md.ends_with('\n') {
+            md.push('\n');
+        }
+        md.push_str(&bib);
+    }
+    (Artefact::Markdown(md), notes)
 }
 
 /// Build `Artefact::Tex` from a Typst source string. The tylax

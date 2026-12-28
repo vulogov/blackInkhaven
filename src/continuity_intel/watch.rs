@@ -77,13 +77,22 @@ pub(crate) fn dirty_scope(layout: &ProjectLayout, h: &Hierarchy, paragraph_id: U
     let Some(node) = h.get(paragraph_id) else {
         return DirtyScope::default();
     };
+    let roster = roster_of(h);
+    DirtyScope { entities_lc: dirty_entities(layout, &roster, node), chapter: chapter_ordinal(h, node) }
+}
 
-    // Roster: character + place entries (id → name).
-    let roster: Vec<(Uuid, String)> = super::introduce::roster(h, crate::store::SYSTEM_TAG_CHARACTERS)
+/// The character + place entries (id → name) the scope matches against.
+/// Build once for many paragraphs (audit 3.27 P12).
+pub(crate) fn roster_of(h: &Hierarchy) -> Vec<(Uuid, String)> {
+    super::introduce::roster(h, crate::store::SYSTEM_TAG_CHARACTERS)
         .into_iter()
         .chain(super::introduce::roster(h, crate::store::SYSTEM_TAG_PLACES))
-        .collect();
+        .collect()
+}
 
+/// The roster names a paragraph involves: its event cast and the names its
+/// prose mentions, lower-cased, sorted, unique.
+pub(crate) fn dirty_entities(layout: &ProjectLayout, roster: &[(Uuid, String)], node: &Node) -> Vec<String> {
     let mut entities_lc: Vec<String> = Vec::new();
 
     // 1) The paragraph's own event cast, if it is an event node.
@@ -100,7 +109,7 @@ pub(crate) fn dirty_scope(layout: &ProjectLayout, h: &Hierarchy, paragraph_id: U
         if let Some(rel) = node.file.as_ref() {
             if let Ok(raw) = std::fs::read_to_string(layout.root.join(rel)) {
                 let text_lc = crate::audiobook::typst_to_plain(&raw).to_lowercase();
-                for (_, name) in &roster {
+                for (_, name) in roster {
                     let name_lc = name.to_lowercase();
                     if crate::drift::mentions(&text_lc, &name_lc) {
                         entities_lc.push(name_lc);
@@ -112,8 +121,7 @@ pub(crate) fn dirty_scope(layout: &ProjectLayout, h: &Hierarchy, paragraph_id: U
 
     entities_lc.sort();
     entities_lc.dedup();
-
-    DirtyScope { entities_lc, chapter: chapter_ordinal(h, node) }
+    entities_lc
 }
 
 /// Keep only the findings that fall within `scope`. Pure; a guaranteed subset of

@@ -105,6 +105,101 @@ pub struct EditorialFinding {
     /// The detector this came from ("doctor" | "facts" | "plan").
     pub source: &'static str,
     pub autofixable: bool,
+    /// 3.27 RS-A — the finding's stable identity (what it is about, not how it
+    /// is worded). Mappers fill `subject`; `collect` stamps `key` and
+    /// `anchor_fp` once locations are resolved.
+    #[serde(flatten)]
+    pub id: FindingId,
+}
+
+/// 3.27 RS-A — a finding's identity. `subject` is what the finding is about
+/// (sorted entities, a character/topic pair, a decision, a matched phrase),
+/// set by the source mapper. `key` is [`EditorialFinding::key`] stamped by
+/// [`stamp_ids`]; `anchor_fp` is the FNV-1a hash of the anchor paragraph's
+/// text at the time of the run, which lets a dismissal expire when the prose
+/// it judged changes.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct FindingId {
+    #[serde(skip)]
+    pub subject: Option<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anchor_fp: Option<u64>,
+    /// 3.27 RS-E — the triage state (`dismissed` | `intended` | `snoozed` |
+    /// `returned`), set when judged findings are shown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub triage: Option<&'static str>,
+    /// 3.27 RS-E — first seen since the last run (or the `--since` baseline).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub new: bool,
+    /// 3.27 RS-F — the CANON decision linked to this finding, as the pass
+    /// shows it (`intended — canon: <gist>`, `canon (drafted): <gist>`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub canon: Option<String>,
+}
+
+/// 3.27 RS-A — a stable fingerprint of a passage: FNV-1a over its trimmed
+/// text. Stable across runs, processes and versions (unlike the std hasher).
+/// Shared by the CANON deep sidecar and the findings triage.
+pub fn text_fp(text: &str) -> u64 {
+    text.trim().bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// Lower-case, digits dropped, whitespace collapsed: the wording of a message
+/// with its counts and chapter numbers taken out. Used as the subject of a
+/// finding whose source gives no structured subject, so "7 echoes" and
+/// "8 echoes" of the same thing are one finding.
+pub fn normalise_message(m: &str) -> String {
+    let mut out = String::with_capacity(m.len());
+    let mut space = false;
+    for c in m.chars() {
+        if c.is_ascii_digit() {
+            continue;
+        }
+        if c.is_whitespace() {
+            space = !out.is_empty();
+            continue;
+        }
+        if space {
+            out.push(' ');
+            space = false;
+        }
+        out.extend(c.to_lowercase());
+    }
+    out
+}
+
+/// [`normalise_message`], keeping a number that follows a word naming a place
+/// in the book (`act 2`, `chapter 7`, `part 3`, `beat 4`, `scene 5`, `book 2`,
+/// `ch. 7`).
+pub fn normalise_message_keeping_places(m: &str) -> String {
+    const PLACES: [&str; 8] = ["act", "chapter", "ch", "ch.", "part", "beat", "scene", "book"];
+    let mut out: Vec<String> = Vec::new();
+    let mut prev = String::new();
+    for w in m.split_whitespace() {
+        let lw = w.to_lowercase();
+        let keep = PLACES.contains(&prev.trim_end_matches([',', ':']));
+        let word: String = if keep { lw.clone() } else { lw.chars().filter(|c| !c.is_ascii_digit()).collect() };
+        if !word.is_empty() {
+            out.push(word);
+        }
+        prev = lw;
+    }
+    out.join(" ")
+}
+
+/// Fill every finding's `key`, and the `anchor_fp` of each anchored one from
+/// `text_of(paragraph)`. Run once, after locations are resolved.
+pub fn stamp_ids(findings: &mut [EditorialFinding], mut text_of: impl FnMut(Uuid) -> Option<String>) {
+    let mut cache: std::collections::HashMap<Uuid, Option<u64>> = std::collections::HashMap::new();
+    for f in findings.iter_mut() {
+        f.id.key = f.key();
+        f.id.anchor_fp = f
+            .location
+            .paragraph
+            .and_then(|p| *cache.entry(p).or_insert_with(|| text_of(p).map(|t| text_fp(&t))));
+    }
 }
 
 impl EditorialFinding {
@@ -113,6 +208,39 @@ impl EditorialFinding {
     /// resurfaces only once it's genuinely renewed.
     pub fn fingerprint(&self) -> String {
         format!("{}\u{1}{}", self.category, self.message)
+    }
+
+    /// 3.27 RS-A (D1) — the finding's stable key: source, category, anchor
+    /// (paragraph, else chapter, else file) and subject. The message is not
+    /// part of it, so rewording a finding does not make it new. A source that
+    /// gives no structured subject falls back to the message with its digits
+    /// removed ([`normalise_message`]).
+    pub fn key(&self) -> String {
+        let anchor = match (&self.location.paragraph, &self.location.chapter, &self.location.path) {
+            (Some(p), _, _) => format!("p:{p}"),
+            (None, Some(c), _) => format!("c:{c}"),
+            (None, None, Some(path)) => format!("f:{path}"),
+            _ => "-".to_string(),
+        };
+        let subject = match &self.id.subject {
+            Some(s) => s.clone(),
+            // With no anchor, the numbers that name a place in the book are
+            // all that tells two findings apart: "Act 1 is long" and "Act 2 is
+            // long" are two findings (audit 3.27 C8). An anchored finding
+            // drops them all, as before.
+            None if anchor == "-" => format!("~{}", normalise_message_keeping_places(&self.message)),
+            None => format!("~{}", normalise_message(&self.message)),
+        };
+        format!("{}|{}|{}|{}", self.source, self.category, anchor, subject)
+    }
+
+    /// Set the subject (builder form for the mappers).
+    pub fn about(mut self, subject: impl Into<String>) -> Self {
+        let s: String = subject.into();
+        if !s.trim().is_empty() {
+            self.id.subject = Some(s);
+        }
+        self
     }
 
     /// Whether the cockpit's `f` can stream an AI rewrite for this finding:
@@ -372,10 +500,17 @@ pub struct EditorialReport {
     /// How many findings were hidden by the defer sidecar (0 when shown).
     #[serde(skip_serializing_if = "is_zero")]
     pub deferred: usize,
+    /// 3.27 RS-A — judged findings shown again because the paragraph they
+    /// were judged against has changed since.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub returned: usize,
     /// 1.3.12 — at least one AI sidecar (facts / drift) predates the latest
     /// edits, so some findings may be stale.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stale: bool,
+    /// 3.27 RS-C — set on a delta run: the baseline the findings were limited to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -383,7 +518,8 @@ fn is_zero(n: &usize) -> bool {
 }
 
 /// The set of deferred (dismissed) finding fingerprints — sidecar
-/// `.inkhaven/editorial-dismissed.json`. A finding the author has judged
+/// `.inkhaven/editorial-dismissed.json`. Read-only since 3.27: the triage
+/// store (`.inkhaven/findings.duckdb`) imports it once and renames it. A finding the author has judged
 /// (not-now or accepted) stays hidden until its prose changes.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Dismissed {
@@ -401,6 +537,9 @@ impl Dismissed {
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default()
     }
+    /// Test-only since 3.27: writes now go to [`crate::triage::TriageStore`],
+    /// which imports this sidecar once.
+    #[cfg(test)]
     pub fn save(&self, root: &Path) -> std::io::Result<()> {
         let path = Self::sidecar_path(root);
         if let Some(p) = path.parent() {
@@ -411,12 +550,14 @@ impl Dismissed {
         crate::io_atomic::write(&path, &body)
     }
     /// Add a fingerprint to the deferred set (load → insert → save).
+    #[cfg(test)]
     pub fn defer(root: &Path, fingerprint: &str) -> std::io::Result<()> {
         let mut d = Self::load(root);
         d.fingerprints.insert(fingerprint.to_string());
         d.save(root)
     }
     /// Forget every deferral.
+    #[cfg(test)]
     pub fn clear(root: &Path) -> std::io::Result<()> {
         Self::default().save(root)
     }
@@ -428,6 +569,81 @@ impl Dismissed {
 /// (key handler, cursor recount, render). Pure.
 pub fn matches_view(f: &EditorialFinding, category: Option<&str>, kind: Option<ResponseKind>) -> bool {
     category.is_none_or(|c| f.category == c) && kind.is_none_or(|k| f.response() == k)
+}
+
+/// 3.27 RS-E — the Editorial Pass's inbox filters, AND-ed with the category
+/// and response-kind filters: one reader (`source`), one chapter (its location
+/// label), only new findings, and whether judged findings are shown (labelled
+/// with their state) or hidden.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PassFilters {
+    pub source: Option<String>,
+    pub chapter: Option<String>,
+    pub new_only: bool,
+    pub show_judged: bool,
+}
+
+/// Is this finding hidden by a judgement that still holds?
+pub fn is_judged(f: &EditorialFinding) -> bool {
+    matches!(f.id.triage, Some("dismissed" | "intended" | "snoozed"))
+}
+
+/// A report collected with judged findings included, as a plain run shows it:
+/// judged findings dropped, the deferred / returned counts recomputed (the
+/// same view the TUI's pass builds).
+pub fn open_view(full: &EditorialReport) -> EditorialReport {
+    let mut r = aggregate(full.findings.iter().filter(|f| !is_judged(f)).cloned().collect());
+    r.deferred = full.findings.iter().filter(|f| is_judged(f)).count();
+    r.returned = full.findings.iter().filter(|f| f.id.triage == Some("returned")).count();
+    r.stale = full.stale.clone();
+    r.since = full.since.clone();
+    r
+}
+
+impl PassFilters {
+    pub fn keeps(&self, f: &EditorialFinding) -> bool {
+        self.source.as_deref().is_none_or(|s| f.source == s)
+            && self.chapter.as_deref().is_none_or(|c| f.location.chapter.as_deref() == Some(c))
+            && (!self.new_only || f.id.new)
+            && (self.show_judged || !is_judged(f))
+    }
+
+    /// A short description of the active inbox filters (empty when none).
+    pub fn describe(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some(s) = &self.source {
+            parts.push(format!("reader {s}"));
+        }
+        if let Some(c) = &self.chapter {
+            parts.push(format!("chapter {c}"));
+        }
+        if self.new_only {
+            parts.push("new only".to_string());
+        }
+        if self.show_judged {
+            parts.push("judged shown".to_string());
+        }
+        parts.join(" · ")
+    }
+}
+
+/// [`matches_view`] plus the inbox filters.
+pub fn matches_pass(
+    f: &EditorialFinding,
+    category: Option<&str>,
+    kind: Option<ResponseKind>,
+    extra: &PassFilters,
+) -> bool {
+    matches_view(f, category, kind) && extra.keeps(f)
+}
+
+/// 3.27 RS-E — mark the findings whose key is not in `seen` as new. Pure.
+pub fn mark_new(findings: &mut [EditorialFinding], seen: &std::collections::HashSet<String>) {
+    for f in findings.iter_mut() {
+        let key = if f.id.key.is_empty() { f.key() } else { f.id.key.clone() };
+        // A judged finding is never "new" (audit 3.27 C26).
+        f.id.new = !is_judged(f) && !seen.contains(&key);
+    }
 }
 
 /// 3.3.0 E1 — drop the findings whose fingerprint was **skipped** this session,
@@ -472,6 +688,7 @@ pub fn from_scan_finding(f: &ScanFinding) -> Option<EditorialFinding> {
         hint: None,
         source: "doctor",
         autofixable: false,
+        id: Default::default(),
     })
 }
 
@@ -494,7 +711,9 @@ pub fn from_fact_finding(f: &crate::facts_scan::FactFinding) -> EditorialFinding
         hint: (!f.detail.trim().is_empty()).then(|| f.detail.clone()),
         source: "facts",
         autofixable: false,
+        id: Default::default(),
     }
+    .about(normalise_message(&f.claim))
 }
 
 /// Map a Facts internal-consistency conflict (1.3.8) — two facts that
@@ -508,7 +727,9 @@ pub fn from_fact_conflict(c: &crate::facts_scan::FactConflict) -> EditorialFindi
         hint: (!c.detail.trim().is_empty()).then(|| c.detail.clone()),
         source: "facts",
         autofixable: false,
+        id: Default::default(),
     }
+    .about(pair(&c.a, &c.b))
 }
 
 /// Map a semantic-drift contradiction (1.3.10 WORLD-2) — two descriptions of
@@ -532,7 +753,9 @@ pub fn from_drift_conflict(c: &crate::drift::DriftConflict) -> EditorialFinding 
         hint: (!c.detail.trim().is_empty()).then(|| c.detail.clone()),
         source: "drift",
         autofixable: false,
+        id: Default::default(),
     }
+    .about(c.entity.to_lowercase())
 }
 
 /// Map a `plan check` warning string into a structure finding. The category
@@ -554,6 +777,7 @@ pub fn from_plan_warning(w: &str) -> EditorialFinding {
         hint: None,
         source: "plan",
         autofixable: false,
+        id: Default::default(),
     }
 }
 
@@ -578,7 +802,9 @@ pub(crate) fn from_continuity_finding(
         hint: None,
         source: "continuity",
         autofixable: false,
+        id: Default::default(),
     }
+    .about(entities(&f.entities))
 }
 
 /// REDLINE-1 (RD-P1) — a LECTOR read-through finding → the worklist.
@@ -598,7 +824,9 @@ pub(crate) fn from_lector_finding(
         hint: None,
         source: "read-through",
         autofixable: false,
+        id: Default::default(),
     }
+    .about(entities(&f.entities))
 }
 
 /// REDLINE-1 (RD-P1) — an Inner Stylist (CHORUS) voice finding → the worklist.
@@ -630,7 +858,9 @@ pub(crate) fn from_stylist_finding(
         hint: None,
         source: "stylist",
         autofixable: false,
-    })
+        id: Default::default(),
+    }
+    .about(f.key.clone()))
 }
 
 /// REDLINE-1 (RD-P6) — an Inner Editor craft observation → the worklist as a
@@ -660,6 +890,7 @@ pub(crate) fn from_editor_finding(
         hint: fin.evidence.clone(),
         source: "editor",
         autofixable: false,
+        id: Default::default(),
     })
 }
 
@@ -667,7 +898,12 @@ pub(crate) fn from_editor_finding(
 /// worklist. `kind` (premature_knowledge / leaked_secret / dropped_reveal) routes
 /// it (all Decision — the author chooses: fix the leak, move the reveal, or add a
 /// grant). `anchor` is the offending paragraph.
-pub(crate) fn from_knowledge_finding(f: &crate::ken::KnowledgeFinding) -> EditorialFinding {
+pub(crate) fn from_knowledge_finding(
+    f: &crate::ken::KnowledgeFinding,
+    h: &crate::store::hierarchy::Hierarchy,
+    book: &crate::store::node::Node,
+) -> EditorialFinding {
+    let (chapter, first) = book_chapter(h, book, f.chapter);
     use crate::ken::Severity as KS;
     EditorialFinding {
         category: f.kind.to_string(),
@@ -676,12 +912,14 @@ pub(crate) fn from_knowledge_finding(f: &crate::ken::KnowledgeFinding) -> Editor
             KS::Notice => Severity::Warn,
             KS::Info => Severity::Info,
         },
-        location: Location { chapter: chapter_label(f.chapter), paragraph: f.anchor, ..Default::default() },
+        location: Location { chapter, paragraph: f.anchor.or(first), ..Default::default() },
         message: f.message.clone(),
         hint: None,
         source: "knowledge",
         autofixable: false,
+        id: Default::default(),
     }
+    .about(format!("{}~{}", f.character.to_lowercase(), f.topic.to_lowercase()))
 }
 
 /// BD-P3 — map a BONDS relationship finding into the shared worklist. The
@@ -689,7 +927,12 @@ pub(crate) fn from_knowledge_finding(f: &crate::ken::KnowledgeFinding) -> Editor
 /// [`from_knowledge_finding`] exactly; the `category` is the finding kind so
 /// [`response_kind`] can route `unearned_shift` to a Decision (the others stay
 /// Brief). BONDS shares KEN's `Severity`, so the mapping is identical.
-pub(crate) fn from_bonds_finding(f: &crate::bonds::BondFinding) -> EditorialFinding {
+pub(crate) fn from_bonds_finding(
+    f: &crate::bonds::BondFinding,
+    h: &crate::store::hierarchy::Hierarchy,
+    book: &crate::store::node::Node,
+) -> EditorialFinding {
+    let (chapter, first) = book_chapter(h, book, f.chapter);
     use crate::ken::Severity as KS;
     EditorialFinding {
         category: f.kind.to_string(),
@@ -698,12 +941,14 @@ pub(crate) fn from_bonds_finding(f: &crate::bonds::BondFinding) -> EditorialFind
             KS::Notice => Severity::Warn,
             KS::Info => Severity::Info,
         },
-        location: Location { chapter: chapter_label(f.chapter), paragraph: f.anchor, ..Default::default() },
+        location: Location { chapter, paragraph: f.anchor.or(first), ..Default::default() },
         message: f.message.clone(),
         hint: None,
         source: "bonds",
         autofixable: false,
+        id: Default::default(),
     }
+    .about(pair(&f.a, &f.b))
 }
 
 /// CANON-LEDGER-1 — surface a commitment fork (two agents disagree on a
@@ -732,7 +977,9 @@ pub(crate) fn from_canon_fork(f: &crate::canon::CommitmentForkView) -> Editorial
         hint: None,
         source: "canon",
         autofixable: false,
+        id: Default::default(),
     }
+    .about(format!("{}", f.unit.uid))
 }
 
 /// CANON-READER-1 (CR-P3) — a canon-reader finding → the shared worklist. The
@@ -759,12 +1006,55 @@ pub(crate) fn from_canon_finding(f: &crate::canon::read::CanonFinding) -> Editor
         hint: None,
         source: "canon",
         autofixable: false,
+        id: Default::default(),
     }
+    .about(format!("{}", f.decision))
+}
+
+/// The sorted, lower-cased entity list as a subject (`None`-like empty when
+/// the reader named none, so the key falls back to the message).
+fn entities(list: &[String]) -> String {
+    let mut v: Vec<String> = list.iter().map(|e| e.trim().to_lowercase()).filter(|e| !e.is_empty()).collect();
+    v.sort();
+    v.dedup();
+    v.join(",")
+}
+
+/// An unordered pair as a subject (`a⟷b` and `b⟷a` are one finding).
+fn pair(a: &str, b: &str) -> String {
+    entities(&[a.to_string(), b.to_string()]).replace(',', "⟷")
 }
 
 /// `"ch. N"` for a 1-based chapter ordinal, or `None` for book-level (0).
+/// A chapter's display label for a finding whose caller resolved its anchor.
 fn chapter_label(chapter: u32) -> Option<String> {
     (chapter > 0).then(|| format!("ch. {chapter}"))
+}
+
+/// The `ord`-th (1-based) top-level chapter of `book`, as KEN and BONDS
+/// number them: its title (the location label) and its first paragraph (the
+/// anchor of a finding that names no paragraph). Audit 3.27 C9: the old
+/// `ch. N` label keyed a finding by the chapter's position, so inserting a
+/// chapter re-keyed it, and `ch. 3` of two books collided.
+fn book_chapter(
+    h: &crate::store::hierarchy::Hierarchy,
+    book: &crate::store::node::Node,
+    ord: u32,
+) -> (Option<String>, Option<Uuid>) {
+    use crate::store::node::NodeKind;
+    if ord == 0 {
+        return (None, None);
+    }
+    let Some(ch) = h
+        .children_of(Some(book.id))
+        .into_iter()
+        .filter(|n| n.kind == NodeKind::Chapter)
+        .nth(ord as usize - 1)
+    else {
+        return (Some(format!("ch. {ord}")), None);
+    };
+    let first = h.collect_subtree(ch.id).into_iter().find(|id| h.get(*id).is_some_and(|n| n.kind == NodeKind::Paragraph));
+    (Some(ch.title.clone()), first)
 }
 
 /// Rank + dedup a flat list of findings into the report: sort by severity
@@ -802,7 +1092,9 @@ pub fn aggregate(mut findings: Vec<EditorialFinding>) -> EditorialReport {
         warnings,
         infos,
         deferred: 0,
+        returned: 0,
         stale: false,
+        since: None,
     }
 }
 
@@ -887,6 +1179,7 @@ mod tests {
             hint: None,
             source: "doctor",
             autofixable: false,
+            id: Default::default(),
         };
         let fp = f.fingerprint();
         assert_eq!(fp, f.clone().fingerprint(), "fingerprint is stable");
@@ -915,6 +1208,7 @@ mod tests {
             hint: None,
             source: "stylist",
             autofixable: false,
+            id: Default::default(),
         };
         let p = Uuid::new_v4();
         let a = mk(Some(p), Some((10, 14)));
@@ -976,6 +1270,7 @@ mod tests {
             hint: None,
             source: "doctor",
             autofixable: false,
+            id: Default::default(),
         };
         let decision = EditorialFinding { category: "co_location".into(), ..echo.clone() };
         // No filters → everything passes.
@@ -1001,6 +1296,7 @@ mod tests {
             hint: None,
             source: "doctor",
             autofixable: false,
+            id: Default::default(),
         };
         let (a, b, c) = (mk("echo: `about` ×5"), mk("echo: `wind` ×4"), mk("echo: `grey` ×3"));
         let skips: BTreeSet<String> = [a.fingerprint(), c.fingerprint()].into_iter().collect();
@@ -1027,6 +1323,7 @@ mod tests {
             hint: None,
             source: "doctor",
             autofixable: false,
+            id: Default::default(),
         };
         assert!(mk("echo", true).rewritable(), "echo + a paragraph → rewritable");
         assert!(!mk("echo", false).rewritable(), "no paragraph → not rewritable");
@@ -1109,6 +1406,7 @@ mod tests {
             hint: None,
             source: "doctor",
             autofixable: false,
+            id: Default::default(),
         };
         assert_eq!(f.response(), ResponseKind::Decision);
         assert_eq!(ResponseKind::Decision.label(), "decision");
@@ -1219,6 +1517,7 @@ mod tests {
             hint: None,
             source: "x",
             autofixable: false,
+            id: Default::default(),
         };
         let findings = vec![mk("echo"), mk("editor"), mk("filter")];
         let q = batch_fix_queue(&findings, None);
@@ -1247,6 +1546,7 @@ mod tests {
             hint: None,
             source: "x",
             autofixable: false,
+            id: Default::default(),
         };
         let report = vec![
             mk("echo"),        // Rewrite → batched
@@ -1283,6 +1583,7 @@ mod tests {
             hint: None,
             source: "world",
             autofixable: false,
+            id: Default::default(),
         };
         assert!(anach.rewritable(), "anachronism + a paragraph → rewritable");
         // RD-P3 — the decision flow reconciles through a Paragraph fix.
@@ -1303,6 +1604,7 @@ mod tests {
             hint: None,
             source: "style",
             autofixable: false,
+            id: Default::default(),
         };
         let findings = vec![
             mk("show-tell", true, Some((0, 3))), // rewritable (span)
@@ -1355,6 +1657,7 @@ mod tests {
             hint: None,
             source: "doctor",
             autofixable: false,
+            id: Default::default(),
         };
         let r = aggregate(vec![
             mk(Severity::Info, "echo", "z"),
@@ -1365,5 +1668,89 @@ mod tests {
         assert_eq!(r.findings.len(), 3, "the duplicate is dropped");
         assert_eq!(r.findings[0].severity, Severity::Error, "errors first");
         assert_eq!((r.errors, r.warnings, r.infos), (1, 1, 1));
+    }
+
+    fn keyed(source: &'static str, category: &str, para: Option<Uuid>, msg: &str) -> EditorialFinding {
+        EditorialFinding {
+            category: category.into(),
+            severity: Severity::Warn,
+            location: Location { paragraph: para, chapter: Some("ch. 3".into()), ..Default::default() },
+            message: msg.into(),
+            hint: None,
+            source,
+            autofixable: false,
+            id: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_key_ignores_wording_when_the_finding_has_a_subject() {
+        let p = Some(Uuid::from_u128(3));
+        let a = keyed("knowledge", "leaked_secret", p, "Mara uses the vault code in ch. 3").about("mara~vault code");
+        let b = keyed("knowledge", "leaked_secret", p, "Mara uses the vault code (ch. 4, 2nd time)").about("mara~vault code");
+        assert_eq!(a.key(), b.key());
+        assert_ne!(a.fingerprint(), b.fingerprint(), "the old fingerprint did move");
+        // A different subject, anchor, category or source is a different finding.
+        assert_ne!(a.key(), keyed("knowledge", "leaked_secret", p, "x").about("tom~vault code").key());
+        assert_ne!(a.key(), keyed("knowledge", "leaked_secret", Some(Uuid::from_u128(4)), "x").about("mara~vault code").key());
+        assert_ne!(a.key(), keyed("knowledge", "premature_knowledge", p, "x").about("mara~vault code").key());
+        assert_ne!(a.key(), keyed("bonds", "leaked_secret", p, "x").about("mara~vault code").key());
+    }
+
+    #[test]
+    fn without_a_subject_the_key_uses_the_message_minus_its_numbers() {
+        // Plan warnings carry no location at all.
+        let a = from_plan_warning("tension: chapter 7 sags for 3 scenes");
+        let a2 = from_plan_warning("tension: chapter 7 sags for 4 scenes");
+        let b = from_plan_warning("tension: chapter 8 sags for 4 scenes");
+        let c = from_plan_warning("tension: the climax arrives too early");
+        // Counts drop out; the place stays (audit 3.27 C8: chapters 7 and 8
+        // shared one key, so dismissing one hid both).
+        assert_eq!(a.key(), a2.key());
+        assert_ne!(a.key(), b.key());
+        assert_ne!(a.key(), c.key());
+        assert_ne!(
+            from_plan_warning("pacing: Act 1 is 40% of the book").key(),
+            from_plan_warning("pacing: Act 2 is 38% of the book").key()
+        );
+        // An anchored finding still drops every number.
+        let p = Some(Uuid::from_u128(5));
+        assert_eq!(
+            keyed("doctor", "echo", p, "7 echoes in chapter 3").key(),
+            keyed("doctor", "echo", p, "8 echoes in chapter 4").key()
+        );
+        assert_eq!(normalise_message("  Seven  ECHOES in ch. 12 "), "seven echoes in ch.");
+        // An empty subject is no subject.
+        assert_eq!(keyed("plan", "tension", None, "m").about("  ").id.subject, None);
+    }
+
+    #[test]
+    fn mapper_subjects_are_order_free_and_case_free() {
+        assert_eq!(pair("Mara", "tom"), pair("Tom", "mara"));
+        assert_eq!(entities(&["Tavern".into(), "mara".into(), "MARA".into()]), "mara,tavern");
+    }
+
+    #[test]
+    fn stamp_ids_fills_keys_and_hashes_each_anchor_once() {
+        let p = Uuid::from_u128(9);
+        let mut v = vec![
+            keyed("continuity", "timeline", Some(p), "a").about("mara"),
+            keyed("continuity", "numeric", Some(p), "b").about("mara"),
+            keyed("plan", "tension", None, "c"),
+        ];
+        let mut reads = 0;
+        stamp_ids(&mut v, |id| {
+            reads += 1;
+            (id == p).then(|| "  The tavern was quiet.\n".to_string())
+        });
+        assert_eq!(reads, 1, "one read per anchor paragraph");
+        assert_eq!(v[0].id.anchor_fp, Some(text_fp("The tavern was quiet.")));
+        assert_eq!(v[0].id.anchor_fp, v[1].id.anchor_fp);
+        assert_eq!(v[2].id.anchor_fp, None);
+        assert!(v.iter().all(|f| f.id.key == f.key()));
+        // The key is serialised for `edit --json`; the subject is not.
+        let json = serde_json::to_value(&v[0]).unwrap();
+        assert_eq!(json["key"], v[0].key());
+        assert!(json.get("subject").is_none());
     }
 }

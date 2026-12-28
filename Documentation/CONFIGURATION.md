@@ -825,7 +825,18 @@ Both keys are overridden per run by
     citations: "off",
     // drop notes whose fact has no Sources entry;
     // mark a link whose paragraph changed "(stale)"
-    strict_citations: false
+    strict_citations: false,
+    markdown: {
+      // pandoc | rendered
+      citations: "pandoc"
+    }
+    // 3.27 — how the conlang travels with the book
+    conlang: {
+      // footnote | gloss | none
+      first_use: "footnote",
+      // used | full | off
+      appendix: "used"
+    }
   }
 }
 ```
@@ -840,11 +851,51 @@ Both keys are overridden per run by
   unknown value fails `inkhaven export` with the
   valid list; the TUI's `Ctrl+B O` falls back to
   `off` with a warning in the log.
+- `markdown.citations` (3.27) — `pandoc` (default)
+  writes `@key` as `[@key]` / `[@key, p. 12]` for
+  pandoc's citeproc; `rendered` formats each cite in
+  `sources.bibliography_style` and closes the file
+  with a Bibliography section of the cited works,
+  for Markdown read as is.
 - `strict_citations` — keep only notes that
   resolve to a Sources `@key`, and prefix a note
   whose paragraph changed after citing with
   `(stale)` (not in `keys` mode, where a bare
   `@key` has nowhere to carry it).
+- `conlang.first_use` (3.27) — the first use of a
+  conlang word per chapter: `footnote` (default:
+  pronunciation, gloss, root and cell), `gloss`
+  (the gloss in parentheses) or `none`. Typst, PDF
+  and EPUB footnotes; the HTML site's page Notes
+  plus a `title` tooltip. `#lang("kel", gloss:
+  "…")[…]` gives the author's gloss, `note: false`
+  suppresses it. See [CONLANG.md](CONLANG.md).
+- `conlang.appendix` (3.27) — the Language
+  appendix: `used` (default: the headwords the prose
+  uses), `full` (the whole dictionary) or `off`. In
+  the assembled Typst book, `export typst|pdf`, the
+  EPUB and the HTML Language page.
+
+## `manuscript` (3.27+)
+
+How `inkhaven manuscript` (Typst) and `inkhaven docx` show a
+`#lang("…")[…]` conlang span.
+
+```hjson
+{
+  manuscript: {
+    // italic | plain
+    conlang: "italic"
+  }
+}
+```
+
+- `conlang` — `italic` (default: the span's text in
+  italics, the Shunn convention for foreign words;
+  emphasis inside the span is dropped so it does not
+  toggle back to roman) or `plain` (the text as
+  ordinary prose). Either way the `#lang(…)` markup
+  is removed.
 
 ## Migration and forward compatibility
 
@@ -1400,6 +1451,28 @@ overwrite anywhere the user could reach
 (`~/.ssh/authorized_keys`, system files with
 sudo, etc.).  Confinement is the safer default.
 
+### `scripting.eval_timeout_ms` / `scripting.hook_timeout_ms` (3.27+)
+
+A time budget for Bund code, in milliseconds. A loop (`while`, `do`, `for`,
+`loop`, `*loop`, `times`) or a registered word that is still running past it
+stops with *script exceeded its time budget*; the editor keeps running and the
+error is reported like any other script error. `0` = no limit.
+
+```hjson
+{
+  scripting: {
+    eval_timeout_ms: 60000  // default — Ctrl+Z E, `inkhaven bund`,
+                            // the bootstrap and Script nodes at open
+    hook_timeout_ms: 5000   // default — one hook fire (hook.on_save, …),
+                            // which runs on the editor's thread
+  }
+}
+```
+
+Recursion is bounded whatever the budget: a registered word that calls itself
+without end stops with *script recursion too deep* before the native stack is
+exhausted (it used to abort the whole process).
+
 ## 1.2.16 — new HJSON blocks
 
 ### `backup.amber_threshold` (1.2.16+)
@@ -1477,6 +1550,29 @@ cite or uncite.
 {
   editor: {
     show_citation_glyphs: false
+  }
+}
+```
+
+### `editor.gutter_marks` (3.27+)
+
+Marks in the editor's line-number gutter for
+the findings anchored to the open paragraph —
+research drift, stale citations, retracted
+sources, anachronisms, continuity, conlang
+forms, sourcing and the rest of the Output
+pane's anchored rows. One mark per line, the
+most severe first (Typst error → contradiction
+→ warning → info), drawn with the row kind's
+glyph. `Ctrl+V !` opens the row on the cursor
+line. On by default; `false` keeps the gutter
+to Typst diagnostics (always shown). See
+[`OUTPUT_PANE.md`](OUTPUT_PANE.md).
+
+```hjson
+{
+  editor: {
+    gutter_marks: false
   }
 }
 ```
@@ -2974,7 +3070,7 @@ citations and renders the bibliography. The `sources` block tunes it:
 ```hjson
 sources: {
   all: true                    // collect every entry, regardless of chapter
-  bibliography_style: ieee     // Typst #bibliography style (CSL name)
+  bibliography_style: ieee     // CSL style name or a .csl path, every format
   auto_bibliography: true      // append #bibliography(...) automatically
 }
 ```
@@ -2986,7 +3082,12 @@ sources: {
   `inkhaven sources check` and the `Ctrl+V @` picker honour the same scope.
 - `bibliography_style` (default `ieee`) — the style passed to Typst's
   `#bibliography(..., style: "…")`. Any CSL style name Typst accepts works
-  (`apa`, `chicago-author-date`, `mla`, …).
+  (`apa`, `chicago-author-date`, `mla`, …), or a path to a `.csl` file
+  (relative to the project root). Since 3.27 the HTML site, the EPUB and the
+  Markdown export in `rendered` mode format citations and the bibliography
+  with the same style, through the same engine (hayagriva), so every format
+  agrees. A style that cannot be loaded falls back, outside Typst, to the
+  3.25 author-year format with a note.
 - `auto_bibliography` (default `true`) — append the `#bibliography(...)` line
   during assembly. Set `false` if you'd rather place it by hand in your Typst
   setup (the `sources.bib` file is still written whenever entries exist).
@@ -3207,6 +3308,7 @@ docs: {
   index: {
     from_glossary: true
     terms:         []
+    conlang:       false    // 3.27 — add the conlang words the prose uses
   }
 }
 ```
@@ -3220,6 +3322,7 @@ docs: {
 | `variables` | map<string, string> | `{}` | TDOC-3 `{{key}}` substitutions applied at assembly across every export. |
 | `index.from_glossary` | bool | `true` | Include every Glossary canonical term (synonyms become `see`-refs). |
 | `index.terms` | list of strings | `[]` | Extra index terms (names, topics) beyond the Glossary. |
+| `index.conlang` | bool | `false` | (3.27) Add the conlang headwords the prose uses (inside `#lang` spans), as `<Language> — <headword>`. |
 
 ### `html`
 
@@ -3235,7 +3338,7 @@ docs: {
     template_dir:   "html"
     variables_file: "html.hjson"
     search:         true
-    citation_style: "author-year"
+    citation_style: null          // retired in 3.27, see below
     include: {
       sources:    true
       glossary:   true
@@ -3258,7 +3361,7 @@ docs: {
 | `template_dir` | string | `"html"` | Project override root holding `functional/` and/or `theme/` template files; a file there wins over the bundled default. |
 | `variables_file` | string | `"html.hjson"` | HJSON file whose parsed contents are exposed to templates as `site`. |
 | `search` | bool | `true` | TDOC-4.2 — build the client-side search index (accepted now, wired later). |
-| `citation_style` | string | `"author-year"` | TDOC-4.2 — `author-year` or `numeric` (accepted now, wired later). |
+| `citation_style` | string \| null | `null` | **Retired in 3.27.** The site formats citations in `sources.bibliography_style`. When still set, `author-year` maps to the CSL style `chicago-author-date` and `numeric` to `ieee` for this release, with a note on each export; remove it to follow `sources.bibliography_style`. |
 | `include.sources` | bool | `true` | Fold the Sources companion book into the site. |
 | `include.glossary` | bool | `true` | Fold the Glossary in. |
 | `include.characters` | bool | `false` | Fold Characters in. |

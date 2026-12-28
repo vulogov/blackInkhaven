@@ -32,6 +32,8 @@ pub mod goals;
 pub mod readthrough;
 pub mod revise;
 pub mod chronicle;
+pub mod triage;
+pub mod changes;
 pub mod knowledge;
 pub mod bonds;
 pub mod cast;
@@ -954,6 +956,11 @@ pub enum Command {
         /// LLM provider override for `--deep`.
         #[arg(long)]
         provider: Option<String>,
+        /// 3.27 RS-C — report only the findings that touch what changed since
+        /// this point: a CHRONICLE milestone, a date or duration (`3d`), a git
+        /// ref, or `last-run`. The whole book is still read.
+        #[arg(long)]
+        since: Option<String>,
     },
 
     /// 1.3.11 WORLD-3 — `inkhaven world`: a consolidated world-consistency
@@ -1286,6 +1293,13 @@ pub enum Command {
         /// With `--zotero`: import only this collection (and its sub-collections).
         #[arg(long, value_name = "NAME", requires = "zotero")]
         collection: Option<String>,
+        /// 3.27 RS-L — with `--zotero`: refresh the metadata of entries the
+        /// library already matched (title, authors, year, journal, pages, DOI,
+        /// …) from Zotero, printing a field diff. Still one-way and read-only:
+        /// nothing is written to Zotero. Records the item's `dateModified`, so
+        /// an unchanged item is skipped next time. Honours `--dry-run`.
+        #[arg(long = "update", requires = "zotero")]
+        zotero_update: bool,
         /// R2-F — with `--batch`, insert facts that clear `--confidence`
         /// (otherwise the report lists candidates only).
         #[arg(long)]
@@ -1435,6 +1449,11 @@ pub enum Command {
         /// With `--check`: fail when more contradiction / tension edges are open.
         #[arg(long, requires = "check", value_name = "N")]
         max_contradictions: Option<usize>,
+        /// 3.27 RS-L — with `--check`: fail when more Sources entries are
+        /// retracted, cited or not (as `inkhaven sources health` last found;
+        /// no network). `sources health` itself exits 1 only for cited ones.
+        #[arg(long, requires = "check", value_name = "N")]
+        max_retracted: Option<usize>,
         /// 3.24 RESRCH-ANSWER — `/upgrade all` from the shell: for every
         /// `model`-origin fact under the Facts book (`all`) or a Facts path,
         /// gather what Wikidata / OpenAlex / arXiv say about the claim, ask the
@@ -1734,6 +1753,39 @@ pub enum Command {
         #[command(subcommand)]
         cmd: Option<ChronicleCommand>,
     },
+    /// 3.27 RS-B — what changed in the manuscript since a point: added,
+    /// edited, removed and moved paragraphs, and word deltas per chapter.
+    /// `--since` takes a CHRONICLE milestone label, a date (`2026-12-20`), a
+    /// duration (`12h`, `3d`, `2w`), a git ref, or `last-run` (the previous
+    /// Editorial Pass); prefix `milestone:`, `date:` or `git:` to be explicit.
+    /// Default: the latest milestone, else the last run.
+    Changes {
+        #[arg(long)]
+        since: Option<String>,
+        /// Restrict to one book (slug or title).
+        #[arg(long)]
+        book_name: Option<String>,
+        #[arg(long)]
+        json: bool,
+        /// 3.27 RS-D — the regression report: findings introduced and cleared
+        /// (by your edits or elsewhere), threads opened and closed, voices that
+        /// moved, and the word deltas.
+        #[arg(long)]
+        report: bool,
+        /// Exit 1 when the revision introduced a finding at or above this
+        /// severity (`error` | `warn` | `info`) — a pre-push gate. Implies
+        /// `--report`.
+        #[arg(long, value_parser = ["error", "warn", "info"])]
+        fail_on_introduced: Option<String>,
+    },
+    /// 3.27 RS-A — the judged findings. A finding you dismiss or mark intended
+    /// stays hidden from `edit`, `read` and the readers' counts while the
+    /// paragraph it was judged against reads the same; once that paragraph
+    /// changes, it comes back. Keys come from `inkhaven edit --json`.
+    Triage {
+        #[command(subcommand)]
+        cmd: TriageCommand,
+    },
     /// KEN-1 (2.6) — the knowledge check: who knows what, when. Flags a character
     /// acting on a fact before they could know it (`premature_knowledge`), a
     /// `secret:` used by someone never told it (`leaked_secret`), or a declared
@@ -1758,6 +1810,11 @@ pub enum Command {
         /// model KEN reasons over) instead of the epistemic-break findings.
         #[arg(long)]
         ledger: bool,
+        /// 3.27 RS-C — report only the findings that touch what changed since
+        /// this point: a CHRONICLE milestone, a date or duration (`3d`), a git
+        /// ref, or `last-run`. The whole book is still read.
+        #[arg(long)]
+        since: Option<String>,
     },
     /// BONDS-1 (3.1) — the relationship check: are the bonds between characters
     /// earned on the page, or merely asserted? Flags a declared bond barely on the
@@ -1785,6 +1842,11 @@ pub enum Command {
         /// analog of `knowledge --ledger`.
         #[arg(long)]
         ledger: bool,
+        /// 3.27 RS-C — report only the findings that touch what changed since
+        /// this point: a CHRONICLE milestone, a date or duration (`3d`), a git
+        /// ref, or `last-run`. The whole book is still read.
+        #[arg(long)]
+        since: Option<String>,
     },
     /// ENSEMBLE (3.2) — the Dramatis Personae: the book's cast joined with their
     /// declared BONDS relationships and their CHAR-1 arc state ("who is in this
@@ -1808,6 +1870,11 @@ pub enum Command {
         /// Emit the summary as JSON.
         #[arg(long)]
         json: bool,
+        /// 3.27 RS-C — report only the findings that touch what changed since
+        /// this point: a CHRONICLE milestone, a date or duration (`3d`), a git
+        /// ref, or `last-run`. The whole book is still read.
+        #[arg(long)]
+        since: Option<String>,
     },
     /// LECTOR-1 (2.3) — the read-through report: the book read forward, once, as a
     /// first reader. The measured intensity curve + per-chapter scene/sequel beat +
@@ -1827,6 +1894,11 @@ pub enum Command {
         /// Emit the report as JSON.
         #[arg(long)]
         json: bool,
+        /// 3.27 RS-C — report only the findings that touch what changed since
+        /// this point: a CHRONICLE milestone, a date or duration (`3d`), a git
+        /// ref, or `last-run`. The whole book is still read.
+        #[arg(long)]
+        since: Option<String>,
     },
     /// Road to 1.4.0 — the writing-goals report: project + per-book word totals,
     /// today vs the daily goal, current streak (with grace), per-book pace +
@@ -2476,6 +2548,11 @@ pub enum ContinuityCommand {
         /// Run the coherence pass even if the cost estimate exceeds `--max-cost`.
         #[arg(long)]
         force: bool,
+        /// 3.27 RS-C — report only the findings that touch what changed since
+        /// this point: a CHRONICLE milestone, a date or duration (`3d`), a git
+        /// ref, or `last-run`. The whole book is still read.
+        #[arg(long)]
+        since: Option<String>,
     },
 }
 
@@ -2979,6 +3056,11 @@ pub enum ChorusCommand {
         book: Option<String>,
         #[arg(long)]
         json: bool,
+        /// 3.27 RS-C — report only the findings that touch what changed since
+        /// this point: a CHRONICLE milestone, a date or duration (`3d`), a git
+        /// ref, or `last-run`. The whole book is still read.
+        #[arg(long)]
+        since: Option<String>,
     },
     /// The book-scale voice report (CH-P8) — one dashboard: the narrator's voice
     /// profile, the character voices + distinctiveness, and the Inner Stylist's
@@ -3120,6 +3202,24 @@ pub enum SourcesCommand {
         /// LLM provider override for the `--ai` track.
         #[arg(long)]
         provider: Option<String>,
+    },
+    /// 3.27 RS-L — source health: look every entry with a DOI up on OpenAlex
+    /// and report the retracted ones, with every paragraph that cites them
+    /// (a typed `@key`, or a cited fact sourced from the work). A changed
+    /// status is written into the entry (`status`, `checked_at`); the lookups
+    /// are cached for 30 days in `.inkhaven/source-health.json`. Each citing
+    /// paragraph gets a `source_retracted` Output row. Exits non-zero when a
+    /// cited source is retracted.
+    Health {
+        /// Look every DOI up again, ignoring the cache.
+        #[arg(long, conflicts_with = "offline")]
+        refresh: bool,
+        /// No network: report what the cache and the entries say.
+        #[arg(long)]
+        offline: bool,
+        /// Machine-readable JSON report.
+        #[arg(long)]
+        json: bool,
     },
     /// List the citation entries defined in the Sources book.
     List {
@@ -3810,6 +3910,63 @@ pub enum WordnetCommand {
     },
     /// List the available sources and which are installed.
     List,
+}
+
+/// 3.27 RS-A — `inkhaven triage` verbs.
+#[derive(Debug, clap::Subcommand)]
+pub enum TriageCommand {
+    /// Every judged finding, and whether it is still hidden or back.
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Dismiss a finding (not now / not a problem).
+    Dismiss {
+        /// The finding's key, as `inkhaven edit --json` prints it.
+        key: String,
+        /// Why, for your own record.
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Mark a finding intended (the author meant it).
+    Intend {
+        key: String,
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// 3.27 RS-E — snooze a finding: hidden for `--days` (default 7), or until
+    /// its paragraph changes, whichever comes first.
+    Snooze {
+        key: String,
+        #[arg(long, default_value_t = 7)]
+        days: i64,
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// 3.27 RS-F — record a CANON decision for a finding (offered by `intend`):
+    /// a Committed or Canonical decision stops the readers reporting it;
+    /// retconning it later reopens the finding.
+    Canon {
+        key: String,
+        /// The decision's gist (default: pre-filled from the finding).
+        #[arg(long)]
+        gist: Option<String>,
+        /// world-fact | character-trait | plot-point | reveal | setup
+        /// (default: from the finding's category).
+        #[arg(long)]
+        kind: Option<String>,
+        /// floated | drafted | committed | canonical.
+        #[arg(long, default_value = "drafted")]
+        level: String,
+    },
+    /// Forget one judgement, so the finding shows again.
+    Reopen { key: String },
+    /// Forget judgements in bulk.
+    Clear {
+        /// Which: `dismissed`, `intended`, `snoozed` or `all`.
+        #[arg(long, default_value = "dismissed")]
+        state: String,
+    },
 }
 
 /// CHRONICLE-1 (2.5) — `inkhaven chronicle` verbs.
@@ -5107,6 +5264,31 @@ pub enum LanguageCommand {
         /// Add the derived forms to the daughter's Dictionary.
         #[arg(long)]
         yes: bool,
+        /// 3.27 RS-J — apply only the rules dated up to this point (a Timeline
+        /// year or an era of the daughter's Meta/overview); undated rules
+        /// always apply.
+        #[arg(long)]
+        at: Option<String>,
+    },
+
+    /// 3.27 RS-J — scaffold a daughter language of `proto`: the book, a Meta
+    /// overview pointing at the proto (with its eras), the inventory after the
+    /// sound-change chain, the diachronics block (empty unless `--rule` is
+    /// given), then the derived lexicon. `family-tree` and `cognates` pick it
+    /// up.
+    NewDaughter {
+        /// The proto language (a language book).
+        proto: String,
+        /// The new daughter's name.
+        name: String,
+        /// Apply only the rules dated up to this point (a year or an era of
+        /// the proto's Meta/overview).
+        #[arg(long)]
+        at: Option<String>,
+        /// A sound change, SPE (`p > f / _ #`); repeat in order. `rule@since`
+        /// dates it (`k > h / V _ V@late_age`).
+        #[arg(long = "rule")]
+        rules: Vec<String>,
     },
 
     /// LANG-1 P3.5 — add an idiom (a phrase with a literal word-by-word gloss
@@ -7123,6 +7305,17 @@ fn command_mutates(command: &Command) -> bool {
             )
             | Command::Snapshots(SnapshotsCommand::Prune { .. })
             | Command::Sources(SourcesCommand::Import { .. })
+            // Audit 3.27 C1: these write the store or the findings DB too.
+            | Command::Sources(SourcesCommand::Health { offline: false, .. })
+            | Command::Triage {
+                cmd: TriageCommand::Canon { .. }
+                    | TriageCommand::Dismiss { .. }
+                    | TriageCommand::Intend { .. }
+                    | TriageCommand::Snooze { .. }
+                    | TriageCommand::Reopen { .. }
+                    | TriageCommand::Clear { .. },
+            }
+            | Command::Research { zotero: Some(_), .. }
             | Command::Thread(ThreadCommand::Add { .. })
             | Command::Canon(
                 CanonCommand::Ground { .. }
@@ -7180,6 +7373,8 @@ fn command_mutates(command: &Command) -> bool {
                     | LanguageCommand::MetaphorAdd { .. }
                     | LanguageCommand::LinkPlace { .. }
                     | LanguageCommand::LinkCharacter { .. }
+                    | LanguageCommand::DeriveLexicon { yes: true, .. }
+                    | LanguageCommand::NewDaughter { .. }
             )
     )
 }
@@ -7662,6 +7857,7 @@ impl Cli {
                 fulltext,
                 zotero,
                 collection,
+                zotero_update,
                 claims,
                 section,
                 auto_confirm,
@@ -7705,6 +7901,7 @@ impl Cli {
                 max_stale,
                 max_dead,
                 max_contradictions,
+                max_retracted,
                 upgrade,
                 max,
             } => crate::research::run(
@@ -7723,6 +7920,7 @@ impl Cli {
                     fulltext,
                     zotero,
                     collection,
+                    zotero_update,
                     claims,
                     section,
                     auto_confirm,
@@ -7766,6 +7964,7 @@ impl Cli {
                     max_stale,
                     max_dead,
                     max_contradictions,
+                    max_retracted,
                     upgrade,
                     max,
                 },
@@ -7820,20 +8019,47 @@ impl Cli {
             Command::Revise { book_name, json } => {
                 revise::run(&project, book_name.as_deref(), json).map_err(Into::into)
             }
-            Command::Knowledge { book_name, json, deep, max_cost, ledger } => {
-                knowledge::run(&project, book_name.as_deref(), json, deep, max_cost, ledger)
+            Command::Knowledge { book_name, json, deep, max_cost, ledger, since } => {
+                knowledge::run(&project, book_name.as_deref(), json, deep, max_cost, ledger, since.as_deref())
                     .map_err(Into::into)
             }
-            Command::Bonds { book_name, json, deep, max_cost, ledger } => {
-                bonds::run(&project, book_name.as_deref(), json, deep, max_cost, ledger)
+            Command::Bonds { book_name, json, deep, max_cost, ledger, since } => {
+                bonds::run(&project, book_name.as_deref(), json, deep, max_cost, ledger, since.as_deref())
                     .map_err(Into::into)
             }
             Command::Cast { book_name, json } => {
                 cast::run(&project, book_name.as_deref(), json).map_err(Into::into)
             }
-            Command::Read { book_name, json } => {
-                read::run(&project, book_name.as_deref(), json).map_err(Into::into)
+            Command::Read { book_name, json, since } => {
+                read::run(&project, book_name.as_deref(), json, since.as_deref()).map_err(Into::into)
             }
+            Command::Changes { since, book_name, json, report, fail_on_introduced } => {
+                if report || fail_on_introduced.is_some() {
+                    changes::report(&project, since.as_deref(), book_name.as_deref(), json, fail_on_introduced.as_deref())
+                        .map_err(Into::into)
+                } else {
+                    changes::run(&project, since.as_deref(), book_name.as_deref(), json).map_err(Into::into)
+                }
+            }
+            Command::Triage { cmd } => match cmd {
+                TriageCommand::List { json } => triage::list(&project, json).map_err(Into::into),
+                TriageCommand::Dismiss { key, note } => {
+                    triage::judge(&project, &key, crate::triage::State::Dismissed, note.as_deref())
+                        .map_err(Into::into)
+                }
+                TriageCommand::Intend { key, note } => {
+                    triage::judge(&project, &key, crate::triage::State::Intended, note.as_deref())
+                        .map_err(Into::into)
+                }
+                TriageCommand::Snooze { key, days, note } => {
+                    triage::snooze(&project, &key, days, note.as_deref()).map_err(Into::into)
+                }
+                TriageCommand::Canon { key, gist, kind, level } => {
+                    triage::canon(&project, &key, gist.as_deref(), kind.as_deref(), &level).map_err(Into::into)
+                }
+                TriageCommand::Reopen { key } => triage::reopen(&project, &key).map_err(Into::into),
+                TriageCommand::Clear { state } => triage::clear_named(&project, &state).map_err(Into::into),
+            },
             Command::Chronicle { cmd } => match cmd {
                 None => chronicle::trend(&project, None, false).map_err(Into::into),
                 Some(ChronicleCommand::Mark { label, git_ref, book_name }) => {
@@ -7850,8 +8076,8 @@ impl Cli {
                     chronicle::diff(&project, &from, &to, book_name.as_deref(), json).map_err(Into::into)
                 }
             },
-            Command::Readthrough { deep, max_cost, force, json } => {
-                readthrough::run(&project, deep, max_cost, force, json).map_err(Into::into)
+            Command::Readthrough { deep, max_cost, force, json, since } => {
+                readthrough::run(&project, deep, max_cost, force, json, since.as_deref()).map_err(Into::into)
             }
             Command::Goals => goals::run(&project).map_err(Into::into),
             Command::FactCheck { text, paragraph, slow, max_cost, force, timeline_aware, timeline_only } => {
@@ -7977,7 +8203,7 @@ impl Cli {
             Command::Plan(cmd) => {
                 plan::run(&project, cmd).map_err(Into::into)
             }
-            Command::Edit { json, only, book_name, show_deferred, deep, provider } => {
+            Command::Edit { json, only, book_name, show_deferred, deep, provider, since } => {
                 editorial::run(
                     &project,
                     json,
@@ -7986,6 +8212,7 @@ impl Cli {
                     show_deferred,
                     deep,
                     provider.as_deref(),
+                    since.as_deref(),
                 )
                 .map_err(Into::into)
             }

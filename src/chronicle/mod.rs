@@ -10,7 +10,8 @@
 //! module. The whole diagnostic state is captured from one headless
 //! [`crate::cli::editorial::collect`] call (CH-P1), and the cleared/introduced diff
 //! is a set difference over each [`EditorialFinding`](crate::editorial::EditorialFinding)'s
-//! stable `fingerprint()` (CH-P3).
+//! stable `key()` (3.27 RS-A; pre-3.27 milestones fall back to the message
+//! `fingerprint()`, CH-P3).
 //!
 //! CH-P0 laid the substrate; CH-P1..P5 wired it into capture, the trend/diff, the
 //! REDLINE hook, the dashboard, and the Bund surface.
@@ -145,6 +146,8 @@ fn finding_ref(f: &EditorialFinding) -> FindingRef {
         severity: sev_word(f.severity).to_string(),
         location: Some(f.location.label()).filter(|s| s.as_str() != "—"),
         paragraph: f.location.paragraph,
+        key: Some(if f.id.key.is_empty() { f.key() } else { f.id.key.clone() }),
+        anchor_fp: f.id.anchor_fp,
     }
 }
 
@@ -153,8 +156,28 @@ fn finding_ref(f: &EditorialFinding) -> FindingRef {
 /// [`MetricVector`] + finding set. Deterministic (no live AI); the LECTOR
 /// `mean_intensity` enrichment is folded in at CH-P2.
 pub fn capture(project: &Path, book_name: Option<&str>) -> crate::error::Result<(MetricVector, Vec<FindingRef>)> {
-    let report = crate::cli::editorial::collect(project, book_name, None, false)?;
-    Ok(summarise(&report))
+    let (metrics, all, judged) = capture_all(project, book_name)?;
+    Ok((metrics, all.into_iter().filter(|f| f.key.as_ref().is_none_or(|k| !judged.contains(k))).collect()))
+}
+
+/// [`capture`] with the judged findings kept in the set, and their keys apart
+/// (audit 3.27 C38): a milestone records everything, so a finding whose
+/// snooze runs out later is *persisted*, not *introduced*; the comparison
+/// drops what is judged now from both sides. The metrics count open findings.
+pub fn capture_all(
+    project: &Path,
+    book_name: Option<&str>,
+) -> crate::error::Result<(MetricVector, Vec<FindingRef>, std::collections::HashSet<String>)> {
+    let full = crate::cli::editorial::collect(project, book_name, None, true)?;
+    let (metrics, _) = summarise(&crate::editorial::open_view(&full));
+    let (_, all) = summarise(&full);
+    let judged = full
+        .findings
+        .iter()
+        .filter(|f| crate::editorial::is_judged(f))
+        .map(|f| if f.id.key.is_empty() { f.key() } else { f.id.key.clone() })
+        .collect();
+    Ok((metrics, all, judged))
 }
 
 /// Capture and persist a milestone now, returning its metric vector. The no-IO
@@ -169,7 +192,11 @@ pub fn record(
     book_slug: Option<String>,
     git_ref: Option<String>,
 ) -> crate::error::Result<MetricVector> {
-    let (metrics, findings) = capture(project, book_name)?;
+    let (mut metrics, findings, _) = capture_all(project, book_name)?;
+    // 3.27 RS-D — the voices and open threads, for the regression report.
+    let (voices, threads) = crate::revision::report::capture_extras(project, book_name)?;
+    metrics.voices = Some(voices.into_iter().map(|v| (v.key, v.snap)).collect());
+    metrics.open_threads = Some(threads);
     let milestone = Milestone {
         id: Uuid::new_v4(),
         label: label.to_string(),
@@ -179,10 +206,15 @@ pub fn record(
         git_ref,
         metrics: metrics.clone(),
     };
+    // 3.27 RS-B — the paragraphs as they read now, so `--since <label>` is exact.
+    let paragraphs: Vec<crate::revision::Stamp> = crate::revision::current_for_project(project, book_name)?
+        .into_iter()
+        .map(|c| c.stamp)
+        .collect();
     let store = store::ChronicleStore::open_for_project(project)
         .map_err(|e| crate::error::Error::Store(e.to_string()))?;
     store
-        .insert_milestone(&milestone, &findings)
+        .insert_milestone_with(&milestone, &findings, &paragraphs)
         .map_err(|e| crate::error::Error::Store(e.to_string()))?;
     Ok(metrics)
 }
@@ -222,6 +254,15 @@ pub struct MetricVector {
     /// Count of `shape_sag` findings — a convenience mirror of `by_category`.
     #[serde(default)]
     pub sag_count: usize,
+    /// 3.27 RS-D — each character's CHORUS voice at the mark (`None` for a
+    /// milestone marked before 3.27). Keyed by name, or `book/name` when the
+    /// mark spans several books.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voices: Option<BTreeMap<String, crate::revision::report::VoiceSnap>>,
+    /// 3.27 RS-D — the LECTOR threads still open at the end of the read
+    /// (`None` before 3.27).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_threads: Option<Vec<String>>,
 }
 
 /// One captured draft milestone: its metric vector plus enough identity to trend
@@ -247,7 +288,7 @@ pub struct Milestone {
 /// finding sets (the cleared/introduced hook, CH-P3) and to jump to the paragraph
 /// (the dashboard, CH-P4). `fingerprint` is the finding's own stable
 /// `category ⟂ message` identity (matching REDLINE's defer key).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FindingRef {
     pub fingerprint: String,
     pub category: String,
@@ -257,6 +298,10 @@ pub struct FindingRef {
     pub location: Option<String>,
     /// The anchored paragraph, when the finding resolved to one (the jump target).
     pub paragraph: Option<Uuid>,
+    /// 3.27 RS-A — the finding's stable key (`None` in pre-3.27 milestones).
+    pub key: Option<String>,
+    /// 3.27 RS-A — FNV-1a of the anchor paragraph's text at the milestone.
+    pub anchor_fp: Option<u64>,
 }
 
 impl FindingRef {
@@ -298,15 +343,25 @@ fn sev_rank(sev: &str) -> u8 {
 /// `cleared` and `introduced` are sorted errors-first (the worst news at the top).
 /// Pure.
 pub fn diff_findings(old: &[FindingRef], new: &[FindingRef]) -> FindingDiff {
-    let old_fps: BTreeSet<&str> = old.iter().map(|f| f.fingerprint.as_str()).collect();
-    let new_fps: BTreeSet<&str> = new.iter().map(|f| f.fingerprint.as_str()).collect();
+    // 3.27 RS-A — compare by stable key when both milestones recorded keys, so a
+    // reworded finding is not reported as cleared-and-introduced. A pre-3.27
+    // milestone has none, and then both sides use the message fingerprint.
+    let by_key = old.iter().chain(new.iter()).all(|f| f.key.is_some());
+    let ident = |f: &FindingRef| -> String {
+        match (&f.key, by_key) {
+            (Some(k), true) => k.clone(),
+            _ => f.fingerprint.clone(),
+        }
+    };
+    let old_ids: BTreeSet<String> = old.iter().map(ident).collect();
+    let new_ids: BTreeSet<String> = new.iter().map(ident).collect();
 
     let mut cleared: Vec<FindingRef> =
-        old.iter().filter(|f| !new_fps.contains(f.fingerprint.as_str())).cloned().collect();
+        old.iter().filter(|f| !new_ids.contains(&ident(f))).cloned().collect();
     let mut introduced: Vec<FindingRef> =
-        new.iter().filter(|f| !old_fps.contains(f.fingerprint.as_str())).cloned().collect();
+        new.iter().filter(|f| !old_ids.contains(&ident(f))).cloned().collect();
     let persisted: Vec<FindingRef> =
-        new.iter().filter(|f| old_fps.contains(f.fingerprint.as_str())).cloned().collect();
+        new.iter().filter(|f| old_ids.contains(&ident(f))).cloned().collect();
 
     let by_severity = |v: &mut Vec<FindingRef>| {
         v.sort_by(|a, b| {
@@ -353,6 +408,7 @@ mod tests {
             hint: None,
             source: src,
             autofixable: false,
+            id: Default::default(),
         };
         let report = EditorialReport {
             findings: vec![
@@ -364,7 +420,9 @@ mod tests {
             warnings: 1,
             infos: 1,
             deferred: 2,
+            returned: 0,
             stale: true,
+            since: None,
         };
         let (m, refs) = summarise(&report);
         assert_eq!(m.total, 3);
@@ -432,6 +490,8 @@ mod tests {
             severity: sev.into(),
             location: None,
             paragraph: None,
+            key: None,
+            anchor_fp: None,
         }
     }
 
@@ -480,9 +540,32 @@ mod tests {
             severity: sev.into(),
             location: None,
             paragraph: None,
+            key: None,
+            anchor_fp: None,
         };
         assert!(mk("error").is_error());
         assert!(!mk("warn").is_error());
         assert!(!mk("info").is_error());
+    }
+
+    #[test]
+    fn diff_uses_keys_when_both_milestones_have_them_and_fingerprints_otherwise() {
+        let r = |fp: &str, key: Option<&str>| FindingRef {
+            fingerprint: fp.into(),
+            category: "timeline".into(),
+            severity: "warn".into(),
+            location: None,
+            paragraph: None,
+            key: key.map(String::from),
+            anchor_fp: None,
+        };
+        // Reworded between milestones, same key → persisted, not cleared + introduced.
+        let d = diff_findings(&[r("timeline\u{1}in ch. 3", Some("k1"))], &[r("timeline\u{1}in ch. 4", Some("k1"))]);
+        assert_eq!((d.cleared.len(), d.introduced.len(), d.persisted.len()), (0, 0, 1));
+        // A pre-3.27 milestone (no keys) → the fingerprint decides, as before.
+        let d = diff_findings(&[r("timeline\u{1}in ch. 3", None)], &[r("timeline\u{1}in ch. 4", Some("k1"))]);
+        assert_eq!((d.cleared.len(), d.introduced.len(), d.persisted.len()), (1, 1, 0));
+        let d = diff_findings(&[r("timeline\u{1}same", None)], &[r("timeline\u{1}same", Some("k1"))]);
+        assert_eq!(d.persisted.len(), 1);
     }
 }

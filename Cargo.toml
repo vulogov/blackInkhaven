@@ -1,6 +1,6 @@
 [package]
 name = "inkhaven"
-version = "3.26.0"
+version = "3.27.0"
 edition = "2024"
 # Rust 1.85 stabilised edition 2024. Bump alongside any toolchain-only
 # feature usage (let-else / chained-comparisons / etc. are already stable).
@@ -204,6 +204,9 @@ bundcore = "=0.7.0"
 bund_language_parser = "=0.14.0"
 rust_multistackvm = "=0.38.0"
 rust_dynamic = "=0.49.0"
+# 3.27 (audit P11) — remaining-stack check for Bund recursion; already in the
+# tree via pest_stack_guard (bund_language_parser), so no new crate.
+stacker = "0.1"
 # bundcore / rust_multistackvm use easy_error for their function-pointer
 # `Result<_, Error>` signatures; we need a direct dep to construct that
 # error type at the FFI boundary in `scripting::stdlib::ink`.
@@ -340,6 +343,9 @@ typst-syntax = "0.14"
 # Bringing it in unconditionally so the HJSON switch is a pure
 # runtime decision — no rebuild required to flip engines.
 typst = "0.14"
+# 3.27 RS-K — CSL citations outside Typst (HTML, EPUB, rendered Markdown).
+# Pinned to the version typst-library already compiles in: no new download.
+hayagriva = "=0.9.1"
 # typst-pdf — PDF emitter. Pairs with `typst::compile::<PagedDocument>()`
 # to produce the same `.pdf` bytes the external CLI would.
 typst-pdf = "0.14"
