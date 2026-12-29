@@ -14,6 +14,8 @@ downloaded, no external program and no network is needed. The same
 engine turns any TXT or EPUB file into WAV or MP3, one file per
 chapter._
 
+**Status:** proposed 2026-12-28 for 3.28.0 · phases VL-A … VL-K in four strands · decisions D1–D10 **confirmed 2026-12-28 as proposed** · not yet built
+
 ## Spike (28 Dec 2026, outside the repository)
 
 Supertone's Rust example was built against Inkhaven's exact ONNX Runtime
@@ -191,35 +193,35 @@ macOS `afinfo` reads all three as valid MPEG Layer III files, 1 ch, 44.1 kHz, wi
 5. **VL-J, VL-K** — TXT and EPUB conversion, then MP3. VL-K's `tts encode` can land as soon as VL-A writes WAV.
 6. **VL-H, VL-I** — every surface on the local engine, then deprecate Piper.
 
-## Decisions — to confirm
+## Decisions — confirmed 2026-12-28 (all ten as proposed)
 - **D1 — where the model lives.**
-  - Proposed: one copy per user, in Inkhaven's data directory, shared by all projects.
+  - **Confirmed:** one copy per user, in Inkhaven's data directory, shared by all projects.
   - Alternative: inside each project, which is simpler to delete but duplicates 400 MB.
 - **D2 — where the weights come from.**
-  - Proposed: the Hugging Face archive at the pinned revision, verified by hash.
+  - **Confirmed:** the Hugging Face archive at the pinned revision, verified by hash.
   - Alternative: also attach a mirror to Inkhaven's GitHub releases. OpenRAIL-M allows redistribution if its restrictions travel with it.
 - **D3 — the Russian stress dictionary.** Candidates to verify at build time: Silero Stress (MIT, about 4M word forms), tsnorm (MIT), and the Koziev NLP datasets (reported CC0, unconfirmed).
-  - Proposed: the first whose licence checks out as permissive, compiled to a compact file downloaded with the model.
+  - **Confirmed:** the first whose licence checks out as permissive, compiled to a compact file downloaded with the model.
   - Alternative: no dictionary, only author marks and ё.
 - **D4 — conlang spans aloud.**
-  - Proposed: read the span's romanization in Supertonic's language-agnostic mode (`na`).
+  - **Confirmed:** read the span's romanization in Supertonic's language-agnostic mode (`na`).
   - Alternatives: skip the span silently, or read its gloss instead.
 - **D5 — the fallback order.**
-  - Proposed: `auto` = local, then macOS `say`. Piper is deprecated in 3.28 and removed in 3.29.
+  - **Confirmed:** `auto` = local, then macOS `say`. Piper is deprecated in 3.28 and removed in 3.29.
   - Alternative: keep Piper as a supported engine.
 - **D6 — reproducible audio.**
-  - Proposed: noise seeded from the text and voice.
+  - **Confirmed:** noise seeded from the text and voice.
   - Alternative: random each time, as upstream does.
 - **D7 — the audiobook.**
-  - Proposed: out of scope for 3.28, unchanged.
+  - **Confirmed:** out of scope for 3.28, unchanged.
   - Alternative: switch it to the local engine and write one WAV per chapter with a chapter list, with no ffmpeg.
-- **D8 — keys.** The read-from-cursor and sentence-skip keys are confirmed against `KEYBINDING.md` at build time. The existing chords keep their meaning.
+- **D8 — keys.** **Confirmed:** the read-from-cursor and sentence-skip keys are confirmed against `KEYBINDING.md` at build time. The existing chords keep their meaning.
 
 - **D9 — the voice credit in converted files.**
-  - Proposed: every MP3 tag and the `convert` summary name the synthetic voice ("Supertonic 3, voice F1").
+  - **Confirmed:** every MP3 tag and the `convert` summary name the synthetic voice ("Supertonic 3, voice F1").
   - Alternative: no credit.
 - **D10 — where `convert` lives.**
-  - Proposed: under `inkhaven tts`, beside `encode` and `test`.
+  - **Confirmed:** under `inkhaven tts`, beside `encode` and `test`.
   - Alternative: a top-level `inkhaven speak`.
 
 ## Relationship to the other tracks
