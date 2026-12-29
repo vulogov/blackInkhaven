@@ -1,0 +1,231 @@
+# VOICE-LOCAL — The Voice Is Local (3.28.0 track proposal)
+
+_Inkhaven speaks through programs it does not own: macOS `say`, a Piper
+binary downloaded per platform, and `afplay`, `paplay` or PowerShell to
+play the result. On Linux and Windows that chain breaks easily, and on a
+Mac without Piper it is one system voice. 3.28 moves speech inside
+Inkhaven. One neural model, Supertonic 3, runs in the ONNX Runtime
+Inkhaven already links for its embeddings, and speaks all five book
+languages (English, Russian, German, French and Spanish). The audio is
+played through the rodio output Inkhaven already uses for its typewriter
+sounds. Russian is spoken with its stress marked, and the same stress
+data improves the Inner Poet's Russian metre. Once the model is
+downloaded, no external program and no network is needed. The same
+engine turns any TXT or EPUB file into WAV or MP3, one file per
+chapter._
+
+## Spike (28 Dec 2026, outside the repository)
+
+Supertone's Rust example was built against Inkhaven's exact ONNX Runtime
+build (`ort =2.0.0-rc.13`, features `ndarray std api-24 download-binaries
+tls-native`, as `fastembed` 5.17.4 pulls it). It compiled unchanged.
+
+- **Model:** `supertone-oss-archive/supertonic-3`, revision `aafc6e32`.
+  - Four ONNX files: duration predictor, text encoder, vector estimator and vocoder, 392 MB in total. There are ten preset voices of about 290 KB each.
+  - The input is characters, through `unicode_indexer.json`, so there is no phonemiser and no espeak-ng (GPL).
+  - The output is 44.1 kHz mono.
+- **Speed** (Apple M5 Max, one paragraph of about 12 s of speech per language, 8 flow steps):
+
+  | Threads | Time to generate vs. speech length |
+  |---|---|
+  | 2–4 | 0.13–0.15 |
+  | 1 | about 0.27 |
+
+  The model loads in 0.23 s, and the process peaked at about 613 MB of memory.
+- **Levels:** peaks at −6 to −9 dBFS with no clipping, average level about −25 dBFS.
+- **Listening:**
+  - English is good.
+  - German, French and Spanish were accepted without checking by ear.
+  - Russian with no stress marks puts stress in the wrong place (ре́ка for река́, зву́чит for звучи́т). With a combining acute accent (U+0301) after each stressed vowel it is correct.
+  - A `+` before the stressed vowel produces garbage.
+- **Crates:** `ort`, `ndarray`, `rayon`, `regex` and `unicode-normalization` are already in the tree. The example also used `hound` (WAV writing) and `rand_distr` (Gaussian noise). Both are small enough to replace with our own code.
+
+**MP3 spike** (same day). `rusty_mp3` 1.8.1 is a pure-Rust MP3 encoder and decoder: Apache-2.0, no dependencies, minimum Rust 1.85, about 1.4M downloads. It encoded the 13 s Russian and 12 s English samples in 11–14 ms, about 900× real time on one core.
+
+| Setting | Bitrate |
+|---|---|
+| CBR | 64 kbps |
+| CBR | 128 kbps |
+| VBR (quality 4) | about 85 kbps |
+
+macOS `afinfo` reads all three as valid MPEG Layer III files, 1 ch, 44.1 kHz, with the right lengths. MP3 patents expired in 2017. The LAME bindings (`mp3lame-sys`, `mp3lame-encoder`) are LGPL-3.0 C code, and `shine-rs` and `granule-mp3` are LGPL-2.0, so they were set aside.
+
+## Grounding (verified against 3.28.0-dev at `5f5159b3`)
+
+- **Engines** (`src/tui/tts.rs`): `TtsEngine::{System, Piper, Disabled}`, resolved from `editor.tts.engine` ∈ `auto|piper|system`.
+  - `System` wraps macOS `/usr/bin/say` (`src/tui/say.rs`) and is unavailable elsewhere.
+  - `Piper` runs a downloaded binary (`src/tui/piper/`, about 6,000 lines: binary download, voice catalog, voice download, LRU cache and synthesis).
+  - The public surface is uniform: `speak`, `speak_to_file_blocking`, `is_speaking`, `stop`, `is_ready`, `resolve_voice`, `label` and `kind`.
+- **Playback** (`src/tui/piper/synth.rs:207`): `select_play_command` shells out to `afplay` (macOS), `paplay` then `aplay` (Linux), or PowerShell `Media.SoundPlayer` (Windows).
+- **rodio 0.20 is already a dependency** (`Cargo.toml:300`, `src/tui/sound.rs`). It plays synthesised typewriter sounds and degrades to silence with no audio device. Linux release builds already need `libasound2-dev`.
+- **The ONNX Runtime is already linked:** `ort` 2.0.0-rc.13 through `fastembed` (multilingual embeddings), with downloaded static binaries, on every release platform.
+- **Who uses speech:**
+  - the read-aloud and save-as-audio editor actions (`editor.tts_read_paragraph`, `editor.tts_save_as_audio`);
+  - the voice picker (`tts.voice_picker`);
+  - `editor.tts.greeting` and `editor.tts.goodbye`;
+  - the Bund word `ink.tts.speak` (policy category `AUDIO`);
+  - `inkhaven tts engine|binary|voice|catalog|test`;
+  - `inkhaven audiobook` (also needs `ffmpeg`).
+- **EPUB reading** (`src/epub_import/`): `package.rs` opens the archive and reads the spine. `xhtml.rs` converts chapter XHTML to Typst, which VL-F can reduce to read-aloud text. `whatlang` is already in the tree for language detection.
+- **No MP3 encoder** is in the tree. Save-as-audio writes WAV or Piper's output; `inkhaven audiobook` uses `ffmpeg` for AAC.
+- **Russian stress in Inkhaven today:** the Inner Poet honours an author's U+0301 mark (`src/poetry/metre.rs:83`, test `marked_russian_stress_drives_the_beats`) and otherwise guesses. There is no Russian stress dictionary in the tree.
+- **Book languages:** `ProseLanguage` covers en/ru/de/fr/es. All five are among Supertonic 3's 31 languages.
+
+## Phases
+
+### Strand 1 — The engine inside
+
+#### VL-A — Supertonic in process
+- **A `speech` module** holds the inference: the Unicode indexer, text preprocessing, sentence chunking, the four sessions and the flow-matching loop. It is a port of the archived example's roughly 840 lines, written to Inkhaven's style and tested.
+- **A new `TtsEngine::Local` variant** behind the existing uniform surface, so no call site changes. `editor.tts.engine` gains `local`. `auto` prefers `local` when the model is installed.
+- **Reproducible output.** The noise is seeded from the text and the voice (D6), so the same paragraph sounds the same every time, and audio can be cached by text.
+- **No new crates.** A small WAV writer and a Box–Muller Gaussian replace `hound` and `rand_distr`.
+- **Lazy loading.** Sessions load on first use and unload after an idle period (`editor.tts.local.idle_unload_secs`), so the 600 MB stays out of a writing session that never speaks. The thread count can be set (`editor.tts.local.threads`, default 2).
+
+#### VL-B — The model, installed once
+- **`inkhaven tts model install|status|remove`**, and a prompt in the TUI on first use.
+  - The download is pinned to revision `aafc6e32` and checked against SHA-256 hashes compiled into Inkhaven. It goes through `netguard`.
+  - The size (392 MB plus voices) is shown before it starts.
+- **Stored per user, not per project** (D1), like the embedding model, so several projects share one copy.
+- **The licence is shown.** The weights are OpenRAIL-M, which allows free use and redistribution but carries use restrictions that must be passed on.
+  - `install` prints them, and `status` names the licence.
+  - `Documentation/TTS.md` carries the notice.
+  - The weights never ship inside the crate, so Inkhaven's Apache-2.0/MIT licence is unaffected.
+- **Offline afterwards.** No network call is made at speech time.
+
+#### VL-C — Playback in process
+- **rodio plays the samples directly.** No `afplay`, `paplay`, `aplay` or PowerShell.
+- **Streaming.** The first sentence plays while the next is generated. At 0.15× real time the listener never waits after the first sentence.
+- **Controls.** Stop, and skip to the next or previous sentence (keys confirmed at build time, D8). With no audio device, speech reports that clearly instead of failing silently.
+
+#### VL-D — Language and voice
+- **Language.** The language comes from the book's language (`ProseLanguage`), and a paragraph inside a `#lang("de")[…]` span of a real language uses that language.
+- **Conlang spans.** A conlang span is read according to D4.
+- **Voices.** The ten preset voices are F1–F5 and M1–M5. `editor.tts.voice: "F1"` sets the voice, and a book can set its own.
+- **The voice picker** lists the presets and plays a sample sentence in the book's language for the selected voice.
+
+### Strand 2 — Said right
+
+#### VL-E — Russian stress
+- **A stress pass runs before Russian text reaches the model.** It inserts U+0301 after the stressed vowel of every word of more than one syllable, in this order:
+  1. the author's own mark (as the Inner Poet already honours);
+  2. ё, which is always stressed;
+  3. the stress dictionary (D3);
+  4. no mark, leaving the model to guess.
+- **Homographs** (за́мок / замо́к) are left to the author.
+  - `inkhaven tts stress <paragraph|chapter> [--json]` prints the marked text, the unknown words and the homographs, most frequent first.
+  - The author fixes a word once with a pronunciation override (VL-G) or a mark in the prose.
+- **The marks never reach the manuscript or the exports.** They exist only in the text handed to the model.
+- **The Inner Poet gains the same dictionary,** so Russian metre and rhyme use real stress instead of the heuristic when the author has not marked a word.
+
+#### VL-F — One read-aloud text
+- **One builder for every speech path.** Read-aloud, save-as-audio, `ink.tts.speak` and the voice-picker sample all use it.
+- **Markup.** Typst markup and the leading heading are removed; `#lang` spans are handled per VL-D.
+- **Citations.** `@key` citations are read as their CSL in-text form ("Hale, 2021") or dropped (`editor.tts.citations: spoken|silent`). Today they are read aloud as written.
+- **Footnotes** are left out.
+- **Numbers, dates and common abbreviations** are expanded per language. Supertonic's own normaliser is basic, and its source says so ("TODO: Need advanced normalizer").
+
+#### VL-G — Pronunciation overrides
+- **A `say:` field on Glossary, Characters and Places entries** gives a respelling in the book's language. For Russian it may carry the acute mark.
+- It is applied whole-word, case-insensitively, before the stress pass, so an invented name is said the way the author hears it.
+
+### Strand 3 — Where speech is used
+
+#### VL-H — Every speech surface on the local engine
+- **These all run on `local`:**
+  - read-aloud;
+  - save-as-audio (WAV);
+  - the greeting and goodbye;
+  - `ink.tts.speak`;
+  - `inkhaven tts test`.
+- **Read from the cursor.** It continues through the following paragraphs, highlights the paragraph being read, and keeps the editor usable while it plays. `Esc` or the read-aloud chord again stops it.
+- **`inkhaven tts engine`** reports the model, the voice, the thread count and the playback device.
+
+#### VL-I — The external engines step back
+- **`auto` resolves local, then the macOS system voice** (D5). The Piper binary path is deprecated in 3.28:
+  - its commands still work, with a notice;
+  - its code and the external player commands are removed in 3.29.
+- **`inkhaven audiobook` is unchanged** in this track (D7).
+
+### Strand 4 — Files to speech
+
+#### VL-J — TXT and EPUB to WAV
+- **`inkhaven tts convert <file.txt|file.epub> [-o <file|dir>] [--lang en|ru|de|fr|es] [--voice F1] [--format wav|mp3]`.** It needs no project: it reads any file and writes audio.
+- **EPUB.** The spine is read in order through `epub_import::package`. Each chapter becomes one numbered file (`01 - <title>.wav`), and `--single` joins them into one. The navigation titles name the files. Front matter with no text (cover, contents) is skipped.
+- **TXT.** The file is UTF-8, or detected and decoded through `encoding_rs`, already in the tree. It produces one file, or with `--split` a file per heading-like line (`Chapter 3`, `Глава 3`, `Kapitel 3`, `Chapitre 3`, `Capítulo 3`, or a custom `--split-regex`).
+- **Language.** `--lang` sets it. Without the flag it is detected per chapter with `whatlang` (already in the tree) and printed, and a language outside the five is an error naming the flag.
+- **Read-aloud text.** The VL-F builder is used, so EPUB footnote links, page numbers and markup are not read out, and the Russian stress pass (VL-E) applies.
+- **Long books.** Audio streams to disk sentence by sentence, so memory stays flat. A finished chapter file is kept, and an interrupted run resumes at the next chapter (`--resume`). Progress shows chapter, sentence and estimated time left.
+- **`--dry-run`** prints the chapters, their languages, word counts and the estimated audio length without synthesising anything.
+- **In the TUI.** Save-as-audio gains the same WAV/MP3 choice.
+
+#### VL-K — MP3
+- **`--format mp3`** encodes in process with `rusty_mp3`. The default is 64 kbps mono CBR, which is plenty for speech; `--bitrate` and `--vbr <0-9>` change it.
+- **Tags.** Each file gets a minimal ID3v2 tag written by Inkhaven: title, album (the book's title), artist (the EPUB author), track number and a comment naming the synthetic voice (D9).
+- **A second pass on its own.** `inkhaven tts encode <in.wav|dir> [-o …] [--bitrate …]` converts existing WAV files, including earlier `convert` output and save-as-audio files.
+- **No `ffmpeg`, no LAME,** and no external encoder on any platform.
+
+## Dependency and cost posture
+- **Crates:** one new, `rusty_mp3` (Apache-2.0, pure Rust, no dependencies). `ort`, `ndarray`, `rodio`, `rayon`, `regex`, `unicode-normalization`, `whatlang` and `encoding_rs` are already in the tree.
+- **Download:** about 395 MB once per user, on request, pinned and hashed.
+- **Stress dictionary:** downloaded with the model if its licence allows (D3).
+- **Memory:** about 600 MB while the model is loaded, released when idle.
+- **Network:** model installation only, through `netguard`. No LLM calls.
+- **On disk:** the model directory, and an optional `say:` field. No format breaks.
+
+## Risks
+- **Upstream is archived.** Supertone no longer maintains Supertonic, so the code and weights are frozen and there will be no fixes. Inkhaven carries the inference code itself and pins the weights by revision and hash. D2 decides whether Inkhaven also keeps a mirror in case the archive moves.
+- **Unverified:**
+  - German, French and Spanish quality, which wasn't checked by ear;
+  - speed on a slower x86 laptop;
+  - Linux and Windows.
+
+  The build plan starts with a timing run on each release platform.
+- **Coupling to `fastembed`.** `ort` is a release candidate pinned by `fastembed`. A `fastembed` upgrade that moves `ort` must be checked against the speech module too.
+
+## Recommended order
+1. **VL-A, VL-B** — the engine and the model install, with `inkhaven tts test` working on all three platforms.
+2. **VL-C** — in-process playback, which retires the external players.
+3. **VL-F, VL-E** — the read-aloud text, then Russian stress (the Inner Poet change last).
+4. **VL-D, VL-G** — language, voices, overrides.
+5. **VL-J, VL-K** — TXT and EPUB conversion, then MP3. VL-K's `tts encode` can land as soon as VL-A writes WAV.
+6. **VL-H, VL-I** — every surface on the local engine, then deprecate Piper.
+
+## Decisions — to confirm
+- **D1 — where the model lives.**
+  - Proposed: one copy per user, in Inkhaven's data directory, shared by all projects.
+  - Alternative: inside each project, which is simpler to delete but duplicates 400 MB.
+- **D2 — where the weights come from.**
+  - Proposed: the Hugging Face archive at the pinned revision, verified by hash.
+  - Alternative: also attach a mirror to Inkhaven's GitHub releases. OpenRAIL-M allows redistribution if its restrictions travel with it.
+- **D3 — the Russian stress dictionary.** Candidates to verify at build time: Silero Stress (MIT, about 4M word forms), tsnorm (MIT), and the Koziev NLP datasets (reported CC0, unconfirmed).
+  - Proposed: the first whose licence checks out as permissive, compiled to a compact file downloaded with the model.
+  - Alternative: no dictionary, only author marks and ё.
+- **D4 — conlang spans aloud.**
+  - Proposed: read the span's romanization in Supertonic's language-agnostic mode (`na`).
+  - Alternatives: skip the span silently, or read its gloss instead.
+- **D5 — the fallback order.**
+  - Proposed: `auto` = local, then macOS `say`. Piper is deprecated in 3.28 and removed in 3.29.
+  - Alternative: keep Piper as a supported engine.
+- **D6 — reproducible audio.**
+  - Proposed: noise seeded from the text and voice.
+  - Alternative: random each time, as upstream does.
+- **D7 — the audiobook.**
+  - Proposed: out of scope for 3.28, unchanged.
+  - Alternative: switch it to the local engine and write one WAV per chapter with a chapter list, with no ffmpeg.
+- **D8 — keys.** The read-from-cursor and sentence-skip keys are confirmed against `KEYBINDING.md` at build time. The existing chords keep their meaning.
+
+- **D9 — the voice credit in converted files.**
+  - Proposed: every MP3 tag and the `convert` summary name the synthetic voice ("Supertonic 3, voice F1").
+  - Alternative: no credit.
+- **D10 — where `convert` lives.**
+  - Proposed: under `inkhaven tts`, beside `encode` and `test`.
+  - Alternative: a top-level `inkhaven speak`.
+
+## Relationship to the other tracks
+REVISE-SHIP sent the book out in every format a reader holds. VOICE-LOCAL makes the book audible without leaving Inkhaven. It reuses:
+- the ONNX Runtime from the embeddings, and rodio from the typewriter sounds;
+- the CSL formatter (RS-K) for spoken citations;
+- the Inner Poet's stress convention, which it repays with a real Russian stress dictionary.
+
+Kept for later: the Bund hook and debugger work, plan-vs-page tension overlays, and (per D7) any audiobook rework.
