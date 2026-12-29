@@ -3660,6 +3660,10 @@ pub enum TtsCommand {
     /// catalog cache management.
     #[command(subcommand)]
     Catalog(TtsCatalogSubcommand),
+    /// `inkhaven tts model <action>` — the built-in neural voice
+    /// (Supertonic 3, about 400 MB, installed once per user).
+    #[command(subcommand)]
+    Model(TtsModelSubcommand),
     /// `inkhaven tts test "<phrase>" [--voice
     /// <name>]` — cross-platform synthesis test
     /// routed through `TtsEngine::resolve`.
@@ -3729,6 +3733,30 @@ pub enum TtsVoiceSubcommand {
     Remove {
         /// Voice key as stored on disk.
         name: String,
+    },
+}
+
+/// 3.28 VL-B — `inkhaven tts model …`.
+#[derive(Debug, Subcommand)]
+pub enum TtsModelSubcommand {
+    /// Download the pinned Supertonic 3 model and its ten voices, checking
+    /// every file's SHA-256.  Resumes: files already verified are skipped.
+    Install {
+        /// Accept the OpenRAIL-M licence and the download without asking.
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+    /// Where the model is, which files are present, and its licence.
+    Status {
+        /// Hash every file against the pinned SHA-256s (about a second).
+        #[arg(long)]
+        verify: bool,
+    },
+    /// Delete the model's files (nothing else in the directory).
+    Remove {
+        /// Do not ask for confirmation.
+        #[arg(long, short = 'y')]
+        yes: bool,
     },
 }
 

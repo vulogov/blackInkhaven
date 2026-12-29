@@ -55,7 +55,7 @@ use crate::tui::piper::voice::{
 use crate::tui::piper::PiperUnavailable;
 
 use super::{
-    TtsBinarySubcommand, TtsCatalogSubcommand, TtsCommand,
+    TtsBinarySubcommand, TtsCatalogSubcommand, TtsCommand, TtsModelSubcommand,
     TtsVoiceSubcommand,
 };
 
@@ -80,6 +80,9 @@ pub fn run(project: &Path, cmd: TtsCommand) -> Result<()> {
         TtsCommand::Catalog(TtsCatalogSubcommand::Refresh) => {
             catalog_refresh(project)
         }
+        TtsCommand::Model(TtsModelSubcommand::Install { yes }) => model_install(project, yes),
+        TtsCommand::Model(TtsModelSubcommand::Status { verify }) => model_status(project, verify),
+        TtsCommand::Model(TtsModelSubcommand::Remove { yes }) => model_remove(project, yes),
         TtsCommand::Test { phrase, voice, output } => {
             test_phrase(project, &phrase, voice.as_deref(), output.as_deref())
         }
@@ -620,6 +623,120 @@ fn test_phrase(
         return Err(anyhow::anyhow!(err));
     }
     println!("OK");
+    Ok(())
+}
+
+// ── 3.28 VL-B — model install / status / remove ──────
+
+fn model_dir_for(project: &Path) -> Result<PathBuf> {
+    let cfg = load_config(project);
+    crate::speech::model_dir(cfg.editor.tts.local.model_dir.as_deref())
+        .ok_or_else(|| anyhow::anyhow!("no per-user data directory for the speech model"))
+}
+
+fn mb(bytes: u64) -> String {
+    if bytes < 1_000_000 {
+        format!("{} kB", bytes.div_ceil(1_000))
+    } else {
+        format!("{:.0} MB", bytes as f64 / 1_000_000.0)
+    }
+}
+
+fn ask(question: &str) -> bool {
+    use std::io::{IsTerminal, Write};
+    if !std::io::stdin().is_terminal() {
+        return false;
+    }
+    eprint!("{question} [y/N] ");
+    std::io::stderr().flush().ok();
+    let mut buf = String::new();
+    std::io::stdin().read_line(&mut buf).is_ok() && matches!(buf.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
+fn model_install(project: &Path, yes: bool) -> Result<()> {
+    use crate::speech::install::{self, FileState, Progress};
+    let dir = model_dir_for(project)?;
+    let pending: u64 = install::MANIFEST
+        .iter()
+        .filter(|m| install::check(&dir, m, false) != FileState::SizeOk)
+        .map(|m| m.size)
+        .sum();
+    println!(
+        "{} ({}@{})\ninto:     {}\ndownload: {} of {} total\n\n{}\n",
+        crate::speech::MODEL_NAME,
+        crate::speech::MODEL_REPO,
+        &crate::speech::MODEL_REVISION[..8],
+        dir.display(),
+        mb(pending),
+        mb(install::total_bytes()),
+        install::LICENSE_NOTICE,
+    );
+    if !yes && !ask("Accept the licence and download?") {
+        return Err(anyhow::anyhow!("not installed (pass --yes to accept the licence non-interactively)"));
+    }
+    let rt = tokio::runtime::Runtime::new().map_err(|e| anyhow::anyhow!("async runtime: {e}"))?;
+    let mut fetcher = install::HttpFetch::new().map_err(|e| anyhow::anyhow!(e))?;
+    let started = std::time::Instant::now();
+    rt.block_on(install::install(&dir, &mut fetcher, |p| match p {
+        Progress::Skipped(m) => println!("  ok      {}", m.path),
+        Progress::Started(m) => eprint!("  fetch   {} ({}) ", m.path, mb(m.size)),
+        Progress::Bytes { file, done } => {
+            if file.size >= 10_000_000 {
+                eprint!("\r  fetch   {} {:>3}% ", file.path, done * 100 / file.size.max(1));
+            }
+        }
+        Progress::Finished(m) => eprintln!("\r  done    {}{}", m.path, " ".repeat(8)),
+    }))
+    .map_err(|e| anyhow::anyhow!(e))?;
+    println!(
+        "\nInstalled and verified in {:.0}s.  Speech now works offline; `tts.engine: \"auto\"` uses it.",
+        started.elapsed().as_secs_f64()
+    );
+    Ok(())
+}
+
+fn model_status(project: &Path, verify: bool) -> Result<()> {
+    use crate::speech::install::{self, FileState};
+    let dir = model_dir_for(project)?;
+    println!(
+        "{} ({}@{})\ndirectory: {}\nlicence:   {} — full text in LICENSE there",
+        crate::speech::MODEL_NAME,
+        crate::speech::MODEL_REPO,
+        &crate::speech::MODEL_REVISION[..8],
+        dir.display(),
+        crate::speech::MODEL_LICENSE,
+    );
+    let mut bad = 0;
+    for m in install::MANIFEST {
+        let state = install::check(&dir, m, verify);
+        let label = match state {
+            FileState::Verified => "verified",
+            FileState::SizeOk => "present",
+            FileState::Missing => "missing",
+            FileState::WrongSize => "wrong size",
+            FileState::Corrupt => "CORRUPT",
+        };
+        if !matches!(state, FileState::Verified | FileState::SizeOk) {
+            bad += 1;
+        }
+        println!("  {label:<10} {}", m.path);
+    }
+    if bad == 0 {
+        println!("\ninstalled{}", if verify { " — every file matches its pinned SHA-256" } else { " (sizes checked; --verify hashes)" });
+        Ok(())
+    } else {
+        println!("\n{bad} file(s) need `inkhaven tts model install`");
+        Err(anyhow::anyhow!("speech model incomplete"))
+    }
+}
+
+fn model_remove(project: &Path, yes: bool) -> Result<()> {
+    let dir = model_dir_for(project)?;
+    if !yes && !ask(&format!("Delete the {} files in {}?", crate::speech::MODEL_NAME, dir.display())) {
+        return Err(anyhow::anyhow!("nothing removed (pass --yes to skip the question)"));
+    }
+    let freed = crate::speech::install::remove(&dir).map_err(|e| anyhow::anyhow!(e))?;
+    println!("removed {} from {}", mb(freed), dir.display());
     Ok(())
 }
 

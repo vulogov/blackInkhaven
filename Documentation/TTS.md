@@ -1,0 +1,68 @@
+# Speech — the built-in voice
+
+From 3.28 Inkhaven speaks with a neural voice that runs inside the program:
+**Supertonic 3**, on the same ONNX Runtime Inkhaven already uses for its
+embeddings. It reads English, Russian, German, French and Spanish with ten
+preset voices (`F1`–`F5`, `M1`–`M5`). Once the model is installed, no external
+program and no network connection is needed to speak.
+
+## Install
+
+```
+inkhaven tts model install        # asks to accept the licence; --yes skips the question
+inkhaven tts model status         # where it is and which files are present
+inkhaven tts model status --verify  # hash every file against the pinned SHA-256s
+inkhaven tts model remove         # delete the model's files (nothing else)
+```
+
+- **One copy per user**, shared by every project, in
+  `<data_dir>/inkhaven/speech/supertonic-3/` (on macOS
+  `~/Library/Application Support/dev.inkhaven.inkhaven/speech/supertonic-3/`).
+  `editor.tts.local.model_dir` moves it; an untrusted project cannot.
+- **About 400 MB**: four ONNX files and ten voices of about 290 KB each.
+- **Pinned.** The download comes from the Hugging Face archive
+  `supertone-oss-archive/supertonic-3` at revision `aafc6e32`, and every
+  file's size and SHA-256 are compiled into Inkhaven. A file that does not
+  match is refused and nothing is installed in its place.
+- **Resumable.** An interrupted install picks up where it stopped: files
+  already verified are skipped.
+- Downloads go through the same address guard as the research fetchers
+  (public addresses only, redirects checked).
+
+## Use
+
+`editor.tts.engine: "auto"` (the default) uses the built-in voice when the
+model is installed, then Piper, then the macOS system voice. `"local"` forces
+it. Settings live under `editor.tts.local` (threads, idle unload, steps,
+pause, fallback language); see [CONFIGURATION.md](CONFIGURATION.md).
+
+- The model loads on the first speech and is dropped after five idle
+  minutes, so a session that never speaks never loads it.
+- The same text and voice always give the same audio.
+- `inkhaven tts test "A phrase." [--voice M1] [-o out.wav]` tries it.
+- Russian is read correctly when stressed vowels carry a combining acute
+  accent (U+0301), for example `река́`. Without marks the model guesses, and
+  often guesses wrong; a stress pass is planned for 3.28 (VL-E).
+
+## Licence
+
+The inference code Inkhaven carries is MIT, like the upstream example it was
+ported from. **The model weights are licensed under the BigScience Open
+RAIL-M licence**, which Inkhaven does not ship: each user downloads the
+weights under that licence, and the full text is saved as `LICENSE` beside
+them. Use is free, including commercial use, and redistribution is allowed,
+but the licence's use restrictions (its Attachment A) bind you and anyone you
+pass the model or its output to. Among them:
+
+- **audio you publish must say clearly that it is machine generated**
+  (restriction e). Files Inkhaven converts name the synthetic voice in their
+  tags for this reason (decision D9);
+- no impersonating a person without their consent (g);
+- no use that breaks the law, harms minors, defames or harasses, spreads
+  verifiably false information to harm others, or discriminates (a, b, c, f,
+  i, k).
+
+Read the full list in `LICENSE` before publishing audio made with it.
+
+The upstream project is archived. Inkhaven pins the weights and carries the
+inference code itself, so it does not depend on further upstream releases.

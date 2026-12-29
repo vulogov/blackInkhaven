@@ -14,7 +14,7 @@ downloaded, no external program and no network is needed. The same
 engine turns any TXT or EPUB file into WAV or MP3, one file per
 chapter._
 
-**Status:** proposed 2026-12-28 for 3.28.0 · phases VL-A … VL-K in four strands · decisions D1–D10 **confirmed 2026-12-28 as proposed** · VL-A built 2026-12-28
+**Status:** proposed 2026-12-28 for 3.28.0 · phases VL-A … VL-K in four strands · decisions D1–D10 **confirmed 2026-12-28 as proposed** · VL-A, VL-B built 2026-12-28
 
 ## Spike (28 Dec 2026, outside the repository)
 
@@ -99,6 +99,13 @@ macOS `afinfo` reads all three as valid MPEG Layer III files, 1 ch, 44.1 kHz, wi
   - `Documentation/TTS.md` carries the notice.
   - The weights never ship inside the crate, so Inkhaven's Apache-2.0/MIT licence is unaffected.
 - **Offline afterwards.** No network call is made at speech time.
+
+- **Built 2026-12-28.**
+  - `src/speech/install.rs`: a 17-file manifest (sizes and SHA-256s, checked against the repository tree's LFS SHA-256 and git blob SHA-1 first), streamed to `<file>.part` with a running hash, renamed into place only on a match. Files already verified are skipped, so an interrupted install resumes.
+  - `inkhaven tts model install [--yes] | status [--verify] | remove [--yes]`. Removal deletes only manifest files.
+  - The licence notice names restriction (e), which requires machine-generated content to be disclosed. D9's voice credit in converted files meets it.
+  - The TUI's "TTS unavailable" modals point to `inkhaven tts model install`. A download started from inside the TUI is left for VL-H.
+  - `Documentation/TTS.md` carries the notice.
 
 #### VL-C — Playback in process
 - **rodio plays the samples directly.** No `afplay`, `paplay`, `aplay` or PowerShell.

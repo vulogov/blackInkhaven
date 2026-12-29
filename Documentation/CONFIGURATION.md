@@ -1826,7 +1826,7 @@ Per-field reference:
 | `local.pause_secs` | f32 | `0.3` | 3.28+. Silence between sentence chunks. |
 | `local.fallback_language` | string | `"en"` | 3.28+. Language used when detection is unsure (`en`, `ru`, `de`, `fr`, `es`). The same text and voice always produce the same audio. |
 
-See [Tutorial 56](Tutorials/56-tts-piper.md) for the
+See [TTS.md](TTS.md) for the built-in voice (3.28+: `inkhaven tts model install`, licence) and [Tutorial 56](Tutorials/56-tts-piper.md) for the
 full Piper workflow including the `Ctrl+B Shift+V`
 voice picker, the `inkhaven tts` CLI surface, and the
 known Apple-Silicon Piper limitation.

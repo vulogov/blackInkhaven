@@ -4140,6 +4140,7 @@ dependencies = [
  "serde",
  "serde-hjson",
  "serde_json",
+ "sha2 0.10.9",
  "similar",
  "skrifa 0.37.0",
  "slug",

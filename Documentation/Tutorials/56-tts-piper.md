@@ -9,6 +9,11 @@ engine that prefers [Piper](https://github.com/rhasspy/piper)
 and falls back to the 1.2.9 System backend when Piper
 isn't available.
 
+> **3.28:** Inkhaven now has a built-in neural voice that needs no Piper
+> binary and no external player for synthesis: `inkhaven tts model install`,
+> then `engine: auto` uses it. See [TTS.md](../TTS.md). Piper is deprecated
+> in 3.28 and will be removed in 3.29.
+
 ## Quick start
 
 ```hjson

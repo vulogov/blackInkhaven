@@ -7,6 +7,7 @@
 //! `editor.tts.local.model_dir` points.  Installing it is VL-B; this module
 //! only reads it.
 
+pub mod install;
 pub mod model;
 pub mod noise;
 pub mod text;

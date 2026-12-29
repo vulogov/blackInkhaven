@@ -24147,11 +24147,9 @@ impl App {
                 title: " TTS unavailable ".into(),
                 reason: format!(
                     "{reason}\n\n\
-                     Active backend: {backend}.  1.2.17 adds the Piper \
-                     neural backend (T.2+) so non-macOS hosts will gain a \
-                     working option; until then `tts.engine = \"auto\"` \
-                     falls back to macOS `say` on this host.",
+                     Active backend: {backend}.\n\n{hint}",
                     backend = self.tts.label(),
+                    hint = local_voice_hint(),
                 ),
             };
             return;
@@ -26171,10 +26169,9 @@ impl App {
                 title: " TTS unavailable ".into(),
                 reason: format!(
                     "{reason}\n\nSave-as-audio routes through the same \
-                     TTS engine as `Ctrl+B S`.  Active backend: {backend}. \
-                     1.2.17 Piper transition (T.5) brings cross-platform \
-                     save-as-audio.",
+                     TTS engine as `Ctrl+B S`.  Active backend: {backend}.\n\n{hint}",
                     backend = self.tts.label(),
+                    hint = local_voice_hint(),
                 ),
             };
             return;
@@ -38980,4 +38977,16 @@ mod editor_widget_tests {
             assert!(!is_read_only_safe_key(&KeyEvent::new(c, m)), "{m:?}+{c:?} mutates");
         }
     }
+}
+
+/// 3.28 VL-B — the first-use pointer to the built-in voice, shown when speech
+/// is not ready.
+fn local_voice_hint() -> String {
+    format!(
+        "The built-in voice ({}, English, Russian, German, French and Spanish; \
+         about 400 MB, once per user, no network afterwards) is installed from \
+         a terminal with:\n\n  inkhaven tts model install\n\n\
+         then `editor.tts.engine: \"auto\"` (the default) uses it.",
+        crate::speech::MODEL_NAME
+    )
 }
