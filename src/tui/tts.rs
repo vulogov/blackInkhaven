@@ -283,6 +283,23 @@ impl TtsEngine {
         }
     }
 
+    /// 3.28 VL-C — skip `delta` sentences in the current read-aloud.
+    /// Only the local engine reads by sentence; others return false.
+    pub(crate) fn skip_sentence(&mut self, delta: i64) -> bool {
+        match self {
+            Self::Local(l) => l.skip(delta),
+            _ => false,
+        }
+    }
+
+    /// 3.28 VL-C — `(sentence, total)` of the current read-aloud.
+    pub(crate) fn reading_progress(&self) -> Option<(usize, usize)> {
+        match self {
+            Self::Local(l) => l.progress(),
+            _ => None,
+        }
+    }
+
     /// 3.28 VL-A — the local engine synthesises on a worker thread, so a
     /// failure there surfaces here rather than from `speak`.
     pub(crate) fn take_last_error(&self) -> Option<String> {

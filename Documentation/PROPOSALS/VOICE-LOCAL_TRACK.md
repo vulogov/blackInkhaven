@@ -14,7 +14,7 @@ downloaded, no external program and no network is needed. The same
 engine turns any TXT or EPUB file into WAV or MP3, one file per
 chapter._
 
-**Status:** proposed 2026-12-28 for 3.28.0 · phases VL-A … VL-K in four strands · decisions D1–D10 **confirmed 2026-12-28 as proposed** · VL-A, VL-B built 2026-12-28
+**Status:** proposed 2026-12-28 for 3.28.0 · phases VL-A … VL-K in four strands · decisions D1–D10 **confirmed 2026-12-28 as proposed** · VL-A, VL-B built 2026-12-28 · VL-C built 2026-12-29
 
 ## Spike (28 Dec 2026, outside the repository)
 
@@ -111,6 +111,12 @@ macOS `afinfo` reads all three as valid MPEG Layer III files, 1 ch, 44.1 kHz, wi
 - **rodio plays the samples directly.** No `afplay`, `paplay`, `aplay` or PowerShell.
 - **Streaming.** The first sentence plays while the next is generated. At 0.15× real time the listener never waits after the first sentence.
 - **Controls.** Stop, and skip to the next or previous sentence (keys confirmed at build time, D8). With no audio device, speech reports that clearly instead of failing silently.
+
+- **Built 2026-12-29.**
+  - The text is split into sentences (`speech::text::sentences`). A generator thread synthesises them, starting from the sentence being heard, then any skipped-over ones. A player thread owns the rodio output and plays each sentence as soon as it is ready; audio already made is reused when the listener goes back.
+  - D8 keys: in the read-aloud window, `→`/`n` next sentence, `←`/`p` previous; any other key stops, as before. The window shows `sentence i/n`. No editor chord is taken, because the window is modal.
+  - With no output device, speech fails with a message naming `editor.tts.play_command` and `tts test -o`. An explicit `play_command` keeps the whole-WAV external-player path.
+  - Piper and the macOS voice are unchanged; they leave with VL-I.
 
 #### VL-D — Language and voice
 - **Language.** The language comes from the book's language (`ProseLanguage`), and a paragraph inside a `#lang("de")[…]` span of a real language uses that language.

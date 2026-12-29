@@ -6214,6 +6214,16 @@ impl App {
         // and closes the modal.  The render loop polls
         // for natural end-of-speech in `tts_poll_playback`.
         if matches!(self.modal, Modal::TtsPlayback { .. }) {
+            // 3.28 VL-C (D8) — sentence skipping while the local engine
+            // reads; every other key still stops.
+            let delta = match key.code {
+                KeyCode::Right | KeyCode::Char('n') if key.modifiers.is_empty() => 1,
+                KeyCode::Left | KeyCode::Char('p') if key.modifiers.is_empty() => -1,
+                _ => 0,
+            };
+            if delta != 0 && self.tts.skip_sentence(delta) {
+                return Ok(false);
+            }
             self.tts_stop_playback();
             return Ok(false);
         }

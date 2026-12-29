@@ -1049,10 +1049,17 @@ impl super::App {
                         Style::default().add_modifier(Modifier::DIM | Modifier::ITALIC),
                     )),
                     Line::from(""),
-                    Line::from(Span::styled(
-                        " Press any key (Esc / Space) to stop ",
-                        Style::default().add_modifier(Modifier::DIM),
-                    )),
+                    // 3.28 VL-C — the local engine reads by sentence.
+                    match self.tts.reading_progress() {
+                        Some((at, total)) => Line::from(Span::styled(
+                            format!(" sentence {at}/{total}  ·  → / n next  ·  ← / p previous  ·  any other key stops "),
+                            Style::default().add_modifier(Modifier::DIM),
+                        )),
+                        None => Line::from(Span::styled(
+                            " Press any key (Esc / Space) to stop ",
+                            Style::default().add_modifier(Modifier::DIM),
+                        )),
+                    },
                 ];
                 (" Read aloud ".into(), Color::Cyan, body)
             }

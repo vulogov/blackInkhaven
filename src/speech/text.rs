@@ -202,6 +202,17 @@ pub fn split_sentences(text: &str) -> Vec<String> {
     out
 }
 
+/// The units read aloud one at a time (VL-C): chunks, split into sentences,
+/// so playback can skip forward and back by sentence.
+pub fn sentences(text: &str) -> Vec<String> {
+    chunk(text, MAX_CHUNK_CHARS)
+        .iter()
+        .flat_map(|c| split_sentences(c))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,6 +264,14 @@ mod tests {
         assert!(c.iter().all(|x| x.chars().count() <= 40), "{c:?}");
         let rejoined: String = c.join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
         assert_eq!(rejoined, s.split_whitespace().collect::<Vec<_>>().join(" "));
+    }
+
+    #[test]
+    fn sentences_are_the_playback_units() {
+        assert_eq!(sentences("One. Two!\n\nThree?"), vec!["One.", "Two!", "Three?"]);
+        assert!(sentences("  ").is_empty());
+        let long = "word ".repeat(200);
+        assert!(sentences(&long).iter().all(|s| s.chars().count() <= MAX_CHUNK_CHARS));
     }
 
     #[test]

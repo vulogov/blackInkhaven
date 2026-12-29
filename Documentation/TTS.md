@@ -39,6 +39,13 @@ pause, fallback language); see [CONFIGURATION.md](CONFIGURATION.md).
 - The model loads on the first speech and is dropped after five idle
   minutes, so a session that never speaks never loads it.
 - The same text and voice always give the same audio.
+- **Playback is inside Inkhaven** (3.28 VL-C), through the same audio output
+  as the typewriter sounds: no `afplay`, `paplay`, `aplay` or PowerShell. The
+  text is read sentence by sentence; the first sentence starts as soon as it
+  is made, and the rest are made while you listen. In the read-aloud window
+  `→`/`n` and `←`/`p` move by sentence. With no audio output device, speech
+  says so instead of staying silent. Setting `editor.tts.play_command` keeps
+  the old route (whole text to a WAV, then that command).
 - `inkhaven tts test "A phrase." [--voice M1] [-o out.wav]` tries it.
 - Russian is read correctly when stressed vowels carry a combining acute
   accent (U+0301), for example `река́`. Without marks the model guesses, and
