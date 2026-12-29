@@ -301,6 +301,36 @@ impl CiteLinker {
         res
     }
 
+    /// 3.28 VL-F — the placeholders as plain in-text citations for speech. A
+    /// citation with no words in it (a numeric `[2]`) is dropped: a listener
+    /// cannot look the number up.
+    pub fn restore_spoken(&self, text: &str) -> String {
+        if !text.contains(OPEN) {
+            return text.to_string();
+        }
+        let numbers: BTreeMap<&str, usize> =
+            self.used().iter().enumerate().map(|(i, e)| (e.key.as_str(), i + 1)).collect();
+        let mut res = String::with_capacity(text.len() + 64);
+        let mut rest = text;
+        while let Some(start) = rest.find(OPEN) {
+            let after = &rest[start + OPEN.len_utf8()..];
+            let Some(end) = after.find(CLOSE) else { break };
+            res.push_str(&rest[..start]);
+            if let Some((n, (key, locus))) =
+                after[..end].parse::<usize>().ok().and_then(|n| self.stash.get(n).map(|c| (n, c)))
+            {
+                let number = numbers.get(key.as_str()).copied().unwrap_or(0);
+                let cite = self.cite_text(n, key, locus.as_deref(), number, Out::Plain);
+                if cite.chars().any(char::is_alphabetic) {
+                    res.push_str(&cite);
+                }
+            }
+            rest = &after[end + CLOSE.len_utf8()..];
+        }
+        res.push_str(rest);
+        res
+    }
+
     /// The CSL citation of placeholder `n` in `out`, or `None` (fallback).
     fn csl_cite(&self, n: usize, out: Out) -> Option<String> {
         self.csl.as_ref()?;

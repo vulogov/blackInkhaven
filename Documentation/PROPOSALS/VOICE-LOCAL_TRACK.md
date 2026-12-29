@@ -14,7 +14,7 @@ downloaded, no external program and no network is needed. The same
 engine turns any TXT or EPUB file into WAV or MP3, one file per
 chapter._
 
-**Status:** proposed 2026-12-28 for 3.28.0 · phases VL-A … VL-K in four strands · decisions D1–D10 **confirmed 2026-12-28 as proposed** · VL-A, VL-B built 2026-12-28 · VL-C built 2026-12-29
+**Status:** proposed 2026-12-28 for 3.28.0 · phases VL-A … VL-K in four strands · decisions D1–D10 **confirmed 2026-12-28 as proposed** · VL-A, VL-B built 2026-12-28 · VL-C, VL-F built 2026-12-29
 
 ## Spike (28 Dec 2026, outside the repository)
 
@@ -144,6 +144,8 @@ macOS `afinfo` reads all three as valid MPEG Layer III files, 1 ch, 44.1 kHz, wi
 - **Citations.** `@key` citations are read as their CSL in-text form ("Hale, 2021") or dropped (`editor.tts.citations: spoken|silent`). Today they are read aloud as written.
 - **Footnotes** are left out.
 - **Numbers, dates and common abbreviations** are expanded per language. Supertonic's own normaliser is basic, and its source says so ("TODO: Need advanced normalizer").
+
+**Built 2026-12-29.** `src/speech/aloud.rs` (the builder), `src/speech/normalise.rs` (abbreviations, ISO and written dates, ordinals, Russian years in case, times, ranges, money, percentages, numbers) and `src/speech/numbers.rs` (cardinals and ordinals in five languages, Russian ordinals in ten case forms). `editor.tts.citations: spoken|silent`; spoken citations go through `CiteLinker::restore_spoken`, which drops numeric ones. Expansion runs only for the local engine (`say` and Piper spell numbers themselves). The audiobook's `typst_to_plain` now uses the builder too. Language detection was tightened on the way: mostly-Cyrillic text is Russian, and `whatlang` chooses only among the other four, falling back below 0.5 confidence (short German and Spanish sentences had been read as English). There is no voice-picker sample in the code, so that surface does not exist yet. Roman numerals and units are not expanded.
 
 #### VL-G — Pronunciation overrides
 - **A `say:` field on Glossary, Characters and Places entries** gives a respelling in the book's language. For Russian it may carry the acute mark.

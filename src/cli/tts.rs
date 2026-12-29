@@ -590,6 +590,20 @@ fn test_phrase(
         .map_err(|e| anyhow::anyhow!(e))?;
     let mut engine = engine;
 
+    // 3.28 VL-F — the same read-aloud text the editor speaks (no Sources
+    // lookup here, so citations are left out).
+    let opts = crate::speech::aloud::Options {
+        lang: None,
+        fallback_lang: &cfg.editor.tts.local.fallback_language,
+        citations: crate::speech::aloud::Citations::Silent,
+        expand: engine.kind() == crate::tui::tts::EngineKind::Local,
+    };
+    let spoken = crate::speech::aloud::build(phrase, &opts, None).text;
+    if spoken != phrase {
+        println!("spoken:   {spoken:?}");
+    }
+    let phrase = spoken.as_str();
+
     if let Some(out) = output {
         print!("synthesising to {} ... ", out.display());
         let resolved_voice =

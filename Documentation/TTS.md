@@ -46,7 +46,29 @@ pause, fallback language); see [CONFIGURATION.md](CONFIGURATION.md).
   `→`/`n` and `←`/`p` move by sentence. With no audio output device, speech
   says so instead of staying silent. Setting `editor.tts.play_command` keeps
   the old route (whole text to a WAV, then that command).
-- `inkhaven tts test "A phrase." [--voice M1] [-o out.wav]` tries it.
+- `inkhaven tts test "A phrase." [--voice M1] [-o out.wav]` tries it, and
+  prints the text it actually speaks when that differs from the phrase.
+- **What is read** (3.28 VL-F). Every speech path (read-aloud, save-as-audio,
+  `ink.tts.speak`, the greeting and goodbye, `tts test`, the audiobook) reads
+  the same text:
+  - the paragraph's title, Typst markup, comments, labels, images and
+    footnotes are left out; emphasis, links and `#lang` spans keep their
+    words;
+  - `@key` citations are read in the project's citation style ("Hale 2021,
+    page 3") or left out with `editor.tts.citations: "silent"`. A key the
+    Sources book does not know is never read as "at hale…";
+  - numbers, dates, times, money, percentages and common abbreviations are
+    spelt in the text's language, which the model cannot do itself:
+    `в 1984 г.` → в тысяча девятьсот восемьдесят четвёртом году, `Am 5. März`
+    → am fünften März, `Dr.` → Doctor, `p. 12` → page twelve, `12,50 €` →
+    zwölf Euro und fünfzig Cent. Russian years and dates take the case the
+    surrounding words ask for (году, года, к восьмому марта).
+  - The language is detected per text: mostly Cyrillic is Russian, otherwise
+    the best of English, German, French and Spanish. A sentence too short to
+    be sure of uses `editor.tts.local.fallback_language`. 3.28 VL-D takes the
+    book's language instead.
+  - Not handled: Roman numerals, units (`km`, `kg`), and phone numbers, which
+    are read as ranges. Write the words out where it matters.
 - Russian is read correctly when stressed vowels carry a combining acute
   accent (U+0301), for example `река́`. Without marks the model guesses, and
   often guesses wrong; a stress pass is planned for 3.28 (VL-E).

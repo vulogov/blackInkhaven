@@ -115,6 +115,19 @@ pub fn run(
         eprintln!("  [{}/{}] synthesising `{}`…", i + 1, total, title_text);
         let audio_path =
             work_dir.join(format!("chapter-{:03}.{ext}", i + 1));
+        // 3.28 VL-F — the local voice needs numbers and abbreviations spelt.
+        let spoken;
+        let prose: &str = if engine.kind() == crate::tui::tts::EngineKind::Local {
+            let lang = crate::speech::detect_lang(prose, &cfg.editor.tts.local.fallback_language);
+            spoken = prose
+                .lines()
+                .map(|l| crate::speech::normalise::expand(l, lang))
+                .collect::<Vec<_>>()
+                .join("\n");
+            &spoken
+        } else {
+            prose
+        };
         engine
             .speak_to_file_blocking(
                 prose,

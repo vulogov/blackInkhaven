@@ -56,61 +56,15 @@ pub struct ChapterAudio {
 /// `say` / piper engines treat a newline as a short
 /// pause).
 pub fn typst_to_plain(body: &str) -> String {
-    let stripped = crate::typst_prose::strip_leading_heading(body);
-    let mut out_blocks: Vec<String> = Vec::new();
-    for block in crate::typst_prose::split_blocks(&stripped) {
-        let trimmed = block.trim();
-        // 3.22 — `#image(…)`, `#include "…"`, `#pagebreak()` … are never read aloud.
-        if trimmed.is_empty() || crate::typst_prose::is_directive_block(trimmed) {
-            continue;
-        }
-        // Subheadings: keep the text, drop the `=` marks.
-        let no_heading = trimmed
-            .trim_start_matches('=')
-            .trim_start();
-        // Collapse intra-block newlines to spaces.
-        let joined = no_heading
-            .split('\n')
-            .map(str::trim)
-            .collect::<Vec<_>>()
-            .join(" ");
-        let plain = strip_inline_markup(&joined);
-        if !plain.trim().is_empty() {
-            out_blocks.push(plain.trim().to_string());
-        }
-    }
-    out_blocks.join("\n")
-}
-
-/// Remove `#footnote[…]` blocks + `_` / `*` emphasis
-/// delimiters, keeping the spoken words.
-fn strip_inline_markup(s: &str) -> String {
-    // 3.26 LP-D — a `#lang("kel")[…]` span reads as its inner text.
-    let no_footnotes = drop_footnotes(&crate::conlang::span::unwrap(s));
-    no_footnotes
-        .chars()
-        .filter(|c| *c != '_' && *c != '*')
-        .collect()
-}
-
-fn drop_footnotes(s: &str) -> String {
-    let needle = "#footnote[";
-    let mut out = String::new();
-    let mut rest = s;
-    while let Some(pos) = rest.find(needle) {
-        out.push_str(&rest[..pos]);
-        let after = &rest[pos + needle.len()..];
-        if let Some(end) = after.find(']') {
-            // Drop the footnote entirely (disruptive in
-            // audio).
-            rest = &after[end + 1..];
-        } else {
-            // Unterminated — drop the rest.
-            return out;
-        }
-    }
-    out.push_str(rest);
-    out
+    // 3.28 VL-F — the one read-aloud builder. Citations are left out here;
+    // numbers are spelt by the CLI when the engine is the local voice.
+    let opts = crate::speech::aloud::Options {
+        lang: Some("en"),
+        fallback_lang: "en",
+        citations: crate::speech::aloud::Citations::Silent,
+        expand: false,
+    };
+    crate::speech::aloud::build(body, &opts, None).text
 }
 
 /// Build an ffmpeg metadata file (`;FFMETADATA1`) with a

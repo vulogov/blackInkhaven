@@ -7,9 +7,12 @@
 //! `editor.tts.local.model_dir` points.  Installing it is VL-B; this module
 //! only reads it.
 
+pub mod aloud;
 pub mod install;
 pub mod model;
 pub mod noise;
+pub mod normalise;
+pub mod numbers;
 pub mod text;
 pub mod wav;
 
@@ -89,23 +92,38 @@ pub fn installed_voices(dir: &Path) -> Vec<&'static str> {
         .collect()
 }
 
-/// Pick the model language for `text` (VL-D will take the book's language):
-/// a confident `whatlang` guess among the book languages, else `fallback`.
+/// Pick the model language for `text` (VL-D will take the book's language).
+///
+/// Mostly-Cyrillic text is Russian (the only Cyrillic book language).
+/// Otherwise `whatlang` chooses among English, German, French and Spanish
+/// only, which settles short sentences its open guess calls unreliable
+/// (3.28 VL-F: "Am 5. März kam Dr. Weber" read as English). A guess it is
+/// unsure of (confidence ≤ 0.5; sure guesses score about 1.0) gives
+/// `fallback`.
 pub fn detect_lang(text: &str, fallback: &str) -> &'static str {
     use whatlang::Lang;
-    let guess = whatlang::detect(text).filter(|i| i.is_reliable() || i.confidence() > 0.5);
-    let code = match guess.map(|i| i.lang()) {
+    let fallback = BOOK_LANGS.iter().copied().find(|l| *l == fallback).unwrap_or("en");
+    let (mut letters, mut cyrillic) = (0usize, 0usize);
+    for c in text.chars().filter(|c| c.is_alphabetic()) {
+        letters += 1;
+        if ('\u{0400}'..='\u{04FF}').contains(&c) {
+            cyrillic += 1;
+        }
+    }
+    if letters == 0 {
+        return fallback;
+    }
+    if cyrillic * 2 > letters {
+        return "ru";
+    }
+    let detector = whatlang::Detector::with_allowlist(vec![Lang::Eng, Lang::Deu, Lang::Fra, Lang::Spa]);
+    match detector.detect(text).filter(|i| i.is_reliable() || i.confidence() > 0.5).map(|i| i.lang()) {
         Some(Lang::Eng) => "en",
-        Some(Lang::Rus) | Some(Lang::Ukr) | Some(Lang::Bel) => "ru",
         Some(Lang::Deu) => "de",
         Some(Lang::Fra) => "fr",
         Some(Lang::Spa) => "es",
-        _ => "",
-    };
-    if !code.is_empty() {
-        return code;
+        _ => fallback,
     }
-    BOOK_LANGS.iter().copied().find(|l| *l == fallback).unwrap_or("en")
 }
 
 /// Words-per-minute (180 = natural) to the model's speed factor.
@@ -154,6 +172,14 @@ mod tests {
         assert_eq!(detect_lang("Der Fluss fließt langsam, und das Wasser klingt leise unter der Brücke.", "en"), "de");
         assert_eq!(detect_lang("La rivière coule lentement et l'eau chante doucement sous le pont.", "en"), "fr");
         assert_eq!(detect_lang("El río corre despacio y el agua suena tranquila bajo el puente.", "en"), "es");
+        // Short sentences heavy with numbers and abbreviations (VL-F).
+        assert_eq!(detect_lang("В 1984 году, т. е. 5 марта, профессор купил 3 книги.", "en"), "ru");
+        assert_eq!(detect_lang("Am 5. März 1984 kam Dr. Weber um 9:30 an, z. B. mit Zug Nr. 7.", "en"), "de");
+        assert_eq!(detect_lang("El Sr. Gómez llegó el 1º de mayo de 1984 y pagó 21 €, p. ej. en efectivo.", "en"), "es");
+        assert_eq!(detect_lang("M. Dupont est arrivé le 1er mars 1984, à 9:00, avec 80 livres.", "en"), "fr");
+        // Too short to be sure (whatlang leans French at 0.12): the fallback.
+        assert_eq!(detect_lang("On March 5, 2021 Dr. Hale paid $3.50, i.e. half.", "en"), "en");
+        assert_eq!(detect_lang("On March 5, 2021 Dr. Hale paid $3.50, i.e. half.", "es"), "es");
         assert_eq!(detect_lang("ok", "ru"), "ru");
         assert_eq!(detect_lang("ok", "tlh"), "en");
     }

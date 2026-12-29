@@ -1,0 +1,470 @@
+//! 3.28 VL-F — one read-aloud text for every speech path.
+//!
+//! Read-aloud, save-as-audio, `ink.tts.speak`, the greeting and goodbye,
+//! `inkhaven tts test` and the audiobook export hand their text to [`build`]
+//! before any engine sees it. It
+//!
+//! - drops the paragraph's leading heading, comments, directive blocks
+//!   (`#image(…)`, `#pagebreak()`), labels and footnotes;
+//! - keeps the words of emphasis, strong, links, `#smallcaps[…]` and any other
+//!   content call, and of `#lang` spans (VL-D refines those);
+//! - reads a `@key` citation as its CSL in-text form ("Hale 2021") or drops it
+//!   (`editor.tts.citations: spoken | silent`); a key the Sources book does not
+//!   know is always dropped, so nobody hears "at hale twenty twenty-one";
+//! - with `expand`, spells numbers, dates and common abbreviations in the
+//!   text's language ([`super::normalise`]).
+//!
+//! Each paragraph (and each list item) becomes one line.
+
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use crate::export::html::cites::CiteLinker;
+
+/// `editor.tts.citations`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Citations {
+    /// Read as the CSL in-text citation of the project's style.
+    Spoken,
+    /// Left out.
+    Silent,
+}
+
+impl Citations {
+    /// `silent` (also `off`, `none`) or `spoken`; anything else is `spoken`.
+    pub fn parse(s: &str) -> Citations {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "silent" | "off" | "none" => Citations::Silent,
+            _ => Citations::Spoken,
+        }
+    }
+}
+
+/// How to build the text.
+#[derive(Debug, Clone, Copy)]
+pub struct Options<'a> {
+    /// The text's language (en, ru, de, fr, es); `None` detects it.
+    pub lang: Option<&'a str>,
+    /// Used when detection is unsure.
+    pub fallback_lang: &'a str,
+    pub citations: Citations,
+    /// Spell numbers, dates and abbreviations (the local engine; `say` and
+    /// Piper do their own).
+    pub expand: bool,
+}
+
+/// The text to speak and the language it was built for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Aloud {
+    pub text: String,
+    pub lang: &'static str,
+}
+
+/// Build the spoken text of a Typst body. `cites` resolves `@key` citations
+/// when [`Citations::Spoken`]; without it every citation is dropped.
+pub fn build(body: &str, opts: &Options, cites: Option<&mut CiteLinker>) -> Aloud {
+    let body = drop_leading_heading(body);
+    let body = BLOCK_COMMENT.replace_all(&body, "").into_owned();
+    let body = CITE_CALL
+        .replace_all(&body, |c: &regex::Captures| match c.get(2) {
+            Some(s) if !s.as_str().trim().is_empty() => format!("@{}[{}]", &c[1], s.as_str()),
+            _ => format!("@{}", &c[1]),
+        })
+        .into_owned();
+    let (body, linker) = match (opts.citations, cites) {
+        (Citations::Spoken, Some(l)) => (l.stash(&body), Some(l)),
+        _ => (body, None),
+    };
+    let body = drop_cites(&body);
+    let body = crate::conlang::span::unwrap(&body);
+
+    let mut lines: Vec<String> = Vec::new();
+    for block in crate::typst_prose::split_blocks(&body) {
+        let trimmed = block.trim();
+        if trimmed.is_empty() || crate::typst_prose::is_directive_block(trimmed) {
+            continue;
+        }
+        let mut current = String::new();
+        for raw in trimmed.lines() {
+            let line = raw.trim();
+            if line.starts_with("//") {
+                continue;
+            }
+            let line = strip_line_comment(line);
+            let (item, text) = strip_line_marker(line);
+            if item && !current.trim().is_empty() {
+                lines.push(std::mem::take(&mut current));
+            }
+            if !current.is_empty() {
+                current.push(' ');
+            }
+            current.push_str(text);
+            if item {
+                lines.push(std::mem::take(&mut current));
+            }
+        }
+        if !current.trim().is_empty() {
+            lines.push(current);
+        }
+    }
+    let mut out: Vec<String> = lines
+        .iter()
+        .map(|l| tidy(&strip_inline(l)))
+        .filter(|l| !l.is_empty())
+        .collect();
+    if let Some(l) = linker {
+        for line in &mut out {
+            *line = tidy(&l.restore_spoken(line));
+        }
+    }
+    let joined = out.join("\n");
+    let lang = match opts.lang.filter(|l| crate::speech::BOOK_LANGS.contains(l)) {
+        Some(l) => crate::speech::BOOK_LANGS.iter().copied().find(|b| *b == l).unwrap_or("en"),
+        None => crate::speech::detect_lang(&joined, opts.fallback_lang),
+    };
+    let text = if opts.expand {
+        joined.lines().map(|l| super::normalise::expand(l, lang)).collect::<Vec<_>>().join("\n")
+    } else {
+        joined
+    };
+    Aloud { text, lang }
+}
+
+static BLOCK_COMMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)/\*.*?\*/").unwrap());
+static CITE_CALL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"#cite\(\s*<([^>\s]+)>(?:\s*,\s*supplement:\s*\[([^\]]*)\])?[^)]*\)").unwrap()
+});
+static SPACE_BEFORE_PUNCT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+([.,;:!?»”)])").unwrap());
+static EMPTY_BRACKETS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\(\s*\)|\[\s*\]").unwrap());
+static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
+
+/// The paragraph's title line (`= …`) and the blank lines after it; a `==`
+/// subheading is content and stays (as the exports treat it).
+fn drop_leading_heading(body: &str) -> String {
+    crate::typst_prose::strip_leading_heading(body.trim_start_matches(['\n', '\r']))
+}
+
+/// A `// comment` at the end of a line; `http://` is not one.
+fn strip_line_comment(line: &str) -> &str {
+    let mut from = 0;
+    while let Some(i) = line[from..].find("//") {
+        let at = from + i;
+        let before = line[..at].chars().next_back();
+        if before.is_none_or(char::is_whitespace) {
+            return line[..at].trim_end();
+        }
+        from = at + 2;
+    }
+    line
+}
+
+/// A heading's `=` marks or a list item's `-` / `+` / `/ term:` marker.
+/// Returns whether the line is a list item (it is spoken as its own line).
+fn strip_line_marker(line: &str) -> (bool, &str) {
+    if line.starts_with('=') {
+        return (true, line.trim_start_matches('=').trim_start());
+    }
+    for m in ["- ", "+ "] {
+        if let Some(rest) = line.strip_prefix(m) {
+            return (true, rest.trim_start());
+        }
+    }
+    if let Some(rest) = line.strip_prefix("/ ") {
+        return (true, rest.trim_start());
+    }
+    (false, line)
+}
+
+/// Whether a `@` at `i` may open a citation: at the start, or after
+/// whitespace, an opening bracket or a quote (the export's rule).
+fn cite_boundary(chars: &[char], i: usize) -> bool {
+    i == 0 || matches!(chars[i - 1], ' ' | '\t' | '\n' | '(' | '[' | '"' | '\u{201c}' | '\u{ab}')
+}
+
+fn is_key_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '-' | '_' | ':')
+}
+
+/// Remove every `@key` / `@key[locus]` still in the text (a citation the
+/// Sources book does not know, or all of them when silent).
+fn drop_cites(s: &str) -> String {
+    if !s.contains('@') {
+        return s.to_string();
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '@' && cite_boundary(&chars, i) && chars.get(i + 1).is_some_and(|c| c.is_alphabetic()) {
+            let mut j = i + 1;
+            while j < chars.len() && is_key_char(chars[j]) {
+                j += 1;
+            }
+            // A key never ends in `:` or `-` (`see @hale2021: the map`).
+            while j > i + 2 && matches!(chars[j - 1], ':' | '-') {
+                j -= 1;
+            }
+            if chars.get(j) == Some(&'[') {
+                let mut k = j + 1;
+                while k < chars.len() && chars[k] != ']' {
+                    k += if chars[k] == '\\' { 2 } else { 1 };
+                }
+                if k < chars.len() {
+                    j = k + 1;
+                }
+            }
+            i = j;
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Typst inline markup to its spoken words.
+fn strip_inline(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    inline_into(&chars, &mut out);
+    out
+}
+
+fn inline_into(chars: &[char], out: &mut String) {
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '\\' => {
+                match chars.get(i + 1) {
+                    // `\u{301}` — a Unicode escape (an author's stress mark).
+                    Some('u') if chars.get(i + 2) == Some(&'{') => {
+                        if let Some(end) = chars[i + 3..].iter().position(|&c| c == '}') {
+                            let hex: String = chars[i + 3..i + 3 + end].iter().collect();
+                            if let Some(ch) = u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+                                out.push(ch);
+                            }
+                            i += 4 + end;
+                            continue;
+                        }
+                        out.push('u');
+                        i += 2;
+                    }
+                    // A forced line break.
+                    Some(n) if n.is_whitespace() => {
+                        out.push(' ');
+                        i += 2;
+                    }
+                    Some(&n) => {
+                        out.push(n);
+                        i += 2;
+                    }
+                    None => i += 1,
+                }
+            }
+            // A `$` before a digit is money in plain text (`tts test`, the
+            // greeting); otherwise it opens or closes Typst maths.
+            '$' if chars.get(i + 1).is_some_and(char::is_ascii_digit) => {
+                out.push('$');
+                i += 1;
+            }
+            '*' | '_' | '$' => i += 1,
+            '`' => i += 1,
+            '~' => {
+                out.push(' ');
+                i += 1;
+            }
+            '-' if chars.get(i + 1) == Some(&'-') => {
+                if chars.get(i + 2) == Some(&'-') {
+                    out.push('—');
+                    i += 3;
+                } else {
+                    out.push('–');
+                    i += 2;
+                }
+            }
+            '<' => match label_end(chars, i) {
+                Some(end) => i = end,
+                None => {
+                    out.push('<');
+                    i += 1;
+                }
+            },
+            '#' => match call(chars, i) {
+                Some((name, contents, end)) => {
+                    if name != "footnote" {
+                        for content in contents {
+                            inline_into(content, out);
+                        }
+                    }
+                    i = end;
+                }
+                None => {
+                    out.push('#');
+                    i += 1;
+                }
+            },
+            _ => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+}
+
+/// `<label>` from `i`: the index after `>`, when it is one.
+fn label_end(chars: &[char], i: usize) -> Option<usize> {
+    let mut j = i + 1;
+    while j < chars.len() && (chars[j].is_alphanumeric() || matches!(chars[j], '_' | '-' | ':' | '.')) {
+        j += 1;
+    }
+    (j > i + 1 && chars.get(j) == Some(&'>')).then_some(j + 1)
+}
+
+/// A `#name(args)[content]…` call at `i`: its name, its content blocks and
+/// the index after it. A call without content says nothing.
+fn call(chars: &[char], i: usize) -> Option<(String, Vec<&[char]>, usize)> {
+    let mut j = i + 1;
+    while j < chars.len() && (chars[j].is_alphanumeric() || matches!(chars[j], '_' | '-' | '.')) {
+        j += 1;
+    }
+    if j == i + 1 || !chars[i + 1].is_alphabetic() {
+        return None;
+    }
+    let name: String = chars[i + 1..j].iter().collect();
+    let name = name.trim_end_matches('.').to_string();
+    if chars.get(j) == Some(&'(') {
+        j = matching(chars, j, '(', ')')? + 1;
+    }
+    let mut contents = Vec::new();
+    while chars.get(j) == Some(&'[') {
+        let end = matching(chars, j, '[', ']')?;
+        contents.push(&chars[j + 1..end]);
+        j = end + 1;
+    }
+    Some((name, contents, j))
+}
+
+/// The index of the bracket closing the one at `open`, skipping escapes and
+/// (inside parentheses) string literals.
+fn matching(chars: &[char], open: usize, l: char, r: char) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut k = open;
+    while k < chars.len() {
+        let c = chars[k];
+        if c == '\\' {
+            k += 2;
+            continue;
+        }
+        if l == '(' && c == '"' {
+            in_str = !in_str;
+        } else if !in_str {
+            if c == l {
+                depth += 1;
+            } else if c == r {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(k);
+                }
+            }
+        }
+        k += 1;
+    }
+    None
+}
+
+/// Collapse whitespace, drop the space a removed footnote or citation left
+/// before punctuation, and empty brackets.
+fn tidy(s: &str) -> String {
+    let s = EMPTY_BRACKETS.replace_all(s, "");
+    let s = SPACES.replace_all(&s, " ");
+    let s = SPACE_BEFORE_PUNCT.replace_all(&s, "$1");
+    s.trim().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plain(body: &str) -> String {
+        let o = Options { lang: Some("en"), fallback_lang: "en", citations: Citations::Silent, expand: false };
+        build(body, &o, None).text
+    }
+
+    #[test]
+    fn markup_is_reduced_to_its_words() {
+        let body = "= 001. Approach\n\nHelena _paused_ at the *door*.\\\nShe #emph[knew] it.  // a note\n\n#image(\"map.png\")\n\n== The yard\n\nSee #link(\"https://x.org\")[the map] <fig1> and #smallcaps[Rome].";
+        assert_eq!(
+            plain(body),
+            "Helena paused at the door. She knew it.\nThe yard\nSee the map and Rome."
+        );
+    }
+
+    #[test]
+    fn footnotes_are_left_out_even_with_brackets_inside() {
+        assert_eq!(plain("He left.#footnote[See [1] and #emph[that].] Then rain."), "He left. Then rain.");
+        assert_eq!(plain("He left #footnote[a note]."), "He left.");
+    }
+
+    #[test]
+    fn escapes_comments_and_dashes() {
+        assert_eq!(plain("A \\*star\\* costs \\$5 /* hidden */ -- or 1914---1918."), "A *star* costs $5 – or 1914—1918.");
+        assert_eq!(plain("рекa\\u{301} https://x.org"), "рекa\u{301} https://x.org");
+        assert_eq!(plain("It cost $3.50 and $x^2$ more."), "It cost $3.50 and x^2 more.");
+    }
+
+    #[test]
+    fn list_items_are_lines_of_their_own() {
+        assert_eq!(plain("Bring:\n- bread\n- salt\n+ water"), "Bring:\nbread\nsalt\nwater");
+    }
+
+    #[test]
+    fn citations_are_dropped_when_silent_or_unknown() {
+        assert_eq!(plain("As @hale2021[p. 3] says, and #cite(<ross>)."), "As says, and.");
+        // An e-mail address is not a citation.
+        assert_eq!(plain("Write to ink@example.org."), "Write to ink@example.org.");
+        assert_eq!(plain("See @hale2021: it."), "See: it.");
+    }
+
+    #[test]
+    fn spoken_citations_read_as_the_in_text_form() {
+        let entries = vec![crate::sources::BibEntry {
+            key: "hale2021".into(),
+            author: "Hale, Mara".into(),
+            title: "Salt".into(),
+            year: "2021".into(),
+            ..Default::default()
+        }];
+        let mut linker = CiteLinker::legacy(entries, false);
+        let o = Options { lang: Some("en"), fallback_lang: "en", citations: Citations::Spoken, expand: true };
+        let a = build("As @hale2021[p. 3] says, and @nobody too.", &o, Some(&mut linker));
+        assert_eq!(a.text, "As (Hale twenty twenty-one, page three) says, and too.");
+        // A numeric citation has nothing to say and is dropped.
+        let mut numeric = CiteLinker::legacy(
+            vec![crate::sources::BibEntry { key: "hale2021".into(), author: "Hale".into(), year: "2021".into(), ..Default::default() }],
+            true,
+        );
+        let a = build("As @hale2021 says.", &o, Some(&mut numeric));
+        assert_eq!(a.text, "As says.");
+    }
+
+    #[test]
+    fn expansion_uses_the_given_or_detected_language() {
+        let o = Options { lang: None, fallback_lang: "en", citations: Citations::Silent, expand: true };
+        let a = build("В 1984 году он вернулся домой, и это было очень давно, т. е. до войны.", &o, None);
+        assert_eq!(a.lang, "ru");
+        assert_eq!(a.text, "В тысяча девятьсот восемьдесят четвёртом году он вернулся домой, и это было очень давно, то есть до войны.");
+        let o = Options { lang: Some("de"), ..o };
+        assert_eq!(build("Am 5. März.", &o, None).text, "Am fünften März.");
+    }
+
+    #[test]
+    fn citations_setting_parses() {
+        assert_eq!(Citations::parse("silent"), Citations::Silent);
+        assert_eq!(Citations::parse(" Off "), Citations::Silent);
+        assert_eq!(Citations::parse("spoken"), Citations::Spoken);
+        assert_eq!(Citations::parse("bogus"), Citations::Spoken);
+    }
+}

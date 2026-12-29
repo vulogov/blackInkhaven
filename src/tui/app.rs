@@ -24128,8 +24128,8 @@ impl App {
                 return;
             }
         };
-        let body = strip_leading_typst_heading(&source);
-        let body = body.trim().to_string();
+        // 3.28 VL-F — markup, footnotes and citations out; numbers spelt.
+        let body = self.aloud_text(&source);
         if body.is_empty() {
             self.status = "TTS: paragraph is empty".into();
             return;
@@ -26156,8 +26156,7 @@ impl App {
                 return;
             }
         };
-        let body = strip_leading_typst_heading(&source);
-        let body = body.trim().to_string();
+        let body = self.aloud_text(&source);
         if body.is_empty() {
             self.status = "TTS save: paragraph is empty".into();
             return;
@@ -26286,11 +26285,36 @@ impl App {
             return Err("empty text".into());
         }
         self.tts.is_ready()?;
+        let text = self.aloud_text(text);
+        if text.is_empty() {
+            return Err("nothing to say once markup is removed".into());
+        }
         let cfg = &self.cfg.editor.tts;
         let voice = self.tts.resolve_voice(&cfg.voice).unwrap_or_default();
         let wpm = ((180.0 * cfg.speed.max(0.1)).round() as i32)
             .clamp(80, 400) as u16;
-        self.tts.speak(text, &voice, Some(wpm))
+        self.tts.speak(&text, &voice, Some(wpm))
+    }
+
+    /// 3.28 VL-F — the text every speech path speaks: the paragraph's title,
+    /// markup and footnotes removed, `@key` citations read in the project's
+    /// style or left out (`editor.tts.citations`), and — for the local voice —
+    /// numbers, dates and abbreviations spelt in the text's language.
+    fn aloud_text(&self, body: &str) -> String {
+        use crate::speech::aloud::{build, Citations, Options};
+        let cfg = &self.cfg.editor.tts;
+        let citations = Citations::parse(&cfg.citations);
+        let mut linker = (citations == Citations::Spoken && body.contains('@')).then(|| {
+            let entries = crate::export::bundle::collect_bib_entries(&self.layout, &self.hierarchy);
+            crate::export::html::cites::CiteLinker::for_project(entries, &self.cfg, &self.layout.root).0
+        });
+        let opts = Options {
+            lang: None,
+            fallback_lang: &cfg.local.fallback_language,
+            citations,
+            expand: self.tts.kind() == crate::tui::tts::EngineKind::Local,
+        };
+        build(body, &opts, linker.as_mut()).text
     }
 
     /// 1.2.9+ — speak `editor.tts.greeting` at startup.
@@ -26306,6 +26330,7 @@ impl App {
         if self.tts.is_ready().is_err() {
             return;
         }
+        let text = self.aloud_text(&text);
         let cfg = &self.cfg.editor.tts;
         let voice = self.tts.resolve_voice(&cfg.voice).unwrap_or_default();
         let wpm = ((180.0 * cfg.speed.max(0.1)).round() as i32)
@@ -26329,6 +26354,7 @@ impl App {
         if self.tts.is_ready().is_err() {
             return;
         }
+        let text = self.aloud_text(&text);
         let cfg = &self.cfg.editor.tts;
         let voice = self.tts.resolve_voice(&cfg.voice).unwrap_or_default();
         let wpm = ((180.0 * cfg.speed.max(0.1)).round() as i32)

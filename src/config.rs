@@ -3098,6 +3098,12 @@ pub struct TtsConfig {
     /// 3.28 VL-A — the in-process Supertonic engine (`engine: "local"`;
     /// `"auto"` prefers it when the model is installed).
     pub local: LocalTtsConfig,
+
+    /// 3.28 VL-F — how `@key` citations are read aloud: `"spoken"` (default)
+    /// reads the in-text form of the project's citation style ("Hale 2021"),
+    /// `"silent"` leaves them out. A key the Sources book does not know is
+    /// always left out.
+    pub citations: String,
 }
 
 /// 3.28 VL-A — `editor.tts.local`: the in-process neural voice.
@@ -3156,6 +3162,7 @@ impl Default for TtsConfig {
             sample_rate_hz: 22_050,
             auto_gitignore: true,
             local: LocalTtsConfig::default(),
+            citations: "spoken".into(),
         }
     }
 }
