@@ -3094,6 +3094,44 @@ pub struct TtsConfig {
     /// hand.  One-time, idempotent, atomic via
     /// `crate::io_atomic`.
     pub auto_gitignore: bool,
+
+    /// 3.28 VL-A — the in-process Supertonic engine (`engine: "local"`;
+    /// `"auto"` prefers it when the model is installed).
+    pub local: LocalTtsConfig,
+}
+
+/// 3.28 VL-A — `editor.tts.local`: the in-process neural voice.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LocalTtsConfig {
+    /// Absolute model directory (`~/` allowed).  `None` (default) = the
+    /// per-user `<data_dir>/inkhaven/speech/supertonic-3/`, shared by all
+    /// projects.
+    pub model_dir: Option<String>,
+    /// ONNX Runtime threads per session (default 2; 2–4 is the sweet spot).
+    pub threads: usize,
+    /// Drop the loaded model (about 600 MB) after this many idle seconds.
+    /// `0` keeps it loaded for the session.
+    pub idle_unload_secs: u64,
+    /// Flow-matching steps: more is cleaner and slower (default 8).
+    pub steps: usize,
+    /// Silence between sentence chunks, in seconds.
+    pub pause_secs: f32,
+    /// Language used when detection is unsure (en, ru, de, fr, es).
+    pub fallback_language: String,
+}
+
+impl Default for LocalTtsConfig {
+    fn default() -> Self {
+        Self {
+            model_dir: None,
+            threads: 2,
+            idle_unload_secs: 300,
+            steps: 8,
+            pause_secs: 0.3,
+            fallback_language: "en".into(),
+        }
+    }
 }
 
 impl Default for TtsConfig {
@@ -3117,6 +3155,7 @@ impl Default for TtsConfig {
             play_command: None,
             sample_rate_hz: 22_050,
             auto_gitignore: true,
+            local: LocalTtsConfig::default(),
         }
     }
 }

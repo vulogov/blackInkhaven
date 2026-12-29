@@ -49,6 +49,7 @@ mod say;
 // backend (preserved as `TtsEngine::System`) and the
 // upcoming Piper neural backend (`TtsEngine::Piper`).
 pub(crate) mod tts;
+pub(crate) mod local_tts;
 // 1.2.17+ T.1 stub — Piper backend type.  Full
 // implementation lands across T.2–T.5.
 pub(crate) mod piper;

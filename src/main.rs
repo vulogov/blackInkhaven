@@ -89,6 +89,7 @@ mod myth;
 #[allow(dead_code, unused_imports)]
 mod research;
 mod world_report;
+mod speech;
 mod progress;
 mod replace;
 mod submission_gen;

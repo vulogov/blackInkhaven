@@ -115,6 +115,41 @@ pub(crate) fn format_engine_status(
         return out;
     }
 
+    // 3.28 VL-A — the in-process voice.
+    let engine = cfg.engine.trim().to_ascii_lowercase();
+    match crate::speech::model_dir(cfg.local.model_dir.as_deref()) {
+        Some(dir) => {
+            let missing = crate::speech::missing_files(&dir);
+            out.push_str(&format!(
+                "local model:  {} ({}@{}) — {}\n",
+                crate::speech::MODEL_NAME,
+                crate::speech::MODEL_REPO,
+                &crate::speech::MODEL_REVISION[..8],
+                dir.display()
+            ));
+            if missing.is_empty() {
+                let voices = crate::speech::installed_voices(&dir);
+                out.push_str(&format!(
+                    "local voices: {}\nlicence:      {}\n",
+                    if voices.is_empty() { "none".to_string() } else { voices.join(" ") },
+                    crate::speech::MODEL_LICENSE,
+                ));
+                if engine != "system" && engine != "piper" {
+                    let how = if engine == "local" { "forced" } else { "auto" };
+                    out.push_str(&format!("\n→ effective backend: Local ({how})\n"));
+                    return out;
+                }
+            } else {
+                out.push_str("local model:  not installed (`inkhaven tts model install`)\n");
+                if engine == "local" {
+                    out.push_str("\n→ effective backend: Disabled (forced local but the model is not installed)\n");
+                    return out;
+                }
+            }
+        }
+        None => out.push_str("local model:  no per-user data directory\n"),
+    }
+
     let platform = match Platform::detect() {
         Ok(p) => p,
         Err(e) => {
@@ -579,6 +614,10 @@ fn test_phrase(
     // perspective.
     while engine.is_speaking() {
         std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    if let Some(err) = engine.take_last_error() {
+        println!("FAILED");
+        return Err(anyhow::anyhow!(err));
     }
     println!("OK");
     Ok(())

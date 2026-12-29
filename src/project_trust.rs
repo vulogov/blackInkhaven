@@ -161,6 +161,8 @@ const RULES: &[Rule] = &[
     Rule { path: &["docs", "verify", "runners"], guard: Guard::Changed, why: "shell commands run by `inkhaven docs verify`" },
     Rule { path: &["editor", "tts", "binary_path"], guard: Guard::Changed, why: "the executable spawned for speech" },
     Rule { path: &["editor", "tts", "play_command"], guard: Guard::Changed, why: "the shell command spawned for playback" },
+    // 3.28 VL-A: the ONNX files the in-process voice loads and runs.
+    Rule { path: &["editor", "tts", "local", "model_dir"], guard: Guard::Changed, why: "the neural model files loaded and run for speech" },
     // 3.26 (audit S3, S4): any non-default value, not only an absolute one —
     // `"books"` made `assemble` wipe the manuscript, `"../x"` let backup
     // pruning delete another project's backups.

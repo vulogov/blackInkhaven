@@ -1791,6 +1791,14 @@ the new neural Piper backend.
       play_command: null
       sample_rate_hz: 22050
       auto_gitignore: true
+      local: {            // 3.28+ — in-process Supertonic 3
+        model_dir: null       // per-user default
+        threads: 2
+        idle_unload_secs: 300
+        steps: 8
+        pause_secs: 0.3
+        fallback_language: "en"
+      }
     }
   }
 }
@@ -1800,7 +1808,7 @@ Per-field reference:
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `engine`              | string  | `"auto"` | Backend selector: `"auto"` prefers Piper if resolvable + falls back to System; `"piper"` forces Piper (errors if unresolvable); `"system"` forces the 1.2.9 macOS `say` backend. |
+| `engine`              | string  | `"auto"` | Backend selector: `"auto"` (3.28+) prefers the in-process `"local"` voice when its model is installed, then Piper, then System; `"local"` forces the in-process Supertonic 3 voice (Disabled with the install command when the model is missing); `"piper"` forces Piper (errors if unresolvable); `"system"` forces the 1.2.9 macOS `say` backend. |
 | `voices_dir`          | string  | `".inkhaven/voices"` | Directory for the Piper voice cache + catalog snapshot, resolved relative to the project root via `crate::path_safety::resolve_within_str`.  Absolute paths + `..` traversal are rejected at startup. |
 | `auto_download`       | bool    | `true`   | When `true`, missing voices are streamed from `catalog_url` on first use.  When `false`, missing voices produce a clear "voice X is not downloaded; run `inkhaven tts voice download X`" error. |
 | `catalog_url`         | string  | Hugging Face piper-voices `voices.json` | Voice catalog URL.  Override only if you maintain a private / mirrored catalog with the same JSON shape. |
@@ -1811,6 +1819,12 @@ Per-field reference:
 | `play_command`        | string? | `null`   | Override the platform default playback command.  `{path}` is replaced with the resolved WAV path at spawn time.  Default per platform: `afplay {path}` (macOS), `paplay {path}` → `aplay {path}` fallback (Linux), `powershell -c "(New-Object Media.SoundPlayer '{path}').PlaySync()"` (Windows). |
 | `sample_rate_hz`      | u32     | `22050`  | Sample rate for Piper synthesis output.  Piper's native rate is 22050 Hz; changing this triggers a resample inside the playback pipeline.  Most users should leave the default. |
 | `auto_gitignore`      | bool    | `true`   | When `true`, the first auto-downloaded voice appends `.inkhaven/voices/` to the project's `.gitignore` (creating the file if absent).  Voices are large opaque blobs; checking them into git is universally wrong.  One-time, idempotent, atomic via `crate::io_atomic`. |
+| `local.model_dir` | string | per-user | 3.28+. Absolute directory holding the Supertonic 3 model (`onnx/…`, `voice_styles/…`); `~/` is expanded. Default: `<data_dir>/inkhaven/speech/supertonic-3/`, shared by all projects. An untrusted project cannot change it. The weights are OpenRAIL-M. |
+| `local.threads` | int | `2` | 3.28+. ONNX Runtime threads per model session. 2–4 is the sweet spot on Apple silicon (about 0.15× real time). |
+| `local.idle_unload_secs` | int | `300` | 3.28+. Drop the loaded model (about 600 MB) after this many seconds without speech; `0` keeps it for the session. It loads on first use, never at startup. |
+| `local.steps` | int | `8` | 3.28+. Flow-matching steps: more is cleaner and slower. |
+| `local.pause_secs` | f32 | `0.3` | 3.28+. Silence between sentence chunks. |
+| `local.fallback_language` | string | `"en"` | 3.28+. Language used when detection is unsure (`en`, `ru`, `de`, `fr`, `es`). The same text and voice always produce the same audio. |
 
 See [Tutorial 56](Tutorials/56-tts-piper.md) for the
 full Piper workflow including the `Ctrl+B Shift+V`

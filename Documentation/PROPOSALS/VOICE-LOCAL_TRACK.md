@@ -14,7 +14,7 @@ downloaded, no external program and no network is needed. The same
 engine turns any TXT or EPUB file into WAV or MP3, one file per
 chapter._
 
-**Status:** proposed 2026-12-28 for 3.28.0 · phases VL-A … VL-K in four strands · decisions D1–D10 **confirmed 2026-12-28 as proposed** · not yet built
+**Status:** proposed 2026-12-28 for 3.28.0 · phases VL-A … VL-K in four strands · decisions D1–D10 **confirmed 2026-12-28 as proposed** · VL-A built 2026-12-28
 
 ## Spike (28 Dec 2026, outside the repository)
 
@@ -83,6 +83,11 @@ macOS `afinfo` reads all three as valid MPEG Layer III files, 1 ch, 44.1 kHz, wi
 - **Reproducible output.** The noise is seeded from the text and the voice (D6), so the same paragraph sounds the same every time, and audio can be cached by text.
 - **No new crates.** A small WAV writer and a Box–Muller Gaussian replace `hound` and `rand_distr`.
 - **Lazy loading.** Sessions load on first use and unload after an idle period (`editor.tts.local.idle_unload_secs`), so the 600 MB stays out of a writing session that never speaks. The thread count can be set (`editor.tts.local.threads`, default 2).
+- **Built 2026-12-28.**
+  - `src/speech/`: `text` (normalisation, chunking), `noise` (seeded Gaussian), `wav`, `model` (the four sessions); `src/tui/local_tts.rs`: the `Local` engine.
+  - `editor.tts.local.{model_dir, threads, idle_unload_secs, steps, pause_secs, fallback_language}`. `model_dir` is a trust-guarded key, so an untrusted project cannot choose the ONNX files Inkhaven loads.
+  - Until VL-D the language is detected per text (`whatlang`, falling back to `fallback_language`). Until VL-C playback uses the existing player.
+  - Measured through `inkhaven tts test -o`: about 5 s of speech per language in about 1 s wall time, process start and model load included. Two runs of the same text produced byte-identical WAVs.
 
 #### VL-B — The model, installed once
 - **`inkhaven tts model install|status|remove`**, and a prompt in the TUI on first use.
