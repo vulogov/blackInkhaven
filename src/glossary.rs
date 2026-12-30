@@ -42,6 +42,10 @@ pub struct GlossaryEntry {
     /// its senses). Actionable only with ≥2 `senses`; the reader then flags a
     /// paragraph that leans on the term repeatedly without pinning one sense.
     pub watch_equivocation: bool,
+    /// 3.28 VL-G — how the term is said aloud: a respelling in the book's
+    /// language (`say: Ара́ни`), or one per word form
+    /// (`say: { Кайрен: Ка́йрен, Кайрена: Ка́йрена }`).
+    pub say: Option<crate::speech::say::SayValue>,
 }
 
 /// LEXICON (1.6.21+) — one declared sense of a lexicon term.
@@ -142,6 +146,9 @@ pub const GLOSSARY_TEMPLATE: &str = "{
   //   }
   // ]
   // watch_equivocation: true
+  //
+  // How the term is said aloud (3.28), in the book's language:
+  // say: Ара́ни
 }
 ";
 

@@ -126,6 +126,28 @@ pause, fallback language); see [CONFIGURATION.md](CONFIGURATION.md).
   sounded more foreign rewritten. `inkhaven tts test` prints
   the rewritten text. Switch it off with
   `editor.tts.local.russian_phonetic: false`.
+- **Names as the author says them** (3.28 VL-G). A Characters, Places or
+  Glossary entry may carry a `say:` field: a respelling in the book's
+  language, which may carry the stress mark for Russian.
+
+  ```hjson
+  // A Characters entry titled "Арани"
+  { say: "Ара́ни" }
+  // A declined name: one respelling per word form
+  { say: { Кайрен: "Ка́йрен", Кайрена: "Ка́йрена", Кайреном: "Ка́йреном" } }
+  // A Glossary entry
+  { term: "Ostrel", say: "OST-rel" }
+  ```
+
+  An entry body in Typst carries it on a line of its own: `// say: OST-rel`.
+  The bare value belongs to the entry's name (its title; a Glossary entry's
+  `term`). Each form is replaced whole-word and case-insensitively when the
+  manuscript is read aloud or saved as audio, before the stress pass, so the
+  author's marks win; the longer form wins where two overlap ("Kel Varan"
+  before "Kel"). A declined form not listed is read as written. The other
+  engines get the respelling without the stress marks. `inkhaven tts test`
+  and `inkhaven tts stress`, run in a project, apply the same overrides and
+  `tts test` reports how many there are.
 - Numbers after a genitive preposition decline: `около 21 %` → около
   двадцати одного процента, `до 5 человек` → до пяти человек.
 - **The Inner Poet** uses the same dictionary when it is installed, so

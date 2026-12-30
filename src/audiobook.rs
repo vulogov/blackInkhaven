@@ -64,6 +64,7 @@ pub fn typst_to_plain(body: &str) -> String {
         citations: crate::speech::aloud::Citations::Silent,
         expand: false,
         segments: false,
+        say: None,
     };
     crate::speech::aloud::build(body, &opts, None).text
 }

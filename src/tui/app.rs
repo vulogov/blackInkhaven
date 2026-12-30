@@ -26369,7 +26369,11 @@ impl App {
             citations,
             expand: local,
             segments: local,
+            say: None,
         };
+        // 3.28 VL-G — the manuscript's names as the author says them.
+        let say = book.then(|| crate::speech::say::Say::from_project(&self.store, &self.hierarchy));
+        let opts = Options { say: say.as_ref().filter(|s| !s.is_empty()), ..opts };
         build(body, &opts, linker.as_mut()).text
     }
 

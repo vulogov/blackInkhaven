@@ -60,6 +60,8 @@ pub struct Options<'a> {
     /// 3.28 VL-D — mark language switches (`#lang` spans, and the base
     /// language at the start) for the local engine.
     pub segments: bool,
+    /// 3.28 VL-G — the project's `say:` overrides.
+    pub say: Option<&'a super::say::Say>,
 }
 
 /// The text to speak and the language it was built for.
@@ -126,7 +128,14 @@ pub fn build(body: &str, opts: &Options, cites: Option<&mut CiteLinker>) -> Alou
             *line = tidy(&l.restore_spoken(line));
         }
     }
-    let joined = out.join("\n");
+    let mut joined = out.join("\n");
+    if let Some(say) = opts.say {
+        joined = say.apply(&joined);
+        if !opts.segments {
+            // Only the local voice reads stress marks.
+            joined.retain(|c| c != '\u{301}' && c != '\u{300}');
+        }
+    }
     // The base language: the book's, else detected from the text outside the
     // spans of other languages.
     let lang = match opts.lang.filter(|l| crate::speech::BOOK_LANGS.contains(l)) {
@@ -484,7 +493,7 @@ mod tests {
     use super::*;
 
     fn plain(body: &str) -> String {
-        let o = Options { lang: Some("en"), fallback_lang: "en", citations: Citations::Silent, expand: false, segments: false };
+        let o = Options { lang: Some("en"), fallback_lang: "en", citations: Citations::Silent, expand: false, segments: false, say: None };
         build(body, &o, None).text
     }
 
@@ -533,7 +542,7 @@ mod tests {
             ..Default::default()
         }];
         let mut linker = CiteLinker::legacy(entries, false);
-        let o = Options { lang: Some("en"), fallback_lang: "en", citations: Citations::Spoken, expand: true, segments: false };
+        let o = Options { lang: Some("en"), fallback_lang: "en", citations: Citations::Spoken, expand: true, segments: false, say: None };
         let a = build("As @hale2021[p. 3] says, and @nobody too.", &o, Some(&mut linker));
         assert_eq!(a.text, "As (Hale twenty twenty-one, page three) says, and too.");
         // A numeric citation has nothing to say and is dropped.
@@ -547,7 +556,7 @@ mod tests {
 
     #[test]
     fn expansion_uses_the_given_or_detected_language() {
-        let o = Options { lang: None, fallback_lang: "en", citations: Citations::Silent, expand: true, segments: false };
+        let o = Options { lang: None, fallback_lang: "en", citations: Citations::Silent, expand: true, segments: false, say: None };
         let a = build("В 1984 году он вернулся домой, и это было очень давно, т. е. до войны.", &o, None);
         assert_eq!(a.lang, "ru");
         assert_eq!(a.text, "В тысяча девятьсот восемьдесят четвёртом году он вернулся домой, и это было очень давно, то есть до войны.");
@@ -558,7 +567,7 @@ mod tests {
     #[test]
     fn lang_spans_become_language_switches() {
         use crate::speech::lang_tag;
-        let o = Options { lang: Some("ru"), fallback_lang: "en", citations: Citations::Silent, expand: true, segments: true };
+        let o = Options { lang: Some("ru"), fallback_lang: "en", citations: Citations::Silent, expand: true, segments: true, say: None };
         let a = build("Он сказал #lang(\"de\")[Guten Tag, Nr. 5] и ушёл в 1984 году.", &o, None);
         assert_eq!(
             a.text,
@@ -582,7 +591,7 @@ mod tests {
 
     #[test]
     fn the_base_language_is_detected_outside_foreign_spans() {
-        let o = Options { lang: None, fallback_lang: "en", citations: Citations::Silent, expand: false, segments: true };
+        let o = Options { lang: None, fallback_lang: "en", citations: Citations::Silent, expand: false, segments: true, say: None };
         let a = build("Река всё лето была низкой, и он сказал #lang(\"en\")[good morning to you, my dear friend] тихо.", &o, None);
         assert_eq!(a.lang, "ru");
     }

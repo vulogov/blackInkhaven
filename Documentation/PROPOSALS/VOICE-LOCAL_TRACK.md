@@ -157,6 +157,8 @@ macOS `afinfo` reads all three as valid MPEG Layer III files, 1 ch, 44.1 kHz, wi
 - **A `say:` field on Glossary, Characters and Places entries** gives a respelling in the book's language. For Russian it may carry the acute mark.
 - It is applied whole-word, case-insensitively, before the stress pass, so an invented name is said the way the author hears it.
 
+**Built 2026-12-30.** `src/speech/say.rs`. `say:` is a string (the entry's own name: a Characters / Places entry's title, a Glossary entry's `term`) or a map of word forms, so a declined Russian name can list its cases; a Typst entry body carries it as a `// say: …` line. Applied to the read-aloud text of the manuscript (read-aloud and save-as-audio in the editor, `tts test` and `tts stress` in a project), longest form first, skipping language tags, before the stress and phonetic passes. Non-local engines get the respelling with the stress marks removed. The greeting, goodbye and `ink.tts.speak` are not manuscript text and do not use it.
+
 ### Strand 3 — Where speech is used
 
 #### VL-H — Every speech surface on the local engine

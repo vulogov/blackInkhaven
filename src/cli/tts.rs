@@ -112,24 +112,19 @@ fn stress_report(project: &Path, target: Option<&str>, text: Option<&str>, json:
         .ok_or_else(|| anyhow::anyhow!("the Russian stress dictionary is not installed in {}; run `inkhaven tts model install`", dir.display()))?;
     let book_lang = crate::speech::book_language(&cfg.language);
     let fallback = book_lang.unwrap_or(&cfg.editor.tts.local.fallback_language).to_string();
-    let opts = Options {
-        // Project prose is in the book's language; free text is detected.
-        lang: if text.is_some() { None } else { book_lang },
-        fallback_lang: &fallback,
-        citations: Citations::Silent,
-        expand: true,
-        segments: true,
-    };
     // (label, source text)
     let mut sources: Vec<(String, String)> = Vec::new();
+    let say;
     if let Some(t) = text {
         sources.push(("--text".into(), t.to_string()));
+        say = project_say(project, &cfg);
     } else {
         let target = target.ok_or_else(|| anyhow::anyhow!("give a slug path (`.` for every book) or --text"))?;
         let layout = crate::project::ProjectLayout::new(project);
         layout.require_initialized()?;
         let store = crate::store::Store::open(layout.clone(), &cfg)?;
         let h = crate::store::hierarchy::Hierarchy::load(&store)?;
+        say = Some(crate::speech::say::Say::from_project(&store, &h)).filter(|s| !s.is_empty());
         let roots: Vec<uuid::Uuid> = if target.trim() == "." {
             h.children_of(None)
                 .into_iter()
@@ -150,6 +145,15 @@ fn stress_report(project: &Path, target: Option<&str>, text: Option<&str>, json:
             }
         }
     }
+    let opts = Options {
+        // Project prose is in the book's language; free text is detected.
+        lang: if text.is_some() { None } else { book_lang },
+        fallback_lang: &fallback,
+        citations: Citations::Silent,
+        expand: true,
+        segments: true,
+        say: say.as_ref(),
+    };
     let mut paragraphs = Vec::new();
     let (mut unknown, mut homographs) = (Vec::new(), Vec::new());
     for (label, body) in &sources {
@@ -716,6 +720,11 @@ fn test_phrase(
     // 3.28 VL-F — the same read-aloud text the editor speaks (no Sources
     // lookup here, so citations are left out).
     let local = engine.kind() == crate::tui::tts::EngineKind::Local;
+    // 3.28 VL-G — the project's `say:` overrides, when run in a project.
+    let say = project_say(project, &cfg);
+    if let Some(s) = &say {
+        println!("say:      {} pronunciation override(s)", s.len());
+    }
     let fallback = crate::speech::book_language(&cfg.language).unwrap_or(&cfg.editor.tts.local.fallback_language).to_string();
     let opts = crate::speech::aloud::Options {
         lang: None,
@@ -723,6 +732,7 @@ fn test_phrase(
         citations: crate::speech::aloud::Citations::Silent,
         expand: local,
         segments: local,
+        say: say.as_ref(),
     };
     let spoken = crate::speech::aloud::build(phrase, &opts, None).text;
     let shown = crate::speech::strip_lang_tags(&spoken);
@@ -917,6 +927,16 @@ fn model_remove(project: &Path, yes: bool) -> Result<()> {
 }
 
 // ── helpers ──────────────────────────────────────────
+
+/// 3.28 VL-G — the `say:` overrides of the project at `project`, when it is
+/// one and its store opens (`None` otherwise, or when there are none).
+fn project_say(project: &Path, cfg: &Config) -> Option<crate::speech::say::Say> {
+    let layout = crate::project::ProjectLayout::new(project);
+    layout.require_initialized().ok()?;
+    let store = crate::store::Store::open(layout, cfg).ok()?;
+    let h = crate::store::hierarchy::Hierarchy::load(&store).ok()?;
+    Some(crate::speech::say::Say::from_project(&store, &h)).filter(|s| !s.is_empty())
+}
 
 fn load_config(project: &Path) -> Config {
     let cfg_path = project.join("inkhaven.hjson");
