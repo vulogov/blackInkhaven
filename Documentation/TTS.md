@@ -154,6 +154,44 @@ pause, fallback language); see [CONFIGURATION.md](CONFIGURATION.md).
   Russian metre and rhyme follow real stress where the author has not marked
   a word.
 
+## Convert a TXT or EPUB file (3.28 VL-J)
+
+`inkhaven tts convert <file.txt|file.epub>` reads a file aloud into WAV with
+the local voice. It needs no project; run inside one, it uses that
+project's `editor.tts.local` settings (model directory, voices, steps).
+
+```sh
+inkhaven tts convert river.epub                 # river/01 - The Ferry.wav, …
+inkhaven tts convert river.epub --single        # river.wav
+inkhaven tts convert kniga.txt                  # kniga.wav
+inkhaven tts convert kniga.txt --split -o kniga # one file per "Глава 3" line
+inkhaven tts convert river.epub --dry-run       # chapters, languages, length
+```
+
+- **EPUB.** The spine is read in order. Each chapter becomes
+  `NN - <title>.wav` in a directory named after the file (or `-o <dir>`);
+  the title is the chapter's first heading. A document with no text (a
+  cover) or titled as a contents page is skipped. Footnote marks and
+  footnotes, images and markup are not read out.
+- **TXT.** UTF-8, UTF-16 with a byte-order mark, or a legacy 8-bit file
+  (Windows-1251 when it reads as Cyrillic, else Windows-1252; the encoding
+  is printed). One file, or with `--split` one per heading line: `Chapter 3`,
+  `Part II`, `Глава 3`, `Часть 2`, `Kapitel 3`, `Chapitre 3`, `Capítulo 3`,
+  optionally followed by a title. `--split-regex '<regex>'` sets your own.
+- **Language.** `--lang en|ru|de|fr|es`, or detected per chapter (a chapter
+  too short to tell takes the book's). A text reliably in another language
+  is refused, naming it, until `--lang` is given.
+- **Voice.** `--voice M1` (a preset), or the voice for the language as in
+  the editor (`editor.tts.local.voices`, M1 for Russian, F1 otherwise).
+  `--rate <wpm>` sets the pace. Russian gets the stress and number passes.
+- **Long books.** Audio is written sentence by sentence to
+  `<file>.wav.part` and renamed when the chapter is done, so memory stays
+  flat. `--resume` keeps every finished chapter file and goes on from the
+  next. The progress line shows the chapter, the sentence and the time left.
+  One WAV holds at most about 13 hours; split longer books.
+- **The summary** names the synthetic voice ("Supertonic 3, voice M1").
+- MP3 (`--format mp3`) arrives with VL-K.
+
 ## Licence
 
 The inference code Inkhaven carries is MIT, like the upstream example it was

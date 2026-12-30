@@ -45,12 +45,12 @@ struct Job {
 /// 3.28 VL-D — one unit of speech: a sentence, or the part of one in a
 /// single language, with its voice.
 #[derive(Debug, Clone, PartialEq)]
-struct Piece {
-    text: String,
-    lang: &'static str,
-    voice: &'static str,
+pub(crate) struct Piece {
+    pub(crate) text: String,
+    pub(crate) lang: &'static str,
+    pub(crate) voice: &'static str,
     /// A pause follows (the piece ends a sentence).
-    gap: bool,
+    pub(crate) gap: bool,
 }
 
 /// The pieces of `text`: cut at its language switches (3.28 VL-D; untagged
@@ -58,7 +58,7 @@ struct Piece {
 /// ("" lets the text's language choose). One narrator reads the whole text:
 /// the voice is the base language's (the first part's), and a foreign span
 /// changes only the language.
-fn pieces(text: &str, voice: &str, cfg: &LocalTtsConfig) -> Vec<Piece> {
+pub(crate) fn pieces(text: &str, voice: &str, cfg: &LocalTtsConfig) -> Vec<Piece> {
     let default = speech::detect_lang(&speech::strip_lang_tags(text), &cfg.fallback_language);
     let model_lang = |l: &str| -> &'static str { speech::text::MODEL_LANGS.iter().copied().find(|m| *m == l).unwrap_or(default) };
     let parts = speech::split_lang(text, default);
@@ -537,7 +537,7 @@ fn play(wav: &Path, custom: Option<&str>, cancel: &AtomicBool, slot: &Mutex<Opti
 /// marks from the dictionary installed beside the model (when there is one
 /// and `editor.tts.local.russian_stress` is on). Runs on the synthesis
 /// thread, since the first use may compile the dictionary.
-fn for_model<'a>(dir: &Path, cfg: &LocalTtsConfig, text: &'a str, lang: &str) -> std::borrow::Cow<'a, str> {
+pub(crate) fn for_model<'a>(dir: &Path, cfg: &LocalTtsConfig, text: &'a str, lang: &str) -> std::borrow::Cow<'a, str> {
     if lang != "ru" || !cfg.russian_stress {
         return std::borrow::Cow::Borrowed(text);
     }

@@ -15,6 +15,7 @@ pub mod normalise;
 pub mod numbers;
 pub mod phonetic;
 pub mod say;
+pub mod convert;
 pub mod stress;
 pub mod text;
 pub mod wav;

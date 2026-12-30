@@ -189,6 +189,8 @@ macOS `afinfo` reads all three as valid MPEG Layer III files, 1 ch, 44.1 kHz, wi
 - **`--dry-run`** prints the chapters, their languages, word counts and the estimated audio length without synthesising anything.
 - **In the TUI.** Save-as-audio gains the same WAV/MP3 choice.
 
+**Built 2026-12-30.** `src/speech/convert.rs` (EPUB spine through the importer's `xhtml_to_typst`, TXT decoding and escaping, the heading-line split, strict language detection, file names) and `src/cli/tts_convert.rs` (the synthesis loop; `speech::wav::WavWriter` streams to a `.part` file). Chapter files are titled by the chapter's first heading, not the EPUB navigation document, which the importer does not parse. Front matter is skipped when it has no spoken words or is titled as a contents page. `--format mp3` and the TUI's WAV/MP3 choice wait for VL-K. Checked on a generated EPUB (cover, contents, two chapters with a footnote and a page number) and a Windows-1251 Russian TXT with `--split`, `--resume` and `--single`.
+
 #### VL-K — MP3
 - **`--format mp3`** encodes in process with `rusty_mp3`. The default is 64 kbps mono CBR, which is plenty for speech; `--bitrate` and `--vbr <0-9>` change it.
 - **Tags.** Each file gets a minimal ID3v2 tag written by Inkhaven: title, album (the book's title), artist (the EPUB author), track number and a comment naming the synthetic voice (D9).

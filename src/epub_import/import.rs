@@ -369,7 +369,7 @@ fn create_paragraph(
 }
 
 /// The text of the first `= heading` line, if any.
-fn first_heading(body: &str) -> Option<String> {
+pub(crate) fn first_heading(body: &str) -> Option<String> {
     for line in body.lines() {
         let t = line.trim_start();
         if let Some(rest) = t.strip_prefix("= ") {
@@ -388,7 +388,7 @@ fn first_heading(body: &str) -> Option<String> {
 /// image was. Uses a **block** comment (`/* … */`) — a line comment
 /// (`//`) would swallow any prose after an inline image on the same
 /// line when the chapter compiles.
-fn neutralize_image_refs(body: &str) -> String {
+pub(crate) fn neutralize_image_refs(body: &str) -> String {
     const OPEN: &str = "#image(\"";
     let mut out = String::with_capacity(body.len());
     let mut rest = body;

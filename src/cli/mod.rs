@@ -66,6 +66,7 @@ pub mod dialogue;
 pub mod chorus;
 pub mod myth;
 pub mod tts;
+pub mod tts_convert;
 pub mod gen_fixture;
 pub mod graph;
 pub mod soak;
@@ -3692,6 +3693,46 @@ pub enum TtsCommand {
     /// words the dictionary does not know and the homographs it guessed,
     /// most frequent first. `<path>` is a book, chapter or paragraph slug
     /// path (`.` for every user book).
+    /// 3.28 VL-J — `inkhaven tts convert <file.txt|file.epub>`: read a text
+    /// or an EPUB aloud into WAV files with the local voice. Needs no
+    /// project. An EPUB gives one file per chapter (`01 - <title>.wav`) in
+    /// a directory, `--single` one file; a TXT one file, `--split` one per
+    /// chapter heading line.
+    Convert {
+        /// The `.txt` or `.epub` file.
+        input: PathBuf,
+        /// Output file (one file) or directory (one file per chapter).
+        /// Default: beside the input, named after it.
+        #[arg(short = 'o', long, value_name = "PATH")]
+        output: Option<PathBuf>,
+        /// The language (en, ru, de, fr, es). Default: detected per chapter.
+        #[arg(long)]
+        lang: Option<String>,
+        /// A preset voice (F1–F5, M1–M5). Default: the voice for the language.
+        #[arg(long)]
+        voice: Option<String>,
+        /// `wav` (MP3 arrives with VL-K).
+        #[arg(long, default_value = "wav")]
+        format: String,
+        /// EPUB: join every chapter into one file.
+        #[arg(long)]
+        single: bool,
+        /// TXT: one file per chapter heading line (Chapter 3, Глава 3, …).
+        #[arg(long)]
+        split: bool,
+        /// TXT: the heading-line pattern for `--split` (a regex).
+        #[arg(long, value_name = "REGEX")]
+        split_regex: Option<String>,
+        /// Keep chapter files already written and go on from the next.
+        #[arg(long)]
+        resume: bool,
+        /// List the chapters, languages, words and estimated length only.
+        #[arg(long)]
+        dry_run: bool,
+        /// Speaking rate in words per minute (default: the model's pace).
+        #[arg(long)]
+        rate: Option<u16>,
+    },
     Stress {
         /// Slug path of a book, chapter or paragraph; `.` for all books.
         target: Option<String>,

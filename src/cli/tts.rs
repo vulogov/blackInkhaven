@@ -86,6 +86,24 @@ pub fn run(project: &Path, cmd: TtsCommand) -> Result<()> {
         TtsCommand::Test { phrase, voice, output } => {
             test_phrase(project, &phrase, voice.as_deref(), output.as_deref())
         }
+        TtsCommand::Convert { input, output, lang, voice, format, single, split, split_regex, resume, dry_run, rate } => {
+            super::tts_convert::run(
+                project,
+                &super::tts_convert::Args {
+                    input,
+                    output,
+                    lang,
+                    voice,
+                    format,
+                    single,
+                    split,
+                    split_regex,
+                    resume,
+                    dry_run,
+                    rate,
+                },
+            )
+        }
         TtsCommand::Stress { target, text, json } => stress_report(project, target.as_deref(), text.as_deref(), json),
     }
 }
@@ -938,7 +956,7 @@ fn project_say(project: &Path, cfg: &Config) -> Option<crate::speech::say::Say> 
     Some(crate::speech::say::Say::from_project(&store, &h)).filter(|s| !s.is_empty())
 }
 
-fn load_config(project: &Path) -> Config {
+pub(super) fn load_config(project: &Path) -> Config {
     let cfg_path = project.join("inkhaven.hjson");
     // 3.26 (audit S2) — layered load, so an untrusted project's TTS binary /
     // play command is quarantined like everywhere else.
