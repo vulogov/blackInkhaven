@@ -86,7 +86,115 @@ pub fn run(project: &Path, cmd: TtsCommand) -> Result<()> {
         TtsCommand::Test { phrase, voice, output } => {
             test_phrase(project, &phrase, voice.as_deref(), output.as_deref())
         }
+        TtsCommand::Stress { target, text, json } => stress_report(project, target.as_deref(), text.as_deref(), json),
     }
+}
+
+// ── 3.28 VL-E — Russian stress report ────────────────
+
+/// Words with their counts, most frequent first, then alphabetical.
+fn by_frequency(words: &[String]) -> Vec<(String, usize)> {
+    let mut counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for w in words {
+        *counts.entry(w.as_str()).or_default() += 1;
+    }
+    let mut v: Vec<(String, usize)> = counts.into_iter().map(|(w, n)| (w.to_string(), n)).collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    v
+}
+
+fn stress_report(project: &Path, target: Option<&str>, text: Option<&str>, json: bool) -> Result<()> {
+    use crate::speech::aloud::{build, Citations, Options};
+    let cfg = load_config(project);
+    let dir = model_dir_for(project)?;
+    let stress = crate::speech::stress::Stress::load(&dir)
+        .map_err(|e| anyhow::anyhow!(e))?
+        .ok_or_else(|| anyhow::anyhow!("the Russian stress dictionary is not installed in {}; run `inkhaven tts model install`", dir.display()))?;
+    let opts = Options {
+        lang: None,
+        fallback_lang: &cfg.editor.tts.local.fallback_language,
+        citations: Citations::Silent,
+        expand: true,
+    };
+    // (label, source text)
+    let mut sources: Vec<(String, String)> = Vec::new();
+    if let Some(t) = text {
+        sources.push(("--text".into(), t.to_string()));
+    } else {
+        let target = target.ok_or_else(|| anyhow::anyhow!("give a slug path (`.` for every book) or --text"))?;
+        let layout = crate::project::ProjectLayout::new(project);
+        layout.require_initialized()?;
+        let store = crate::store::Store::open(layout.clone(), &cfg)?;
+        let h = crate::store::hierarchy::Hierarchy::load(&store)?;
+        let roots: Vec<uuid::Uuid> = if target.trim() == "." {
+            h.children_of(None)
+                .into_iter()
+                .filter(|n| n.kind == crate::store::node::NodeKind::Book && n.system_tag.is_none())
+                .map(|n| n.id)
+                .collect()
+        } else {
+            vec![h.find_by_path(target).ok_or_else(|| anyhow::anyhow!("no node at path {target:?}"))?.id]
+        };
+        for root in roots {
+            for id in h.collect_subtree(root) {
+                let Some(node) = h.get(id) else { continue };
+                if node.kind != crate::store::node::NodeKind::Paragraph {
+                    continue;
+                }
+                let bytes = store.get_content(id)?.unwrap_or_default();
+                sources.push((h.slug_path(node), String::from_utf8_lossy(&bytes).into_owned()));
+            }
+        }
+    }
+    let mut paragraphs = Vec::new();
+    let (mut unknown, mut homographs) = (Vec::new(), Vec::new());
+    for (label, body) in &sources {
+        let aloud = build(body, &opts, None);
+        if aloud.lang != "ru" || aloud.text.trim().is_empty() {
+            continue;
+        }
+        let m = stress.mark(&aloud.text);
+        unknown.extend(m.unknown);
+        homographs.extend(m.homographs);
+        paragraphs.push((label.clone(), m.text));
+    }
+    let (unknown, homographs) = (by_frequency(&unknown), by_frequency(&homographs));
+    if json {
+        let list = |v: &[(String, usize)]| {
+            v.iter().map(|(w, n)| serde_json::json!({"word": w, "count": n})).collect::<Vec<_>>()
+        };
+        let out = serde_json::json!({
+            "paragraphs": paragraphs.iter().map(|(p, t)| serde_json::json!({"path": p, "text": t})).collect::<Vec<_>>(),
+            "unknown": list(&unknown),
+            "homographs": list(&homographs),
+        });
+        println!("{}", serde_json::to_string_pretty(&out)?);
+        return Ok(());
+    }
+    if paragraphs.is_empty() {
+        println!("no Russian prose there");
+        return Ok(());
+    }
+    for (label, t) in &paragraphs {
+        println!("── {label}\n{t}\n");
+    }
+    let show = |title: &str, v: &[(String, usize)], hint: &str| {
+        if v.is_empty() {
+            println!("{title}: none");
+            return;
+        }
+        println!("{title} ({} distinct) — {hint}:", v.len());
+        for (w, n) in v.iter().take(50) {
+            println!("  {w:<24} ×{n}");
+        }
+        if v.len() > 50 {
+            println!("  … and {} more (--json lists all)", v.len() - 50);
+        }
+    };
+    show("unknown words", &unknown, "the voice guesses their stress; mark them with U+0301 in the prose");
+    show("homographs", &homographs, "the dictionary's default reading was used; mark the ones it gets wrong");
+    println!("\n{} word forms in the dictionary; the marks are used for speech only, never written to the manuscript.", stress.len());
+    Ok(())
 }
 
 // ── engine status ────────────────────────────────────
@@ -602,6 +710,17 @@ fn test_phrase(
     if spoken != phrase {
         println!("spoken:   {spoken:?}");
     }
+    // 3.28 VL-E — show the stress marks the local voice will read.
+    if engine.kind() == crate::tui::tts::EngineKind::Local
+        && cfg.editor.tts.local.russian_stress
+        && crate::speech::detect_lang(&spoken, &cfg.editor.tts.local.fallback_language) == "ru"
+    {
+        if let Some(dir) = crate::speech::model_dir(cfg.editor.tts.local.model_dir.as_deref()) {
+            if let Some(s) = crate::speech::stress::shared(&dir) {
+                println!("stressed: {:?}", s.mark(&spoken).text);
+            }
+        }
+    }
     let phrase = spoken.as_str();
 
     if let Some(out) = output {
@@ -702,6 +821,14 @@ fn model_install(project: &Path, yes: bool) -> Result<()> {
         Progress::Finished(m) => eprintln!("\r  done    {}{}", m.path, " ".repeat(8)),
     }))
     .map_err(|e| anyhow::anyhow!(e))?;
+    // 3.28 VL-E — compile the Russian stress dictionary once, here, rather
+    // than on the first Russian sentence.
+    eprint!("  compile Russian stress dictionary … ");
+    match crate::speech::stress::Stress::load(&dir) {
+        Ok(Some(s)) => eprintln!("{} word forms", s.len()),
+        Ok(None) => eprintln!("not present"),
+        Err(e) => eprintln!("failed: {e}"),
+    }
     println!(
         "\nInstalled and verified in {:.0}s.  Speech now works offline; `tts.engine: \"auto\"` uses it.",
         started.elapsed().as_secs_f64()
@@ -735,6 +862,12 @@ fn model_status(project: &Path, verify: bool) -> Result<()> {
         }
         println!("  {label:<10} {}", m.path);
     }
+    let compiled = dir.join(crate::speech::stress::COMPILED);
+    println!(
+        "  {:<10} {} (built from the RUAccent files on first use)",
+        if compiled.is_file() { "compiled" } else { "pending" },
+        crate::speech::stress::COMPILED
+    );
     if bad == 0 {
         println!("\ninstalled{}", if verify { " — every file matches its pinned SHA-256" } else { " (sizes checked; --verify hashes)" });
         Ok(())

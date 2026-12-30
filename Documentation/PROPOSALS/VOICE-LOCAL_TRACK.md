@@ -14,7 +14,7 @@ downloaded, no external program and no network is needed. The same
 engine turns any TXT or EPUB file into WAV or MP3, one file per
 chapter._
 
-**Status:** proposed 2026-12-28 for 3.28.0 · phases VL-A … VL-K in four strands · decisions D1–D10 **confirmed 2026-12-28 as proposed** · VL-A, VL-B built 2026-12-28 · VL-C, VL-F built 2026-12-29
+**Status:** proposed 2026-12-28 for 3.28.0 · phases VL-A … VL-K in four strands · decisions D1–D10 **confirmed 2026-12-28 as proposed** · VL-A, VL-B built 2026-12-28 · VL-C, VL-F, VL-E built 2026-12-29
 
 ## Spike (28 Dec 2026, outside the repository)
 
@@ -137,6 +137,8 @@ macOS `afinfo` reads all three as valid MPEG Layer III files, 1 ch, 44.1 kHz, wi
   - The author fixes a word once with a pronunciation override (VL-G) or a mark in the prose.
 - **The marks never reach the manuscript or the exports.** They exist only in the text handed to the model.
 - **The Inner Poet gains the same dictionary,** so Russian metre and rhyme use real stress instead of the heuristic when the author has not marked a word.
+
+**Built 2026-12-29.** D3 settled on **RUAccent** (`ruaccent/accentuator`, MIT, revision `b78ae5ea`): `dictionary/accents.json.gz` (3.19M forms), `omographs.json.gz` (19.7k) and `yo_words.json.gz` (85.6k), pinned by SHA-256 in the model manifest under `stress/ru/` (21.7 MB) and compiled once into a front-coded `stress/ru/ru-stress.bin` (24 MB). Silero Stress was set aside: its code is MIT, but its Russian data ships only inside a TorchScript model (`accentor.pt`), which Inkhaven cannot run. tsnorm's data is Wiktionary's (CC BY-SA). `src/speech/stress.rs` marks on the synthesis thread (`editor.tts.local.russian_stress`, default on). Homographs take the dictionary's default reading and are reported, rather than left unmarked, because the unmarked model guesses worse; after в / на (and through the numerals and adjectives that follow) a homograph ending in -у / -ю takes its final-stress reading (в … году́). `inkhaven tts stress <path>|--text … [--json]` reports unknown words and homographs. Russian numbers after a genitive preposition decline (около двадцати одного процента). The Inner Poet's metre and rhyme use `Stress::mark_for_metre` for unmarked Russian words. Checked against the VL-F sentence: every word marked as a native speaker would.
 
 #### VL-F — One read-aloud text
 - **One builder for every speech path.** Read-aloud, save-as-audio, `ink.tts.speak` and the voice-picker sample all use it.

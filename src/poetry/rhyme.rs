@@ -166,6 +166,9 @@ fn rhyme_type_from_pron(p: &crate::poetry::phonemes::Pron) -> RhymeType {
 /// and the rhyme type, using the acute mark if present else the syllabifier's
 /// rule for stress.
 fn rhyme_tail(word: &str, lang: &ProseLanguage) -> (String, RhymeType) {
+    // 3.28 VL-E — real Russian stress when the dictionary is installed.
+    let dict_marked = crate::poetry::metre::ru_dictionary_mark(word, lang);
+    let word = dict_marked.as_deref().unwrap_or(word);
     let marked = syllabify::marked_syllable_index(word, lang.clone());
     let clean: String = word.chars().filter(|&c| c != '\u{301}').collect();
     let sylls = syllabify::syllabify(&clean, lang.clone());

@@ -1,0 +1,683 @@
+//! 3.28 VL-E — Russian stress marks for the speech model.
+//!
+//! Supertonic reads Russian well only when the stressed vowel of each word
+//! carries a combining acute accent (U+0301): without it the model stresses
+//! the wrong syllable and does not reduce the unstressed vowels
+//! ("дьевьятсот" for девятьсо́т). [`Stress::mark`] adds the marks just before
+//! synthesis, so they never reach the manuscript or the exports. Per word:
+//!
+//! 1. an author's own mark wins;
+//! 2. a word of one syllable gets none;
+//! 3. a written ё is the stress (no mark needed); a word the dictionary
+//!    spells with ё (четвертом → четвёртом) has its ё restored;
+//! 4. the RUAccent dictionary (about 3.2 million word forms, MIT) gives the
+//!    stressed vowel. A homograph (за́мок / замо́к) gets the dictionary's
+//!    default and is reported, for the author to settle with a mark;
+//! 5. otherwise the word is left as written and reported as unknown.
+//!
+//! The dictionary is downloaded as RUAccent's JSON files with the model and
+//! compiled once into [`COMPILED`]: three sorted, front-coded tables (about
+//! 20 MB) searched in place.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// The compiled dictionary, relative to the model directory.
+pub const COMPILED: &str = "stress/ru/ru-stress.bin";
+/// The RUAccent source files, relative to the model directory.
+pub const ACCENTS: &str = "stress/ru/accents.json.gz";
+pub const YO_WORDS: &str = "stress/ru/yo_words.json.gz";
+pub const HOMOGRAPHS: &str = "stress/ru/omographs.json.gz";
+
+const MAGIC: &[u8; 8] = b"INKSTRS1";
+const BLOCK: usize = 16;
+const ACUTE: char = '\u{301}';
+/// A homograph without a locative reading.
+const NO_LOCATIVE: u8 = u8::MAX;
+const GRAVE: char = '\u{300}';
+
+fn is_vowel(c: char) -> bool {
+    matches!(
+        c,
+        'а' | 'е' | 'ё' | 'и' | 'о' | 'у' | 'ы' | 'э' | 'ю' | 'я' | 'А' | 'Е' | 'Ё' | 'И' | 'О' | 'У' | 'Ы' | 'Э' | 'Ю' | 'Я'
+    )
+}
+
+fn is_cyrillic(c: char) -> bool {
+    ('\u{0400}'..='\u{04FF}').contains(&c)
+}
+
+// ── Front-coded tables ──────────────────────────────────────────────────
+
+/// A sorted table of `(key, value byte)`, front-coded in blocks of
+/// [`BLOCK`]. Entry: shared-prefix length, suffix length, suffix, value.
+#[derive(Debug, Clone)]
+struct Table {
+    count: u32,
+    /// Byte offset of each block in `data`.
+    blocks: Vec<u32>,
+    /// Range of the table's entries in the file buffer.
+    data: std::ops::Range<usize>,
+}
+
+fn encode_table(entries: &mut Vec<(Vec<u8>, u8)>, out: &mut Vec<u8>) {
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    entries.dedup_by(|a, b| a.0 == b.0);
+    let mut data = Vec::new();
+    let mut blocks = Vec::new();
+    let mut prev: &[u8] = &[];
+    for (i, (k, v)) in entries.iter().enumerate() {
+        let shared = if i % BLOCK == 0 {
+            blocks.push(data.len() as u32);
+            0
+        } else {
+            k.iter().zip(prev).take_while(|(a, b)| a == b).count().min(255)
+        };
+        let suffix = &k[shared..];
+        data.push(shared as u8);
+        data.push(suffix.len() as u8);
+        data.extend_from_slice(suffix);
+        data.push(*v);
+        prev = k;
+    }
+    out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(blocks.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    for b in &blocks {
+        out.extend_from_slice(&b.to_le_bytes());
+    }
+    out.extend_from_slice(&data);
+}
+
+fn read_u32(buf: &[u8], at: usize) -> Option<u32> {
+    buf.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+fn decode_table(buf: &[u8], at: usize) -> Option<(Table, usize)> {
+    let count = read_u32(buf, at)?;
+    let nblocks = read_u32(buf, at + 4)? as usize;
+    let len = read_u32(buf, at + 8)? as usize;
+    let mut blocks = Vec::with_capacity(nblocks);
+    let mut p = at + 12;
+    for _ in 0..nblocks {
+        blocks.push(read_u32(buf, p)?);
+        p += 4;
+    }
+    let data = p..p.checked_add(len)?;
+    if data.end > buf.len() || blocks.iter().any(|b| *b as usize >= len.max(1)) {
+        return None;
+    }
+    Some((Table { count, blocks, data: data.clone() }, data.end))
+}
+
+impl Table {
+    fn get(&self, buf: &[u8], key: &[u8]) -> Option<u8> {
+        let data = &buf[self.data.clone()];
+        // The first key of a block is stored whole (shared = 0).
+        let first = |b: usize| -> &[u8] {
+            let o = self.blocks[b] as usize;
+            let n = data[o + 1] as usize;
+            &data[o + 2..o + 2 + n]
+        };
+        // The last block whose first key is not after `key`.
+        let (mut lo, mut hi) = (0usize, self.blocks.len());
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if first(mid) <= key {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        let b = lo.checked_sub(1)?;
+        let mut o = self.blocks[b] as usize;
+        let end = self.blocks.get(b + 1).map_or(data.len(), |n| *n as usize);
+        let mut cur: Vec<u8> = Vec::with_capacity(64);
+        while o < end {
+            let shared = data[o] as usize;
+            let n = data[o + 1] as usize;
+            cur.truncate(shared);
+            cur.extend_from_slice(&data[o + 2..o + 2 + n]);
+            let v = data[o + 2 + n];
+            match cur.as_slice().cmp(key) {
+                std::cmp::Ordering::Equal => return Some(v),
+                std::cmp::Ordering::Greater => return None,
+                std::cmp::Ordering::Less => {}
+            }
+            o += 3 + n;
+        }
+        None
+    }
+}
+
+// ── Compiling RUAccent's JSON ───────────────────────────────────────────
+
+/// Read a gzipped JSON object entry by entry (the accents file has 3.2
+/// million keys; a `HashMap` of it would need several hundred MB).
+fn for_each_entry(path: &Path, mut f: impl FnMut(String, serde_json::Value)) -> Result<(), String> {
+    use serde::de::{Deserializer, MapAccess, Visitor};
+    struct V<'a, F: FnMut(String, serde_json::Value)>(&'a mut F);
+    impl<'de, F: FnMut(String, serde_json::Value)> Visitor<'de> for V<'_, F> {
+        type Value = ();
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a JSON object")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+            while let Some((k, v)) = map.next_entry::<String, serde_json::Value>()? {
+                (self.0)(k, v);
+            }
+            Ok(())
+        }
+    }
+    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let reader = std::io::BufReader::new(flate2::read::GzDecoder::new(std::io::BufReader::new(file)));
+    let mut de = serde_json::Deserializer::from_reader(reader);
+    de.deserialize_map(V(&mut f)).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// `аар+оновец` → the index of the stressed vowel among the word's vowels.
+fn stressed_vowel(marked: &str) -> Option<u8> {
+    if marked.matches('+').count() != 1 {
+        return None;
+    }
+    let (before, after) = marked.split_once('+')?;
+    after.chars().next().filter(|c| is_vowel(*c))?;
+    u8::try_from(before.chars().filter(|c| is_vowel(*c)).count()).ok()
+}
+
+fn usable_key(k: &str) -> Option<Vec<u8>> {
+    let k = k.to_lowercase();
+    (!k.is_empty() && k.len() <= 255 && !k.contains(' ')).then(|| k.into_bytes())
+}
+
+/// Compile the RUAccent files under `dir` into [`COMPILED`]. Returns the
+/// number of stressed word forms.
+pub fn compile(dir: &Path) -> Result<u32, String> {
+    let mut accents = Vec::new();
+    for_each_entry(&dir.join(ACCENTS), |k, v| {
+        if let (Some(key), Some(idx)) = (usable_key(&k), v.as_str().and_then(stressed_vowel)) {
+            accents.push((key, idx));
+        }
+    })?;
+    let mut yo = Vec::new();
+    for_each_entry(&dir.join(YO_WORDS), |k, v| {
+        let (Some(key), Some(target)) = (usable_key(&k), v.as_str()) else { return };
+        // The value is the word with its ё: keep the char index of the first.
+        if let Some(i) = target.chars().position(|c| c == 'ё' || c == 'Ё') {
+            if let Ok(i) = u8::try_from(i) {
+                yo.push((key, i));
+            }
+        }
+    })?;
+    let mut homographs = Vec::new();
+    for_each_entry(&dir.join(HOMOGRAPHS), |k, v| {
+        let Some(key) = usable_key(&k) else { return };
+        // The value: the reading stressed on a final -у / -ю, the locative
+        // after в / на (в году́, в лесу́), or NO_LOCATIVE.
+        let vowels = k.chars().filter(|c| is_vowel(*c)).count();
+        let ends_u = k.ends_with('у') || k.ends_with('ю');
+        let locative = v
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|r| r.as_str().and_then(stressed_vowel))
+            .find(|i| ends_u && usize::from(*i) + 1 == vowels);
+        homographs.push((key, locative.unwrap_or(NO_LOCATIVE)));
+    })?;
+    let n = accents.len() as u32;
+    let mut out = MAGIC.to_vec();
+    encode_table(&mut accents, &mut out);
+    encode_table(&mut yo, &mut out);
+    encode_table(&mut homographs, &mut out);
+    let dest = dir.join(COMPILED);
+    let tmp = dest.with_extension("bin.part");
+    std::fs::write(&tmp, &out).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+    Ok(n)
+}
+
+/// Whether the dictionary's source files are in `dir`.
+pub fn sources_present(dir: &Path) -> bool {
+    [ACCENTS, YO_WORDS, HOMOGRAPHS].iter().all(|p| dir.join(p).is_file())
+}
+
+// ── The loaded dictionary ───────────────────────────────────────────────
+
+/// The Russian stress dictionary, loaded.
+#[derive(Debug, Clone)]
+pub struct Stress {
+    buf: Arc<Vec<u8>>,
+    accents: Table,
+    yo: Table,
+    homographs: Table,
+}
+
+/// How one word was handled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// The author marked it.
+    Author,
+    /// One syllable, or no vowel.
+    Single,
+    /// Its ё carries the stress.
+    Yo,
+    /// From the dictionary.
+    Known,
+    /// From the dictionary, but the word has more than one reading.
+    Homograph,
+    /// Not in the dictionary: left to the model.
+    Unknown,
+}
+
+/// The marked text and what the author may want to check.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Marked {
+    pub text: String,
+    /// Words (lowercase, in order, repeated) the dictionary does not know.
+    pub unknown: Vec<String>,
+    /// Homographs given the dictionary's default reading.
+    pub homographs: Vec<String>,
+}
+
+impl Stress {
+    /// Load [`COMPILED`] from `dir`, compiling it first when it is missing
+    /// or older than the source files. `None` when the dictionary is not
+    /// installed.
+    pub fn load(dir: &Path) -> Result<Option<Stress>, String> {
+        let compiled = dir.join(COMPILED);
+        if !sources_present(dir) && !compiled.is_file() {
+            return Ok(None);
+        }
+        let mtime = |p: PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+        let stale = match mtime(compiled.clone()) {
+            None => true,
+            Some(t) => sources_present(dir)
+                && [ACCENTS, YO_WORDS, HOMOGRAPHS].iter().any(|p| mtime(dir.join(p)).is_some_and(|s| s > t)),
+        };
+        if stale {
+            compile(dir)?;
+        }
+        let buf = std::fs::read(&compiled).map_err(|e| format!("{}: {e}", compiled.display()))?;
+        Stress::from_bytes(buf).map(Some).ok_or_else(|| format!("{}: not a stress dictionary", compiled.display()))
+    }
+
+    fn from_bytes(buf: Vec<u8>) -> Option<Stress> {
+        if buf.get(..8)? != MAGIC {
+            return None;
+        }
+        let (accents, p) = decode_table(&buf, 8)?;
+        let (yo, p) = decode_table(&buf, p)?;
+        let (homographs, _) = decode_table(&buf, p)?;
+        Some(Stress { buf: Arc::new(buf), accents, yo, homographs })
+    }
+
+    /// Stressed word forms in the dictionary.
+    pub fn len(&self) -> u32 {
+        self.accents.count
+    }
+
+    /// The index of the stressed vowel of `lower` (a lowercase word).
+    pub fn lookup(&self, lower: &str) -> Option<u8> {
+        self.accents.get(&self.buf, lower.as_bytes())
+    }
+
+    pub fn is_homograph(&self, lower: &str) -> bool {
+        self.homographs.get(&self.buf, lower.as_bytes()).is_some()
+    }
+
+    /// The locative reading of a homograph (в году́), if it has one.
+    fn locative(&self, lower: &str) -> Option<u8> {
+        self.homographs.get(&self.buf, lower.as_bytes()).filter(|v| *v != NO_LOCATIVE)
+    }
+
+    fn yo_position(&self, lower: &str) -> Option<usize> {
+        self.yo.get(&self.buf, lower.as_bytes()).map(usize::from)
+    }
+
+    /// Add stress marks to every Russian word of `text`.
+    pub fn mark(&self, text: &str) -> Marked {
+        let mut m = Marked { text: String::with_capacity(text.len() + text.len() / 8), ..Default::default() };
+        let chars: Vec<char> = text.chars().collect();
+        let mut locative = false;
+        let mut i = 0;
+        while i < chars.len() {
+            if !is_cyrillic(chars[i]) {
+                if !chars[i].is_whitespace() {
+                    locative = false;
+                }
+                m.text.push(chars[i]);
+                i += 1;
+                continue;
+            }
+            let mut j = i;
+            while j < chars.len()
+                && (is_cyrillic(chars[j])
+                    || chars[j] == ACUTE
+                    || chars[j] == GRAVE
+                    || (chars[j] == '-' && chars.get(j + 1).is_some_and(|c| is_cyrillic(*c)) && j > i))
+            {
+                j += 1;
+            }
+            let word: String = chars[i..j].iter().collect();
+            let lower = word.to_lowercase();
+            let (marked, outcome) = match self.locative(&lower) {
+                Some(v) if locative && !word.contains(ACUTE) => (insert_mark(&word, v), Outcome::Known),
+                _ => self.mark_word(&word),
+            };
+            // в / на open a locative phrase; it runs on through number words
+            // and prepositional adjective endings (в тысяча девятьсот
+            // восемьдесят четвёртом году́).
+            locative = matches!(lower.as_str(), "в" | "во" | "на")
+                || (locative && (is_number_word(&lower) || PREPOSITIONAL_ENDINGS.iter().any(|e| lower.ends_with(e))));
+            match outcome {
+                Outcome::Unknown => m.unknown.push(word.to_lowercase()),
+                Outcome::Homograph => m.homographs.push(word.to_lowercase()),
+                _ => {}
+            }
+            m.text.push_str(&marked);
+            i = j;
+        }
+        m
+    }
+
+    /// One word (Cyrillic letters, inner hyphens, marks).
+    pub fn mark_word(&self, word: &str) -> (String, Outcome) {
+        if word.contains(ACUTE) || word.contains(GRAVE) {
+            return (word.to_string(), Outcome::Author);
+        }
+        let vowels = word.chars().filter(|c| is_vowel(*c)).count();
+        if vowels <= 1 {
+            return (word.to_string(), Outcome::Single);
+        }
+        let lower = word.to_lowercase();
+        if lower.contains('ё') {
+            // ё is stressed; a word with a second, stressed vowel elsewhere
+            // is in the dictionary.
+            return match self.lookup(&lower) {
+                Some(v) if nth_vowel(&lower, v) != Some('ё') => (insert_mark(word, v), Outcome::Known),
+                _ => (word.to_string(), Outcome::Yo),
+            };
+        }
+        if let Some(pos) = self.yo_position(&lower) {
+            let restored: String = word
+                .chars()
+                .enumerate()
+                .map(|(k, c)| match (k == pos, c) {
+                    (true, 'е') => 'ё',
+                    (true, 'Е') => 'Ё',
+                    _ => c,
+                })
+                .collect();
+            if restored != word {
+                return (restored, Outcome::Yo);
+            }
+        }
+        if let Some(v) = self.lookup(&lower) {
+            let outcome = if self.is_homograph(&lower) { Outcome::Homograph } else { Outcome::Known };
+            return (insert_mark(word, v), outcome);
+        }
+        if word.contains('-') {
+            // по-моему is in the dictionary; a free compound is marked by part.
+            let mut worst = Outcome::Known;
+            let parts: Vec<String> = word
+                .split('-')
+                .map(|p| {
+                    let (m, o) = self.mark_word(p);
+                    if o == Outcome::Unknown || (o == Outcome::Homograph && worst != Outcome::Unknown) {
+                        worst = o;
+                    }
+                    m
+                })
+                .collect();
+            return (parts.join("-"), worst);
+        }
+        (word.to_string(), Outcome::Unknown)
+    }
+}
+
+const PREPOSITIONAL_ENDINGS: &[&str] = &["ом", "ем", "ём", "ой", "ей", "ых", "их"];
+
+/// A Russian cardinal number word (as `numbers` spells them).
+fn is_number_word(w: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "один", "одна", "одно", "два", "две", "три", "четыре", "пять", "шесть", "семь", "восемь",
+        "девять", "десять", "одиннадцать", "двенадцать", "тринадцать", "четырнадцать", "пятнадцать",
+        "шестнадцать", "семнадцать", "восемнадцать", "девятнадцать", "двадцать", "тридцать", "сорок",
+        "пятьдесят", "шестьдесят", "семьдесят", "восемьдесят", "девяносто", "сто", "двести", "триста",
+        "четыреста", "пятьсот", "шестьсот", "семьсот", "восемьсот", "девятьсот", "тысяча", "тысячи",
+        "тысяч", "миллион", "миллиона", "миллионов",
+    ];
+    WORDS.contains(&w)
+}
+
+fn nth_vowel(word: &str, n: u8) -> Option<char> {
+    word.chars().filter(|c| is_vowel(*c)).nth(usize::from(n))
+}
+
+/// `word` with U+0301 after its `n`-th vowel (none when that vowel is ё).
+fn insert_mark(word: &str, n: u8) -> String {
+    let mut out = String::with_capacity(word.len() + 2);
+    let mut seen = 0u8;
+    let mut done = false;
+    for c in word.chars() {
+        out.push(c);
+        if !done && is_vowel(c) {
+            if seen == n {
+                if c != 'ё' && c != 'Ё' {
+                    out.push(ACUTE);
+                }
+                done = true;
+            }
+            seen = seen.saturating_add(1);
+        }
+    }
+    out
+}
+
+/// The dictionary of a model directory, loaded once per directory and kept
+/// for the session (about 20 MB). `None` when it is not installed or cannot
+/// be read (logged once).
+pub fn shared(dir: &Path) -> Option<Stress> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Option<Stress>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
+    guard
+        .entry(dir.to_path_buf())
+        .or_insert_with(|| match Stress::load(dir) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!(target: "inkhaven::speech", "Russian stress dictionary unavailable: {e}");
+                None
+            }
+        })
+        .clone()
+}
+
+/// The model directory the poetry tools look in: the local engine's, once it
+/// has been resolved this session, else the per-user default.
+static POETRY_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Remember the local engine's model directory for [`for_poetry`].
+pub fn remember_dir(dir: &Path) {
+    let _ = POETRY_DIR.set(dir.to_path_buf());
+}
+
+/// 3.28 VL-E — the dictionary for the Inner Poet's Russian metre and rhyme,
+/// if installed. Never in unit tests, so they do not depend on the machine.
+pub fn for_poetry() -> Option<Stress> {
+    if cfg!(test) {
+        return None;
+    }
+    let dir = POETRY_DIR.get().cloned().or_else(super::default_model_dir)?;
+    shared(&dir)
+}
+
+impl Stress {
+    /// `word` with an acute on its stressed vowel — ё included, which speech
+    /// leaves unmarked — for scansion. `None` when the author already marked
+    /// it, it has one syllable, or the dictionary does not know it.
+    pub fn mark_for_metre(&self, word: &str) -> Option<String> {
+        if word.contains(ACUTE) || word.chars().filter(|c| is_vowel(*c)).count() <= 1 {
+            return None;
+        }
+        let yo = self.yo_position(&word.to_lowercase());
+        // The word with its ё restored (case kept), then looked up.
+        let word: String = word
+            .chars()
+            .enumerate()
+            .map(|(k, c)| match (Some(k) == yo, c) {
+                (true, 'е') => 'ё',
+                (true, 'Е') => 'Ё',
+                _ => c,
+            })
+            .collect();
+        let lower = word.to_lowercase();
+        let v = self.lookup(&lower).or_else(|| {
+            // An unknown word with ё: the ё is the stress.
+            let k = lower.chars().filter(|c| is_vowel(*c)).position(|c| c == 'ё')?;
+            u8::try_from(k).ok()
+        })?;
+        let mut out = String::with_capacity(word.len() + 2);
+        let mut seen = 0u8;
+        for c in word.chars() {
+            out.push(c);
+            if is_vowel(c) {
+                if seen == v {
+                    out.push(ACUTE);
+                }
+                seen = seen.saturating_add(1);
+            }
+        }
+        Some(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn gz_json(path: &Path, json: &str) {
+        let f = std::fs::File::create(path).unwrap();
+        let mut e = flate2::write::GzEncoder::new(f, flate2::Compression::fast());
+        e.write_all(json.as_bytes()).unwrap();
+        e.finish().unwrap();
+    }
+
+    /// A small dictionary in RUAccent's format.
+    fn fixture() -> (tempfile::TempDir, Stress) {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("stress/ru")).unwrap();
+        let mut words = vec![
+            ("река", "рек+а"),
+            ("девятьсот", "девятьс+от"),
+            ("пятого", "п+ятого"),
+            ("пятьдесят", "пятьдес+ят"),
+            ("четвёртом", "четв+ёртом"),
+            ("замок", "з+амок"),
+            ("по-моему", "по-м+оему"),
+            ("около", "+около"),
+            ("году", "г+оду"),
+            ("аав", "аав"),
+        ];
+        // Enough words for several blocks.
+        let filler: Vec<(String, String)> =
+            (0..100).map(|i| (format!("слово{i:03}а"), format!("сл+ово{i:03}а"))).collect();
+        let mut all: Vec<(String, String)> = words.drain(..).map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        all.extend(filler);
+        let accents = serde_json::to_string(&all.into_iter().collect::<std::collections::BTreeMap<_, _>>()).unwrap();
+        gz_json(&d.path().join(ACCENTS), &accents);
+        gz_json(&d.path().join(YO_WORDS), r#"{"четвертом": "четвёртом", "еще": "ещё"}"#);
+        gz_json(&d.path().join(HOMOGRAPHS), r#"{"замок": ["з+амок", "зам+ок"], "году": ["г+оду", "год+у"]}"#);
+        let s = Stress::load(d.path()).unwrap().unwrap();
+        (d, s)
+    }
+
+    #[test]
+    fn compiles_and_looks_up_every_word() {
+        let (d, s) = fixture();
+        assert!(d.path().join(COMPILED).is_file());
+        assert_eq!(s.len(), 109, "the entry without a `+` is skipped");
+        assert_eq!(s.lookup("река"), Some(1));
+        assert_eq!(s.lookup("около"), Some(0));
+        assert_eq!(s.lookup("слово042а"), Some(0));
+        assert_eq!(s.lookup("слово099а"), Some(0));
+        assert_eq!(s.lookup("аав"), None);
+        assert_eq!(s.lookup("ааа"), None);
+        assert_eq!(s.lookup("яяя"), None);
+        assert!(s.is_homograph("замок"));
+        assert!(!s.is_homograph("река"));
+    }
+
+    #[test]
+    fn marks_follow_the_order_of_precedence() {
+        let (_d, s) = fixture();
+        let m = s.mark("Река́ и река, девятьсот, Пятого, четвертом, ещё, замок, по-моему, Мара.");
+        assert_eq!(
+            m.text,
+            "Река́ и река́, девятьсо́т, Пя́того, четвёртом, ещё, за́мок, по-мо́ему, Мара."
+        );
+        assert_eq!(m.homographs, vec!["замок"]);
+        assert_eq!(m.unknown, vec!["мара"]);
+    }
+
+    #[test]
+    fn a_homograph_after_v_or_na_takes_its_locative_reading() {
+        let (_d, s) = fixture();
+        assert_eq!(s.mark("в году, к году, на году, Во году").text, "в году́, к го́ду, на году́, Во году́");
+        // Punctuation between breaks the link.
+        assert_eq!(s.mark("в, году").text, "в, го́ду");
+        // Through number words and adjective endings.
+        assert_eq!(s.mark("в девятьсот четвертом году").text, "в девятьсо́т четвёртом году́");
+        assert_eq!(s.mark("в реке году").text, "в реке го́ду");
+    }
+
+    #[test]
+    fn metre_marks_include_yo() {
+        let (_d, s) = fixture();
+        assert_eq!(s.mark_for_metre("река").as_deref(), Some("река́"));
+        assert_eq!(s.mark_for_metre("четвертом").as_deref(), Some("четвё́ртом"));
+        assert_eq!(s.mark_for_metre("ещё").as_deref(), Some("ещё́"));
+        assert_eq!(s.mark_for_metre("река́"), None);
+        assert_eq!(s.mark_for_metre("дом"), None);
+        assert_eq!(s.mark_for_metre("мара"), None);
+    }
+
+    #[test]
+    fn latin_and_one_syllable_words_are_left_alone() {
+        let (_d, s) = fixture();
+        assert_eq!(s.mark("Mara и дом, 1984.").text, "Mara и дом, 1984.");
+    }
+
+    #[test]
+    fn a_damaged_file_is_not_loaded() {
+        assert!(Stress::from_bytes(b"INKSTRS1\x05\x00".to_vec()).is_none());
+        assert!(Stress::from_bytes(b"nonsense".to_vec()).is_none());
+    }
+
+    #[test]
+    fn no_dictionary_is_none() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(Stress::load(d.path()).unwrap().is_none());
+    }
+
+    /// Against the real RUAccent files: `INKHAVEN_SPEECH_MODEL_DIR=… cargo
+    /// test --bin inkhaven speech::stress -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_dictionary_marks_the_vl_f_sentence() {
+        let dir = PathBuf::from(std::env::var("INKHAVEN_SPEECH_MODEL_DIR").expect("set INKHAVEN_SPEECH_MODEL_DIR"));
+        let t = std::time::Instant::now();
+        let s = Stress::load(&dir).unwrap().expect("dictionary installed");
+        eprintln!("load: {:?}, {} forms", t.elapsed(), s.len());
+        let m = s.mark("В тысяча девятьсот восемьдесят четвертом году, то есть пятого марта, профессор купил три книги за двести пятьдесят рублей, около двадцати одного процента.");
+        eprintln!("{}", m.text);
+        assert_eq!(
+            m.text,
+            "В ты́сяча девятьсо́т во́семьдесят четвёртом году́, то есть пя́того ма́рта, профе́ссор купи́л три кни́ги за две́сти пятьдеся́т рубле́й, о́коло двадцати́ одного́ проце́нта."
+        );
+        assert!(m.unknown.is_empty(), "{:?}", m.unknown);
+    }
+}

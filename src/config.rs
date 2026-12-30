@@ -3125,6 +3125,9 @@ pub struct LocalTtsConfig {
     pub pause_secs: f32,
     /// Language used when detection is unsure (en, ru, de, fr, es).
     pub fallback_language: String,
+    /// 3.28 VL-E — mark Russian stress from the installed dictionary before
+    /// synthesis (default `true`). The marks never reach the manuscript.
+    pub russian_stress: bool,
 }
 
 impl Default for LocalTtsConfig {
@@ -3136,6 +3139,7 @@ impl Default for LocalTtsConfig {
             steps: 8,
             pause_secs: 0.3,
             fallback_language: "en".into(),
+            russian_stress: true,
         }
     }
 }

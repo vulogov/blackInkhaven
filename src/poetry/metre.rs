@@ -78,6 +78,10 @@ fn word_beats_with(
     lang: ProseLanguage,
     dict: Option<&crate::poetry::phonemes::PhonemeDict>,
 ) -> Vec<Beat> {
+    // 3.28 VL-E — an unmarked Russian word takes its stress from the speech
+    // dictionary when it is installed.
+    let dict_marked = ru_dictionary_mark(word, &lang);
+    let word = dict_marked.as_deref().unwrap_or(word);
     let marked = syllabify::marked_syllable_index(word, lang.clone());
     // The syllabifier works on the mark-free word.
     let clean: String = word.chars().filter(|&c| c != '\u{301}').collect();
@@ -113,6 +117,16 @@ fn word_beats_with(
     (0..n)
         .map(|i| if Some(i) == stressed { Beat::Stressed } else { Beat::Unstressed })
         .collect()
+}
+
+/// 3.28 VL-E — `word` with the Russian stress dictionary's acute, when the
+/// language is Russian, the author has not marked it and the dictionary
+/// (installed with the speech model) knows it.
+pub(crate) fn ru_dictionary_mark(word: &str, lang: &ProseLanguage) -> Option<String> {
+    if !matches!(lang, ProseLanguage::Ru) {
+        return None;
+    }
+    crate::speech::stress::for_poetry()?.mark_for_metre(word)
 }
 
 /// The full beat sequence of a line of verse.

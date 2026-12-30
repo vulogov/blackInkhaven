@@ -19,7 +19,7 @@ inkhaven tts model remove         # delete the model's files (nothing else)
   `<data_dir>/inkhaven/speech/supertonic-3/` (on macOS
   `~/Library/Application Support/dev.inkhaven.inkhaven/speech/supertonic-3/`).
   `editor.tts.local.model_dir` moves it; an untrusted project cannot.
-- **About 400 MB**: four ONNX files and ten voices of about 290 KB each.
+- **About 423 MB**: four ONNX files, ten voices of about 290 KB each, and the 22 MB Russian stress dictionary.
 - **Pinned.** The download comes from the Hugging Face archive
   `supertone-oss-archive/supertonic-3` at revision `aafc6e32`, and every
   file's size and SHA-256 are compiled into Inkhaven. A file that does not
@@ -69,9 +69,33 @@ pause, fallback language); see [CONFIGURATION.md](CONFIGURATION.md).
     book's language instead.
   - Not handled: Roman numerals, units (`km`, `kg`), and phone numbers, which
     are read as ranges. Write the words out where it matters.
-- Russian is read correctly when stressed vowels carry a combining acute
-  accent (U+0301), for example `река́`. Without marks the model guesses, and
-  often guesses wrong; a stress pass is planned for 3.28 (VL-E).
+- **Russian stress** (3.28 VL-E). The model reads Russian correctly only when
+  each stressed vowel carries a combining acute accent (U+0301), `река́`;
+  without it the stress lands wrong and the unstressed vowels are not
+  reduced. Inkhaven adds the marks just before synthesis — they never reach
+  the manuscript or the exports. Per word:
+  1. a mark the author wrote wins;
+  2. a word of one syllable gets none;
+  3. ё is always the stress, and a word the dictionary spells with ё is read
+     with it (четвертом → четвёртом);
+  4. the Russian stress dictionary (RUAccent, about 3.2 million word forms,
+     installed with the model) gives the stress. A homograph (за́мок /
+     замо́к) gets the dictionary's usual reading, except after в / на, where a
+     word ending in -у / -ю takes the final stress (в году́, в лесу́);
+  5. a word the dictionary does not know (an invented name) is left to the
+     model.
+
+  `inkhaven tts stress <path>` (a book, chapter or paragraph slug path, `.`
+  for every book) or `inkhaven tts stress --text "…"` prints the marked text,
+  the unknown words and the homographs, most frequent first (`--json` for
+  all of them). Fix a word by writing the mark into the prose (`за́мок`);
+  `inkhaven tts test` prints the marked text it speaks. Switch the pass off
+  with `editor.tts.local.russian_stress: false`.
+- Numbers after a genitive preposition decline: `около 21 %` → около
+  двадцати одного процента, `до 5 человек` → до пяти человек.
+- **The Inner Poet** uses the same dictionary when it is installed, so
+  Russian metre and rhyme follow real stress where the author has not marked
+  a word.
 
 ## Licence
 
@@ -92,6 +116,12 @@ pass the model or its output to. Among them:
   i, k).
 
 Read the full list in `LICENSE` before publishing audio made with it.
+
+The Russian stress dictionary is [RUAccent](https://huggingface.co/ruaccent/accentuator)
+by Den4ikAI, under the MIT licence (its statement is saved as
+`stress/ru/README.md` beside the model). Inkhaven downloads three of its
+files at a pinned revision, checks their SHA-256, and compiles them once into
+`stress/ru/ru-stress.bin` (about 24 MB).
 
 The upstream project is archived. Inkhaven pins the weights and carries the
 inference code itself, so it does not depend on further upstream releases.

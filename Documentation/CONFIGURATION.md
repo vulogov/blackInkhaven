@@ -1798,6 +1798,7 @@ the new neural Piper backend.
         steps: 8
         pause_secs: 0.3
         fallback_language: "en"
+        russian_stress: true
       }
       citations: "spoken"         // or "silent"
     }
@@ -1826,6 +1827,7 @@ Per-field reference:
 | `local.steps` | int | `8` | 3.28+. Flow-matching steps: more is cleaner and slower. |
 | `local.pause_secs` | f32 | `0.3` | 3.28+. Silence between sentence chunks. |
 | `local.fallback_language` | string | `"en"` | 3.28+. Language used when detection is unsure (`en`, `ru`, `de`, `fr`, `es`). The same text and voice always produce the same audio. |
+| `local.russian_stress` | bool | `true` | 3.28+. Add Russian stress marks from the dictionary installed with the model before synthesis (see [TTS.md](TTS.md)). The marks never reach the manuscript. |
 | `citations` | string | `"spoken"` | 3.28+. How `@key` citations are read aloud: `spoken` reads the in-text form of the project's citation style ("Hale 2021, page 3"); `silent` leaves them out. A key the Sources book does not know, and a numeric citation such as `[2]`, are always left out. |
 
 See [TTS.md](TTS.md) for the built-in voice (3.28+: `inkhaven tts model install`, licence) and [Tutorial 56](Tutorials/56-tts-piper.md) for the

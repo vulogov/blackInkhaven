@@ -214,6 +214,70 @@ pub fn ru_cardinal(n: u64, g: RuGender) -> String {
     words.join(" ")
 }
 
+const RU_ONES_GEN: [&str; 20] = [
+    "ноля", "одного", "двух", "трёх", "четырёх", "пяти", "шести", "семи", "восьми", "девяти",
+    "десяти", "одиннадцати", "двенадцати", "тринадцати", "четырнадцати", "пятнадцати",
+    "шестнадцати", "семнадцати", "восемнадцати", "девятнадцати",
+];
+const RU_TENS_GEN: [&str; 10] = [
+    "", "", "двадцати", "тридцати", "сорока", "пятидесяти", "шестидесяти", "семидесяти",
+    "восьмидесяти", "девяноста",
+];
+const RU_HUNDREDS_GEN: [&str; 10] = [
+    "", "ста", "двухсот", "трёхсот", "четырёхсот", "пятисот", "шестисот", "семисот", "восьмисот",
+    "девятисот",
+];
+
+fn ru_below_1000_gen(n: u64, g: RuGender) -> Vec<&'static str> {
+    let mut w = Vec::new();
+    let (h, r) = (n / 100, n % 100);
+    if h > 0 {
+        w.push(RU_HUNDREDS_GEN[h as usize]);
+    }
+    let unit = if r < 20 {
+        r
+    } else {
+        w.push(RU_TENS_GEN[(r / 10) as usize]);
+        r % 10
+    };
+    if unit > 0 {
+        w.push(if unit == 1 && g == RuGender::Fem { "одной" } else { RU_ONES_GEN[unit as usize] });
+    }
+    w
+}
+
+/// Russian cardinal in the genitive (около двадцати одного, до пяти тысяч).
+pub fn ru_cardinal_gen(n: u64, g: RuGender) -> String {
+    if n == 0 {
+        return "ноля".into();
+    }
+    let groups: [(u64, RuGender, [&str; 2]); 3] = [
+        (1_000_000_000, RuGender::Masc, ["миллиарда", "миллиардов"]),
+        (1_000_000, RuGender::Masc, ["миллиона", "миллионов"]),
+        (1_000, RuGender::Fem, ["тысячи", "тысяч"]),
+    ];
+    let mut words: Vec<&str> = Vec::new();
+    let mut rest = n;
+    for (size, gender, forms) in groups {
+        let q = rest / size;
+        if q > 0 {
+            if !(q == 1 && size == 1_000 && words.is_empty()) {
+                words.extend(ru_below_1000_gen(q, gender));
+            }
+            words.push(if q % 10 == 1 && q % 100 != 11 { forms[0] } else { forms[1] });
+            rest %= size;
+        }
+    }
+    words.extend(ru_below_1000_gen(rest, g));
+    words.join(" ")
+}
+
+/// The genitive of a noun after a genitive number: singular after …1
+/// (одного процента), plural otherwise (пяти процентов).
+pub fn ru_gen_noun<'a>(n: u64, gen_sg: &'a str, gen_pl: &'a str) -> &'a str {
+    if n % 10 == 1 && n % 100 != 11 { gen_sg } else { gen_pl }
+}
+
 /// The case (and number) of a Russian ordinal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuCase {
@@ -710,6 +774,22 @@ mod tests {
         assert_eq!(ru_plural(11, "рубль", "рубля", "рублей"), "рублей");
         assert_eq!(ru_plural(22, "рубль", "рубля", "рублей"), "рубля");
         assert_eq!(ru_plural(101, "рубль", "рубля", "рублей"), "рубль");
+    }
+
+    #[test]
+    fn russian_genitive_cardinals() {
+        assert_eq!(ru_cardinal_gen(21, RuGender::Masc), "двадцати одного");
+        assert_eq!(ru_cardinal_gen(1, RuGender::Fem), "одной");
+        assert_eq!(ru_cardinal_gen(40, RuGender::Masc), "сорока");
+        assert_eq!(ru_cardinal_gen(90, RuGender::Masc), "девяноста");
+        assert_eq!(ru_cardinal_gen(100, RuGender::Masc), "ста");
+        assert_eq!(ru_cardinal_gen(250, RuGender::Masc), "двухсот пятидесяти");
+        assert_eq!(ru_cardinal_gen(1000, RuGender::Masc), "тысячи");
+        assert_eq!(ru_cardinal_gen(5000, RuGender::Masc), "пяти тысяч");
+        assert_eq!(ru_cardinal_gen(21_000, RuGender::Masc), "двадцати одной тысячи");
+        assert_eq!(ru_cardinal_gen(2_000_000, RuGender::Masc), "двух миллионов");
+        assert_eq!(ru_gen_noun(21, "процента", "процентов"), "процента");
+        assert_eq!(ru_gen_noun(11, "процента", "процентов"), "процентов");
     }
 
     #[test]

@@ -8,6 +8,9 @@
 //! only once the hash matches, so an interrupted install resumes by skipping
 //! the files already verified.  Removal deletes only the files in the
 //! manifest, never the directory's other contents.
+//!
+//! 3.28 VL-E — the manifest also carries the Russian stress dictionary from
+//! RUAccent (MIT), pinned the same way and installed under `stress/ru/`.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -16,16 +19,36 @@ use sha2::{Digest, Sha256};
 
 use super::{MODEL_REPO, MODEL_REVISION};
 
+/// The RUAccent repository the Russian stress dictionary comes from (MIT).
+pub const STRESS_REPO: &str = "ruaccent/accentuator";
+/// Its pinned revision, verified 2026-12-29.
+pub const STRESS_REVISION: &str = "b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855";
+
+/// Where a manifest file is downloaded from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// The Supertonic 3 model: the local path is the repository path.
+    Supertonic,
+    /// The RUAccent dictionary, from this repository path.
+    RuAccent(&'static str),
+}
+
 /// One pinned file of the model.
 #[derive(Debug, Clone, Copy)]
 pub struct ModelFile {
+    /// Path under the model directory.
     pub path: &'static str,
     pub size: u64,
     pub sha256: &'static str,
+    pub source: Source,
 }
 
 const fn f(path: &'static str, size: u64, sha256: &'static str) -> ModelFile {
-    ModelFile { path, size, sha256 }
+    ModelFile { path, size, sha256, source: Source::Supertonic }
+}
+
+const fn ru(path: &'static str, remote: &'static str, size: u64, sha256: &'static str) -> ModelFile {
+    ModelFile { path, size, sha256, source: Source::RuAccent(remote) }
 }
 
 /// The files of revision [`MODEL_REVISION`], verified 2026-12-28 against the
@@ -49,6 +72,13 @@ pub const MANIFEST: &[ModelFile] = &[
     f("voice_styles/M3.json", 290_198, "ea1ac35ccb91b0d7ecad533a2fbd0eec10c91513d8951e3b25fbba99954e159b"),
     f("voice_styles/M4.json", 291_522, "ca8eefad4fcd989c9379032ff3e50738adc547eeb5e221b82593a6d7b3bac303"),
     f("voice_styles/M5.json", 291_469, "dd22b92740314321f8ae11c5e87f8dd60d060f15dd3a632b5adf77f471f77af2"),
+    // 3.28 VL-E — RUAccent at STRESS_REVISION; the SHA-256s equal the LFS
+    // object ids of the repository (2026-12-29). README.md carries the MIT
+    // licence statement.
+    ru("stress/ru/README.md", "README.md", 2_660, "13de1b452c87d69d255e0c6b9e7dc6686e672d15746578ea3b20a7d0f4490d7e"),
+    ru("stress/ru/accents.json.gz", "dictionary/accents.json.gz", 20_954_156, "aa460ebba90de00fbbf3d41d121961f605b98667e45efb7920f127473b15515e"),
+    ru("stress/ru/omographs.json.gz", "dictionary/omographs.json.gz", 219_047, "04a9e81c68d65f65ba493fe0110f99e79087548c2beeec3032e2b66e28706f36"),
+    ru("stress/ru/yo_words.json.gz", "dictionary/yo_words.json.gz", 548_914, "a19fa89a964a0691d9fe4ee384783e3934904891843d8f59a1c480d67947a82a"),
 ];
 
 /// Total download size in bytes.
@@ -56,9 +86,12 @@ pub fn total_bytes() -> u64 {
     MANIFEST.iter().map(|m| m.size).sum()
 }
 
-/// The pinned download URL of a manifest path.
-pub fn url_for(path: &str) -> String {
-    format!("https://huggingface.co/{MODEL_REPO}/resolve/{MODEL_REVISION}/{path}")
+/// The pinned download URL of a manifest file.
+pub fn url_for(m: &ModelFile) -> String {
+    match m.source {
+        Source::Supertonic => format!("https://huggingface.co/{MODEL_REPO}/resolve/{MODEL_REVISION}/{}", m.path),
+        Source::RuAccent(remote) => format!("https://huggingface.co/{STRESS_REPO}/resolve/{STRESS_REVISION}/{remote}"),
+    }
 }
 
 /// The licence summary `install` prints and `status` points to.  The full
@@ -72,7 +105,10 @@ its output to.  Among them: audio you publish must say clearly that it is
 machine generated (restriction e); no impersonating a person without their
 consent; no use that breaks the law, harms minors, defames or harasses,
 spreads verifiably false information to harm others, or discriminates.
-The full text is saved as LICENSE in the model directory.";
+The full text is saved as LICENSE in the model directory.
+
+The Russian stress dictionary (about 3.2 million word forms) is RUAccent by
+Den4ikAI, MIT licence; its statement is saved as stress/ru/README.md.";
 
 /// State of one file on disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -178,7 +214,7 @@ pub async fn install<F: Fetch>(
         let mut w = HashingWriter { inner: std::io::BufWriter::new(file), hash: Sha256::new(), written: 0 };
         progress(Progress::Started(m));
         let result = fetcher
-            .fetch(&url_for(m.path), &mut w, m.size, &mut |done| progress(Progress::Bytes { file: m, done }))
+            .fetch(&url_for(m), &mut w, m.size, &mut |done| progress(Progress::Bytes { file: m, done }))
             .await
             .and_then(|()| w.flush().map_err(|e| format!("{}: {e}", part.display())));
         let digest = hex(&w.hash.clone().finalize());
@@ -220,7 +256,8 @@ pub fn remove(dir: &Path) -> Result<u64, String> {
             }
         }
     }
-    for sub in ["onnx", "voice_styles", ""] {
+    let _ = std::fs::remove_file(dir.join(super::stress::COMPILED));
+    for sub in ["onnx", "voice_styles", "stress/ru", "stress", ""] {
         let _ = std::fs::remove_dir(dir.join(sub)); // only succeeds when empty
     }
     Ok(freed)
@@ -299,14 +336,18 @@ mod tests {
             assert!(MANIFEST.iter().any(|m| m.path == p), "{p}");
         }
         assert!(MANIFEST.iter().all(|m| m.sha256.len() == 64 && m.sha256.bytes().all(|b| b.is_ascii_hexdigit())));
-        assert_eq!(total_bytes(), 401_291_751);
+        // 401 291 751 model bytes + 21 724 777 for the Russian stress dictionary.
+        assert_eq!(total_bytes(), 423_016_528);
     }
 
     #[test]
     fn urls_are_pinned_to_the_revision() {
-        let u = url_for("onnx/vocoder.onnx");
+        let by = |p: &str| MANIFEST.iter().find(|m| m.path == p).unwrap();
+        let u = url_for(by("onnx/vocoder.onnx"));
         assert!(u.starts_with("https://huggingface.co/supertone-oss-archive/supertonic-3/resolve/aafc6e32"));
         assert!(u.ends_with("/onnx/vocoder.onnx"));
+        let u = url_for(by("stress/ru/accents.json.gz"));
+        assert_eq!(u, "https://huggingface.co/ruaccent/accentuator/resolve/b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855/dictionary/accents.json.gz");
     }
 
     /// Serves fixed bodies by URL; records which URLs were asked for.
@@ -343,7 +384,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let first = &MANIFEST[0]; // LICENSE
         let mut fake = FakeFetch {
-            bodies: HashMap::from([(url_for(first.path), vec![b'x'; first.size as usize])]),
+            bodies: HashMap::from([(url_for(first), vec![b'x'; first.size as usize])]),
             asked: vec![],
         };
         let err = block_on(install(d.path(), &mut fake, |_| {})).unwrap_err();
@@ -356,7 +397,7 @@ mod tests {
     fn a_short_body_is_rejected() {
         let d = tempfile::tempdir().unwrap();
         let first = &MANIFEST[0];
-        let mut fake = FakeFetch { bodies: HashMap::from([(url_for(first.path), b"short".to_vec())]), asked: vec![] };
+        let mut fake = FakeFetch { bodies: HashMap::from([(url_for(first), b"short".to_vec())]), asked: vec![] };
         let err = block_on(install(d.path(), &mut fake, |_| {})).unwrap_err();
         assert!(err.contains("expected 15007"), "{err}");
     }

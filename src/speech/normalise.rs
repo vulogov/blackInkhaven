@@ -544,6 +544,26 @@ fn number_re(lang: &str) -> &'static Regex {
     }
 }
 
+/// Russian prepositions that put a following number in the genitive.
+const RU_GEN_PREPOSITIONS: &[&str] = &[
+    "около", "до", "от", "из", "без", "для", "у", "после", "кроме", "более", "менее", "свыше",
+    "порядка", "вокруг", "против", "среди", "возле", "вместо", "больше", "меньше",
+];
+
+/// Whether the word before byte `start` of `t` is a genitive preposition.
+fn ru_genitive_before(t: &str, start: usize) -> bool {
+    let before = t[..start].trim_end();
+    let word: String = before
+        .chars()
+        .rev()
+        .take_while(|c| c.is_alphabetic())
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    RU_GEN_PREPOSITIONS.contains(&word.to_lowercase().as_str())
+}
+
 /// A parsed number: the integer value (when it fits) and the fraction digits.
 struct Num<'a> {
     int_digits: String,
@@ -660,10 +680,19 @@ fn amount_words(n: u64, forms: [&str; 3], lang: &str, feminine_ru: bool) -> Stri
     format!("{words} {noun}")
 }
 
-fn money_phrase(int: &str, cents: Option<&str>, sym: &str, lang: &str) -> Option<String> {
+fn money_phrase(int: &str, cents: Option<&str>, sym: &str, lang: &str, genitive: bool) -> Option<String> {
     let digits: String = int.chars().filter(char::is_ascii_digit).collect();
     let n: u64 = digits.parse().ok().filter(|n| *n <= numbers::MAX)?;
     let cur = currency_of(sym);
+    if lang == "ru" && genitive && cents.is_none() {
+        let (sg, pl) = match cur {
+            Currency::Dollar => ("доллара", "долларов"),
+            Currency::Euro => ("евро", "евро"),
+            Currency::Pound => ("фунта", "фунтов"),
+            Currency::Rouble => ("рубля", "рублей"),
+        };
+        return Some(format!("{} {}", numbers::ru_cardinal_gen(n, RuGender::Masc), numbers::ru_gen_noun(n, sg, pl)));
+    }
     let (unit, sub) = currency_words(cur, lang);
     let mut s = amount_words(n, unit, lang, false);
     if let Some(c) = cents.and_then(|c| c.parse::<u64>().ok()).filter(|c| *c > 0) {
@@ -681,12 +710,14 @@ fn money_phrase(int: &str, cents: Option<&str>, sym: &str, lang: &str) -> Option
 }
 
 fn money(t: &str, lang: &str) -> String {
+    let genitive = |text: &str, c: &Captures| lang == "ru" && ru_genitive_before(text, c.get(0).map_or(0, |m| m.start()));
     let t = MONEY_BEFORE.replace_all(t, |c: &Captures| {
-        money_phrase(&c[2], c.get(3).map(|m| m.as_str()), &c[1], lang).unwrap_or_else(|| c[0].to_string())
+        money_phrase(&c[2], c.get(3).map(|m| m.as_str()), &c[1], lang, genitive(t, c)).unwrap_or_else(|| c[0].to_string())
     });
+    let t2 = t.clone();
     MONEY_AFTER
         .replace_all(&t, |c: &Captures| {
-            money_phrase(&c[1], c.get(2).map(|m| m.as_str()), &c[3], lang).unwrap_or_else(|| c[0].to_string())
+            money_phrase(&c[1], c.get(2).map(|m| m.as_str()), &c[3], lang, genitive(&t2, c)).unwrap_or_else(|| c[0].to_string())
         })
         .into_owned()
 }
@@ -704,6 +735,15 @@ fn percent(t: &str, lang: &str) -> String {
     };
     re.replace_all(t, |c: &Captures| {
         let n = parse_num(c);
+        if lang == "ru" && n.frac.is_none() && ru_genitive_before(t, c.get(0).map_or(0, |m| m.start())) {
+            if let Some(v) = n.value() {
+                return format!(
+                    "{} {}",
+                    numbers::ru_cardinal_gen(v, RuGender::Masc),
+                    numbers::ru_gen_noun(v, "процента", "процентов")
+                );
+            }
+        }
         let words = spell(&n, lang);
         let unit = match lang {
             "en" => "percent",
@@ -733,6 +773,9 @@ fn plain_numbers(t: &str, lang: &str) -> String {
         let n = parse_num(&c);
         let plain_int = n.frac.is_none() && c[1].len() == 4 && c[1].chars().all(|ch| ch.is_ascii_digit());
         let words = match (lang, n.value()) {
+            ("ru", Some(v)) if n.frac.is_none() && ru_genitive_before(t, m.start()) => {
+                numbers::ru_cardinal_gen(v, RuGender::Masc)
+            }
             ("en", Some(v)) if plain_int && (1100..=2099).contains(&v) => numbers::en_year(v),
             ("de", Some(v)) if plain_int && (1100..=1999).contains(&v) => numbers::de_year(v),
             _ => spell(&n, lang),
@@ -845,6 +888,17 @@ mod tests {
     fn long_and_zero_led_numbers_are_digits() {
         assert_eq!(expand("agent 007", "en"), "agent zero zero seven");
         assert_eq!(expand("1234567890123", "en"), "one two three four five six seven eight nine zero one two three");
+    }
+
+    #[test]
+    fn russian_numbers_after_a_genitive_preposition_decline() {
+        assert_eq!(expand("около 21 %", "ru"), "около двадцати одного процента");
+        assert_eq!(expand("до 5 человек", "ru"), "до пяти человек");
+        assert_eq!(expand("от 250 руб.", "ru"), "от двухсот пятидесяти рублей");
+        assert_eq!(expand("за 250 руб.", "ru"), "за двести пятьдесят рублей");
+        assert_eq!(expand("у 3 детей", "ru"), "у трёх детей");
+        // A decimal stays in the nominative.
+        assert_eq!(expand("около 3,5 %", "ru"), "около три запятая пять процента");
     }
 
     #[test]

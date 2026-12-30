@@ -3661,7 +3661,8 @@ pub enum TtsCommand {
     #[command(subcommand)]
     Catalog(TtsCatalogSubcommand),
     /// `inkhaven tts model <action>` — the built-in neural voice
-    /// (Supertonic 3, about 400 MB, installed once per user).
+    /// (Supertonic 3 and the Russian stress dictionary, about 423 MB,
+    /// installed once per user).
     #[command(subcommand)]
     Model(TtsModelSubcommand),
     /// `inkhaven tts test "<phrase>" [--voice
@@ -3685,6 +3686,21 @@ pub enum TtsCommand {
         /// playing.  Suppresses the playback step.
         #[arg(short = 'o', long, value_name = "PATH")]
         output: Option<PathBuf>,
+    },
+    /// 3.28 VL-E — `inkhaven tts stress <path>|--text "<phrase>" [--json]`:
+    /// the Russian text as the voice reads it, stress marks added, then the
+    /// words the dictionary does not know and the homographs it guessed,
+    /// most frequent first. `<path>` is a book, chapter or paragraph slug
+    /// path (`.` for every user book).
+    Stress {
+        /// Slug path of a book, chapter or paragraph; `.` for all books.
+        target: Option<String>,
+        /// Mark this text instead of the project's prose.
+        #[arg(long, conflicts_with = "target")]
+        text: Option<String>,
+        /// Print JSON (`paragraphs`, `unknown`, `homographs`).
+        #[arg(long)]
+        json: bool,
     },
 }
 

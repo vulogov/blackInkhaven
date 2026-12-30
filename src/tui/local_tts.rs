@@ -111,6 +111,7 @@ impl LocalEngine {
                 missing.join(", "),
             ));
         }
+        speech::stress::remember_dir(&dir);
         Ok(Self {
             cfg: cfg.local.clone(),
             play_command: cfg.play_command.clone(),
@@ -191,8 +192,9 @@ impl LocalEngine {
                         if gc.load(Ordering::Relaxed) {
                             break;
                         }
+                        let text = for_model(&dir, &cfg, &gs.sentences[i], lang);
                         let req = model::Request {
-                            text: &gs.sentences[i],
+                            text: &text,
                             lang,
                             voice,
                             speed,
@@ -279,6 +281,7 @@ impl LocalEngine {
             .name("inkhaven-speech".into())
             .spawn(move || {
                 let run = || -> Result<(), String> {
+                    let text = for_model(&dir, &cfg, &text, lang);
                     let req = model::Request { text: &text, lang, voice, speed, steps, pause_secs: pause };
                     let (samples, sr) = Self::with_model(&slot, &dir, &cfg, |m| {
                         Ok((m.synthesize(&req, &c2)?, m.sample_rate()))
@@ -314,7 +317,9 @@ impl LocalEngine {
         dest: &Path,
         timeout: Duration,
     ) -> Result<u64, String> {
-        let req = self.request(text, voice, rate_wpm);
+        let lang = speech::detect_lang(text, &self.cfg.fallback_language);
+        let text = for_model(&self.model_dir, &self.cfg, text, lang);
+        let req = self.request(&text, voice, rate_wpm);
         let cancel = Arc::new(AtomicBool::new(false));
         // The timeout bounds synthesis: a watchdog raises the cancel flag.
         let (done, c2) = (Arc::new(AtomicBool::new(false)), cancel.clone());
@@ -484,6 +489,20 @@ fn play(wav: &Path, custom: Option<&str>, cancel: &AtomicBool, slot: &Mutex<Opti
             }
         }
         std::thread::sleep(Duration::from_millis(40));
+    }
+}
+
+/// 3.28 VL-E — the text as the model should read it: Russian gets its stress
+/// marks from the dictionary installed beside the model (when there is one
+/// and `editor.tts.local.russian_stress` is on). Runs on the synthesis
+/// thread, since the first use may compile the dictionary.
+fn for_model<'a>(dir: &Path, cfg: &LocalTtsConfig, text: &'a str, lang: &str) -> std::borrow::Cow<'a, str> {
+    if lang != "ru" || !cfg.russian_stress {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    match speech::stress::shared(dir) {
+        Some(s) => std::borrow::Cow::Owned(s.mark(text).text),
+        None => std::borrow::Cow::Borrowed(text),
     }
 }
 
