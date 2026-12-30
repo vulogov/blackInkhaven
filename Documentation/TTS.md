@@ -36,6 +36,24 @@ model is installed, then Piper, then the macOS system voice. `"local"` forces
 it. Settings live under `editor.tts.local` (threads, idle unload, steps,
 pause, fallback language); see [CONFIGURATION.md](CONFIGURATION.md).
 
+- **Language** (3.28 VL-D). A paragraph is read in the book's language
+  (the project's `language`, when it is English, Russian, German, French or
+  Spanish); other text, such as the greeting or a script's string, is
+  detected. A `#lang("de")[…]` span of a real language is read in that
+  language (any of the model's 31: `de`, `de-AT`, `german`, `it`, …). A
+  conlang span is read as written in the model's language-agnostic mode when
+  it is romanised (decision D4); a span in the conlang's own script is left
+  out, since the model cannot read it.
+- **Voice.** An explicit preset in `editor.tts.voice` (`"M2"`) is used for
+  every language. Otherwise each language takes its own:
+  `editor.tts.local.voices: { de: "F2" }`, else the built-in choice — **M1
+  for Russian** (by ear it is the natural Russian voice; F1 is not), F1 for
+  the others. One narrator reads a paragraph: a foreign span changes the
+  language, not the voice. A book can have its own voice:
+  `editor.tts.local.book_voices: { "the-salt-road": "M3" }` (by book slug).
+- **The voice picker** (`Ctrl+B Shift+V`) lists the ten presets. `p` or
+  Space plays a sample sentence in the book's language with the selected
+  voice; Enter makes it the voice for the session.
 - The model loads on the first speech and is dropped after five idle
   minutes, so a session that never speaks never loads it.
 - The same text and voice always give the same audio.

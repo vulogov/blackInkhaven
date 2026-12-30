@@ -1799,6 +1799,8 @@ the new neural Piper backend.
         pause_secs: 0.3
         fallback_language: "en"
         russian_stress: true
+        voices: { ru: "M1" }        // per language, when `voice` is not a preset
+        book_voices: {}             // { "<book slug>": "M3" }
       }
       citations: "spoken"         // or "silent"
     }
@@ -1827,6 +1829,8 @@ Per-field reference:
 | `local.steps` | int | `8` | 3.28+. Flow-matching steps: more is cleaner and slower. |
 | `local.pause_secs` | f32 | `0.3` | 3.28+. Silence between sentence chunks. |
 | `local.fallback_language` | string | `"en"` | 3.28+. Language used when detection is unsure (`en`, `ru`, `de`, `fr`, `es`). The same text and voice always produce the same audio. |
+| `local.voices` | map | `{}` | 3.28+. Voice per language (`{ ru: "M1", de: "F2" }`) when `voice` is not a preset name. Unlisted languages: M1 for Russian, F1 for the rest. |
+| `local.book_voices` | map | `{}` | 3.28+. A book's own voice, by book slug (`{ "the-salt-road": "M3" }`); wins over `voice` for that book's paragraphs. |
 | `local.russian_stress` | bool | `true` | 3.28+. Add Russian stress marks from the dictionary installed with the model before synthesis (see [TTS.md](TTS.md)). The marks never reach the manuscript. |
 | `citations` | string | `"spoken"` | 3.28+. How `@key` citations are read aloud: `spoken` reads the in-text form of the project's citation style ("Hale 2021, page 3"); `silent` leaves them out. A key the Sources book does not know, and a numeric citation such as `[2]`, are always left out. |
 

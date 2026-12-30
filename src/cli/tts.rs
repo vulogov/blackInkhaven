@@ -110,11 +110,15 @@ fn stress_report(project: &Path, target: Option<&str>, text: Option<&str>, json:
     let stress = crate::speech::stress::Stress::load(&dir)
         .map_err(|e| anyhow::anyhow!(e))?
         .ok_or_else(|| anyhow::anyhow!("the Russian stress dictionary is not installed in {}; run `inkhaven tts model install`", dir.display()))?;
+    let book_lang = crate::speech::book_language(&cfg.language);
+    let fallback = book_lang.unwrap_or(&cfg.editor.tts.local.fallback_language).to_string();
     let opts = Options {
-        lang: None,
-        fallback_lang: &cfg.editor.tts.local.fallback_language,
+        // Project prose is in the book's language; free text is detected.
+        lang: if text.is_some() { None } else { book_lang },
+        fallback_lang: &fallback,
         citations: Citations::Silent,
         expand: true,
+        segments: true,
     };
     // (label, source text)
     let mut sources: Vec<(String, String)> = Vec::new();
@@ -150,13 +154,24 @@ fn stress_report(project: &Path, target: Option<&str>, text: Option<&str>, json:
     let (mut unknown, mut homographs) = (Vec::new(), Vec::new());
     for (label, body) in &sources {
         let aloud = build(body, &opts, None);
-        if aloud.lang != "ru" || aloud.text.trim().is_empty() {
+        // Only the Russian parts are marked (a German span inside is not).
+        let mut marked = String::new();
+        let mut any_ru = false;
+        for (lang, part) in crate::speech::split_lang(&aloud.text, aloud.lang) {
+            if lang == "ru" {
+                any_ru = true;
+                let m = stress.mark(&part);
+                unknown.extend(m.unknown);
+                homographs.extend(m.homographs);
+                marked.push_str(&m.text);
+            } else {
+                marked.push_str(&part);
+            }
+        }
+        if !any_ru || marked.trim().is_empty() {
             continue;
         }
-        let m = stress.mark(&aloud.text);
-        unknown.extend(m.unknown);
-        homographs.extend(m.homographs);
-        paragraphs.push((label.clone(), m.text));
+        paragraphs.push((label.clone(), marked));
     }
     let (unknown, homographs) = (by_frequency(&unknown), by_frequency(&homographs));
     if json {
@@ -700,25 +715,37 @@ fn test_phrase(
 
     // 3.28 VL-F — the same read-aloud text the editor speaks (no Sources
     // lookup here, so citations are left out).
+    let local = engine.kind() == crate::tui::tts::EngineKind::Local;
+    let fallback = crate::speech::book_language(&cfg.language).unwrap_or(&cfg.editor.tts.local.fallback_language).to_string();
     let opts = crate::speech::aloud::Options {
         lang: None,
-        fallback_lang: &cfg.editor.tts.local.fallback_language,
+        fallback_lang: &fallback,
         citations: crate::speech::aloud::Citations::Silent,
-        expand: engine.kind() == crate::tui::tts::EngineKind::Local,
+        expand: local,
+        segments: local,
     };
     let spoken = crate::speech::aloud::build(phrase, &opts, None).text;
-    if spoken != phrase {
-        println!("spoken:   {spoken:?}");
+    let shown = crate::speech::strip_lang_tags(&spoken);
+    if shown != phrase {
+        println!("spoken:   {shown:?}");
     }
-    // 3.28 VL-E — show the stress marks the local voice will read.
-    if engine.kind() == crate::tui::tts::EngineKind::Local
-        && cfg.editor.tts.local.russian_stress
-        && crate::speech::detect_lang(&spoken, &cfg.editor.tts.local.fallback_language) == "ru"
-    {
-        if let Some(dir) = crate::speech::model_dir(cfg.editor.tts.local.model_dir.as_deref()) {
-            if let Some(s) = crate::speech::stress::shared(&dir) {
-                println!("stressed: {:?}", s.mark(&spoken).text);
-            }
+    // 3.28 VL-D/E — the language and voice of each part, and the stress
+    // marks the local voice will read.
+    if local {
+        let explicit = engine.resolve_voice(&cfg.editor.tts.voice).unwrap_or_default();
+        let dict = crate::speech::model_dir(cfg.editor.tts.local.model_dir.as_deref())
+            .filter(|_| cfg.editor.tts.local.russian_stress)
+            .and_then(|d| crate::speech::stress::shared(&d));
+        let parts = crate::speech::split_lang(&spoken, "en");
+        // One narrator: the base language's voice reads every part.
+        let base = parts.first().map(|(l, _)| l.clone()).unwrap_or_default();
+        let voice = crate::speech::voice_for(&explicit, &base, &cfg.editor.tts.local.voices);
+        for (lang, part) in parts {
+            let part = match (&dict, lang.as_str()) {
+                (Some(d), "ru") => d.mark(&part).text,
+                _ => part,
+            };
+            println!("  [{lang} · {voice}] {:?}", part.trim());
         }
     }
     let phrase = spoken.as_str();

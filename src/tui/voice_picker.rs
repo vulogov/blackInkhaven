@@ -72,6 +72,9 @@ pub(crate) struct TtsVoicePickerState {
     /// Picker-local status (one-line message at the
     /// bottom of the modal).  Refreshed on key actions.
     pub status: String,
+    /// 3.28 VL-D — `Some(book language)` when the picker lists the built-in
+    /// Supertonic voices instead of the Piper catalog.
+    pub local: Option<String>,
 }
 
 impl TtsVoicePickerState {
@@ -112,6 +115,7 @@ impl TtsVoicePickerState {
             catalog_stale: catalog.stale,
             catalog_failed: None,
             status: String::new(),
+            local: None,
         }
     }
 
@@ -132,6 +136,35 @@ impl TtsVoicePickerState {
             catalog_stale: false,
             catalog_failed: Some(reason),
             status: String::new(),
+            local: None,
+        }
+    }
+
+    /// 3.28 VL-D — the ten Supertonic presets, the cursor on `current`;
+    /// `installed` marks the ones whose style file is on disk.
+    pub fn supertonic(installed: &[&str], lang: &str, current: &str) -> Self {
+        let entries: Vec<VoiceListEntry> = crate::speech::PRESET_VOICES
+            .iter()
+            .map(|v| VoiceListEntry {
+                key: (*v).to_string(),
+                language_code: lang.to_string(),
+                language_english: if v.starts_with('F') { "female".into() } else { "male".into() },
+                quality: String::new(),
+                downloaded: installed.contains(v),
+                size_bytes: 0,
+                from_catalog: false,
+            })
+            .collect();
+        let cursor = entries.iter().position(|e| e.key == current).unwrap_or(0);
+        Self {
+            entries,
+            filter: super::input::TextInput::new(),
+            filter_focused: false,
+            cursor,
+            catalog_stale: false,
+            catalog_failed: None,
+            status: String::new(),
+            local: Some(lang.to_string()),
         }
     }
 

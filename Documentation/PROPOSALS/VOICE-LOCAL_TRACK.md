@@ -14,7 +14,7 @@ downloaded, no external program and no network is needed. The same
 engine turns any TXT or EPUB file into WAV or MP3, one file per
 chapter._
 
-**Status:** proposed 2026-12-28 for 3.28.0 · phases VL-A … VL-K in four strands · decisions D1–D10 **confirmed 2026-12-28 as proposed** · VL-A, VL-B built 2026-12-28 · VL-C, VL-F, VL-E built 2026-12-29
+**Status:** proposed 2026-12-28 for 3.28.0 · phases VL-A … VL-K in four strands · decisions D1–D10 **confirmed 2026-12-28 as proposed** · VL-A, VL-B built 2026-12-28 · VL-C, VL-F, VL-E built 2026-12-29 · VL-D built 2026-12-30
 
 ## Spike (28 Dec 2026, outside the repository)
 
@@ -123,6 +123,8 @@ macOS `afinfo` reads all three as valid MPEG Layer III files, 1 ch, 44.1 kHz, wi
 - **Conlang spans.** A conlang span is read according to D4.
 - **Voices.** The ten preset voices are F1–F5 and M1–M5. `editor.tts.voice: "F1"` sets the voice, and a book can set its own.
 - **The voice picker** lists the presets and plays a sample sentence in the book's language for the selected voice.
+
+**Built 2026-12-30.** The read-aloud text carries language switches (two Unicode noncharacters around a language code, `speech::lang_tag`); the local engine cuts it into per-language pieces with a voice each, and the other engines strip them. Paragraphs take the project's `language` (one of the five), free text is detected outside foreign spans. `#lang` keys naming any of the model's 31 languages are real languages; a conlang span is read in `na` when romanised and dropped when in its own script (D4 — Inkhaven has no script-to-romanisation map). Voice order: an explicit preset in `editor.tts.voice`, then `editor.tts.local.voices[lang]`, then the built-in choice — **M1 for Russian** (the author judged F1 unnatural for Russian by ear on 29 Dec 2026), F1 otherwise; `editor.tts.local.book_voices[<slug>]` gives a book its own. The voice picker shows the presets for the local engine, `p`/Space plays the sample sentence in the book's language, Enter sets the session voice. A foreign span inside a sentence is synthesised as its own piece, without the sentence pause, in the paragraph's voice (one narrator; the first build switched M1 → F1 → M1 mid-sentence for a German span in Russian prose, which is wrong).
 
 ### Strand 2 — Said right
 

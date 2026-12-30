@@ -219,7 +219,9 @@ impl TtsEngine {
     ///   * Disabled — `None`.
     pub(crate) fn resolve_voice(&self, needle: &str) -> Option<String> {
         match self {
-            Self::Local(_) => Some(crate::speech::resolve_voice(needle).to_string()),
+            // 3.28 VL-D — only a preset name is a choice; anything else
+            // (`Milena`, empty) lets each language take its own voice.
+            Self::Local(_) => crate::speech::preset(needle).map(str::to_string),
             Self::System(_) => Say::pick_voice(needle),
             Self::Piper(p) => Some(p.resolve_voice(needle)),
             Self::Disabled(_) => None,
@@ -240,9 +242,9 @@ impl TtsEngine {
         match self {
             Self::Local(l) => l.speak(text, voice, rate_wpm),
             Self::System(say) => say
-                .speak(text, voice, rate_wpm)
+                .speak(&crate::speech::strip_lang_tags(text), voice, rate_wpm)
                 .map_err(|e| format!("subprocess spawn failed: {e}")),
-            Self::Piper(p) => p.speak(text, voice, rate_wpm),
+            Self::Piper(p) => p.speak(&crate::speech::strip_lang_tags(text), voice, rate_wpm),
             Self::Disabled(reason) => Err(reason.clone()),
         }
     }
@@ -263,10 +265,10 @@ impl TtsEngine {
                 text, voice, rate_wpm, dest, timeout,
             ),
             Self::System(_) => Say::speak_to_file_blocking(
-                text, voice, rate_wpm, dest, timeout,
+                &crate::speech::strip_lang_tags(text), voice, rate_wpm, dest, timeout,
             ),
             Self::Piper(p) => p.speak_to_file_blocking(
-                text, voice, rate_wpm, dest, timeout,
+                &crate::speech::strip_lang_tags(text), voice, rate_wpm, dest, timeout,
             ),
             Self::Disabled(reason) => Err(reason.clone()),
         }

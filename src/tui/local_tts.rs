@@ -42,10 +42,68 @@ struct Job {
     stream: Option<Arc<Stream>>,
 }
 
+/// 3.28 VL-D — one unit of speech: a sentence, or the part of one in a
+/// single language, with its voice.
+#[derive(Debug, Clone, PartialEq)]
+struct Piece {
+    text: String,
+    lang: &'static str,
+    voice: &'static str,
+    /// A pause follows (the piece ends a sentence).
+    gap: bool,
+}
+
+/// The pieces of `text`: cut at its language switches (3.28 VL-D; untagged
+/// text is detected), then into sentences. `voice` is the explicit choice
+/// ("" lets the text's language choose). One narrator reads the whole text:
+/// the voice is the base language's (the first part's), and a foreign span
+/// changes only the language.
+fn pieces(text: &str, voice: &str, cfg: &LocalTtsConfig) -> Vec<Piece> {
+    let default = speech::detect_lang(&speech::strip_lang_tags(text), &cfg.fallback_language);
+    let model_lang = |l: &str| -> &'static str { speech::text::MODEL_LANGS.iter().copied().find(|m| *m == l).unwrap_or(default) };
+    let parts = speech::split_lang(text, default);
+    let base = parts.first().map_or(default, |(l, _)| model_lang(l));
+    let voice = speech::voice_for(voice, base, &cfg.voices);
+    let mut out = Vec::new();
+    for (lang, part) in parts {
+        let lang = model_lang(&lang);
+        for sentence in speech::text::sentences(&part) {
+            let ends = sentence.trim_end().trim_end_matches(['"', '\'', '»', '”', ')']).ends_with(['.', '!', '?', '…', ';', ':']);
+            out.push(Piece { text: sentence, lang, voice, gap: ends });
+        }
+    }
+    out
+}
+
+/// Synthesise `pieces` in order into one buffer, with the pause after each
+/// sentence but the last.
+fn synthesize_all(
+    m: &mut model::Model,
+    pieces: &[Piece],
+    (dir, cfg): (&Path, &LocalTtsConfig),
+    speed: f32,
+    cancel: &AtomicBool,
+) -> Result<Vec<f32>, String> {
+    let gap = vec![0.0f32; (cfg.pause_secs.max(0.0) * m.sample_rate() as f32) as usize];
+    let mut all = Vec::new();
+    for (i, p) in pieces.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let text = for_model(dir, cfg, &p.text, p.lang);
+        let req = model::Request { text: &text, lang: p.lang, voice: p.voice, speed, steps: cfg.steps, pause_secs: cfg.pause_secs };
+        all.extend(m.synthesize(&req, cancel)?);
+        if p.gap && i + 1 < pieces.len() {
+            all.extend_from_slice(&gap);
+        }
+    }
+    Ok(all)
+}
+
 /// Shared between the generator and the player of one `speak`.
 #[derive(Debug)]
 struct Stream {
-    sentences: Vec<String>,
+    sentences: Vec<Piece>,
     audio: Mutex<Vec<Option<Arc<Vec<f32>>>>>,
     ready: Condvar,
     /// The sentence being played (the generator works from here first).
@@ -58,7 +116,7 @@ struct Stream {
 }
 
 impl Stream {
-    fn new(sentences: Vec<String>) -> Self {
+    fn new(sentences: Vec<Piece>) -> Self {
         let n = sentences.len();
         Self {
             sentences,
@@ -132,17 +190,6 @@ impl LocalEngine {
         lock(&self.slot).model.is_some()
     }
 
-    fn request<'a>(&'a self, text: &'a str, voice: &'a str, rate_wpm: Option<u16>) -> model::Request<'a> {
-        model::Request {
-            text,
-            lang: speech::detect_lang(text, &self.cfg.fallback_language),
-            voice: speech::resolve_voice(voice),
-            speed: speech::speed_from_wpm(rate_wpm),
-            steps: self.cfg.steps,
-            pause_secs: self.cfg.pause_secs,
-        }
-    }
-
     /// Run `f` with the loaded model, loading it first if needed.
     fn with_model<R>(
         slot: &Arc<Mutex<Slot>>,
@@ -171,11 +218,9 @@ impl LocalEngine {
         if self.play_command.is_some() {
             return self.speak_via_command(text, voice, rate_wpm);
         }
-        let lang: &'static str = speech::detect_lang(text, &self.cfg.fallback_language);
-        let voice: &'static str = speech::resolve_voice(voice);
         let speed = speech::speed_from_wpm(rate_wpm);
         let (steps, pause) = (self.cfg.steps, self.cfg.pause_secs);
-        let stream = Arc::new(Stream::new(speech::text::sentences(text)));
+        let stream = Arc::new(Stream::new(pieces(text, voice, &self.cfg)));
         let cancel = Arc::new(AtomicBool::new(false));
 
         // Generator: holds the model while it works through the sentences.
@@ -192,11 +237,12 @@ impl LocalEngine {
                         if gc.load(Ordering::Relaxed) {
                             break;
                         }
-                        let text = for_model(&dir, &cfg, &gs.sentences[i], lang);
+                        let piece = &gs.sentences[i];
+                        let text = for_model(&dir, &cfg, &piece.text, piece.lang);
                         let req = model::Request {
                             text: &text,
-                            lang,
-                            voice,
+                            lang: piece.lang,
+                            voice: piece.voice,
                             speed,
                             steps,
                             pause_secs: pause,
@@ -205,7 +251,7 @@ impl LocalEngine {
                         if gc.load(Ordering::Relaxed) {
                             break;
                         }
-                        if i + 1 < gs.sentences.len() {
+                        if piece.gap && i + 1 < gs.sentences.len() {
                             samples.extend_from_slice(&gap);
                         }
                         lock(&gs.audio)[i] = Some(Arc::new(samples));
@@ -262,11 +308,8 @@ impl LocalEngine {
 
     /// The `tts.play_command` path: whole text → WAV → external player.
     fn speak_via_command(&mut self, text: &str, voice: &str, rate_wpm: Option<u16>) -> Result<(), String> {
-        let lang: &'static str = speech::detect_lang(text, &self.cfg.fallback_language);
-        let voice: &'static str = speech::resolve_voice(voice);
         let speed = speech::speed_from_wpm(rate_wpm);
-        let (steps, pause) = (self.cfg.steps, self.cfg.pause_secs);
-        let text = text.to_string();
+        let parts = pieces(text, voice, &self.cfg);
         let cancel = Arc::new(AtomicBool::new(false));
         let player: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
         let (slot, dir, cfg, play_cmd, errors) = (
@@ -281,10 +324,8 @@ impl LocalEngine {
             .name("inkhaven-speech".into())
             .spawn(move || {
                 let run = || -> Result<(), String> {
-                    let text = for_model(&dir, &cfg, &text, lang);
-                    let req = model::Request { text: &text, lang, voice, speed, steps, pause_secs: pause };
                     let (samples, sr) = Self::with_model(&slot, &dir, &cfg, |m| {
-                        Ok((m.synthesize(&req, &c2)?, m.sample_rate()))
+                        Ok((synthesize_all(m, &parts, (&dir, &cfg), speed, &c2)?, m.sample_rate()))
                     })?;
                     if c2.load(Ordering::Relaxed) || samples.is_empty() {
                         return Ok(());
@@ -317,9 +358,8 @@ impl LocalEngine {
         dest: &Path,
         timeout: Duration,
     ) -> Result<u64, String> {
-        let lang = speech::detect_lang(text, &self.cfg.fallback_language);
-        let text = for_model(&self.model_dir, &self.cfg, text, lang);
-        let req = self.request(&text, voice, rate_wpm);
+        let parts = pieces(text, voice, &self.cfg);
+        let speed = speech::speed_from_wpm(rate_wpm);
         let cancel = Arc::new(AtomicBool::new(false));
         // The timeout bounds synthesis: a watchdog raises the cancel flag.
         let (done, c2) = (Arc::new(AtomicBool::new(false)), cancel.clone());
@@ -334,8 +374,9 @@ impl LocalEngine {
                 std::thread::sleep(Duration::from_millis(50));
             }
         });
+        let (dir, cfg) = (self.model_dir.clone(), self.cfg.clone());
         let r = Self::with_model(&self.slot, &self.model_dir, &self.cfg, |m| {
-            Ok((m.synthesize(&req, &cancel)?, m.sample_rate()))
+            Ok((synthesize_all(m, &parts, (&dir, &cfg), speed, &cancel)?, m.sample_rate()))
         });
         done.store(true, Ordering::Relaxed);
         let (samples, sr) = r?;
@@ -548,7 +589,8 @@ mod tests {
 
     #[test]
     fn the_generator_works_from_the_listening_position_first() {
-        let st = Stream::new(vec!["a".into(), "b".into(), "c".into(), "d".into()]);
+        let p = |t: &str| Piece { text: t.into(), lang: "en", voice: "F1", gap: true };
+        let st = Stream::new(vec![p("a"), p("b"), p("c"), p("d")]);
         assert_eq!(st.next_missing(), Some(0));
         st.current.store(2, Ordering::Relaxed);
         assert_eq!(st.next_missing(), Some(2));
@@ -559,6 +601,36 @@ mod tests {
             *a = Some(Arc::new(vec![]));
         }
         assert_eq!(st.next_missing(), None);
+    }
+
+    #[test]
+    fn pieces_follow_the_language_switches_and_pick_a_voice_per_language() {
+        let cfg = LocalTtsConfig::default();
+        let t = format!(
+            "{}Он сказал {}Guten Tag{} и ушёл. Потом пошёл дождь.",
+            speech::lang_tag("ru"),
+            speech::lang_tag("de"),
+            speech::lang_tag("ru")
+        );
+        let got: Vec<(String, &str, &str, bool)> =
+            pieces(&t, "", &cfg).into_iter().map(|p| (p.text, p.lang, p.voice, p.gap)).collect();
+        assert_eq!(
+            got,
+            vec![
+                ("Он сказал".to_string(), "ru", "M1", false),
+                ("Guten Tag".to_string(), "de", "M1", false),
+                ("и ушёл.".to_string(), "ru", "M1", true),
+                ("Потом пошёл дождь.".to_string(), "ru", "M1", true),
+            ]
+        );
+        // An explicit preset is used for every language.
+        assert!(pieces(&t, "m3", &cfg).iter().all(|p| p.voice == "M3"));
+        // English prose: F1 reads it, a Russian span included.
+        let t = format!("{}He said {}Добрый день{} and left.", speech::lang_tag("en"), speech::lang_tag("ru"), speech::lang_tag("en"));
+        assert!(pieces(&t, "", &cfg).iter().all(|p| p.voice == "F1"));
+        // Untagged text is detected.
+        let p = pieces("The river ran low all summer long.", "", &cfg);
+        assert_eq!((p[0].lang, p[0].voice), ("en", "F1"));
     }
 
     #[test]

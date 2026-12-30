@@ -46,16 +46,91 @@ pub fn is_preset_voice(v: &str) -> bool {
     PRESET_VOICES.contains(&v)
 }
 
-/// Map a configured voice needle to a preset: an exact (case-insensitive)
-/// preset name wins; anything else (a macOS or Piper voice name left in the
-/// config) falls back to the default preset.
-pub fn resolve_voice(needle: &str) -> &'static str {
+
+/// 3.28 VL-D — the book language for speech: the project's `language` when
+/// it is one of the five, else `None` (detect from the text).
+pub fn book_language(project_language: &str) -> Option<&'static str> {
+    if project_language.trim().is_empty() {
+        return None;
+    }
+    let code = crate::prose::ProseLanguage::from_label(project_language);
+    BOOK_LANGS.iter().copied().find(|l| *l == code.as_code())
+}
+
+/// 3.28 VL-D — the voice picker's sample sentence in a book language.
+pub fn sample_sentence(lang: &str) -> &'static str {
+    match lang {
+        "ru" => "Река всё лето была низкой, и деревня уже забыла, как она звучит.",
+        "de" => "Der Fluss war den ganzen Sommer niedrig, und das Dorf hatte seinen Klang vergessen.",
+        "fr" => "La rivière était restée basse tout l'été, et le village avait oublié son bruit.",
+        "es" => "El río había estado bajo todo el verano, y el pueblo había olvidado su sonido.",
+        _ => "The river had been low all summer, and the village had forgotten its sound.",
+    }
+}
+
+/// 3.28 VL-D — the preset named `needle` (case-insensitive), if it is one.
+pub fn preset(needle: &str) -> Option<&'static str> {
     let n = needle.trim();
-    PRESET_VOICES
-        .iter()
-        .find(|v| v.eq_ignore_ascii_case(n))
-        .copied()
-        .unwrap_or(DEFAULT_VOICE)
+    PRESET_VOICES.iter().find(|v| v.eq_ignore_ascii_case(n)).copied()
+}
+
+/// 3.28 VL-D — the built-in voice for a language when neither
+/// `editor.tts.voice` nor `editor.tts.local.voices` names one. M1 for
+/// Russian: by ear (29 Dec 2026) it is the natural Russian voice and F1 is not.
+pub fn builtin_voice_for(lang: &str) -> &'static str {
+    match lang {
+        "ru" => "M1",
+        _ => DEFAULT_VOICE,
+    }
+}
+
+/// 3.28 VL-D — the voice for `lang`: an explicit preset wins, then the
+/// project's per-language choice, then [`builtin_voice_for`].
+pub fn voice_for(explicit: &str, lang: &str, per_language: &std::collections::BTreeMap<String, String>) -> &'static str {
+    preset(explicit)
+        .or_else(|| per_language.get(lang).and_then(|v| preset(v)))
+        .unwrap_or_else(|| builtin_voice_for(lang))
+}
+
+/// 3.28 VL-D — a language switch inside the read-aloud text:
+/// `LANG_OPEN lang LANG_CLOSE`. Unicode noncharacters, never prose. Only the
+/// local engine reads them; the others get [`strip_lang_tags`].
+pub const LANG_OPEN: char = '\u{FDD2}';
+pub const LANG_CLOSE: char = '\u{FDD3}';
+
+/// The switch to `lang`.
+pub fn lang_tag(lang: &str) -> String {
+    format!("{LANG_OPEN}{lang}{LANG_CLOSE}")
+}
+
+/// `text` without its language switches.
+pub fn strip_lang_tags(text: &str) -> String {
+    if !text.contains(LANG_OPEN) {
+        return text.to_string();
+    }
+    split_lang(text, "").into_iter().map(|(_, t)| t).collect::<Vec<_>>().join("")
+}
+
+/// `text` cut at its language switches: `(lang, piece)` in order, the text
+/// before the first switch in `default`. Empty pieces are dropped.
+pub fn split_lang(text: &str, default: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut lang = default.to_string();
+    let mut rest = text;
+    while let Some(i) = rest.find(LANG_OPEN) {
+        let after = &rest[i + LANG_OPEN.len_utf8()..];
+        let Some(j) = after.find(LANG_CLOSE) else { break };
+        if !rest[..i].is_empty() {
+            out.push((lang.clone(), rest[..i].to_string()));
+        }
+        lang = after[..j].to_string();
+        rest = &after[j + LANG_CLOSE.len_utf8()..];
+    }
+    if !rest.is_empty() {
+        out.push((lang, rest.to_string()));
+    }
+    out.retain(|(_, t)| !t.trim().is_empty() || t.contains('\n'));
+    out
 }
 
 /// The per-user default model directory.
@@ -141,10 +216,10 @@ mod tests {
 
     #[test]
     fn voice_resolution_prefers_presets_and_falls_back() {
-        assert_eq!(resolve_voice("m3"), "M3");
-        assert_eq!(resolve_voice(" F5 "), "F5");
-        assert_eq!(resolve_voice("Milena"), DEFAULT_VOICE);
-        assert_eq!(resolve_voice(""), DEFAULT_VOICE);
+        assert_eq!(preset("m3"), Some("M3"));
+        assert_eq!(preset(" F5 "), Some("F5"));
+        assert_eq!(preset("Milena"), None);
+        assert_eq!(preset(""), None);
     }
 
     #[test]
@@ -183,6 +258,33 @@ mod tests {
         assert_eq!(detect_lang("On March 5, 2021 Dr. Hale paid $3.50, i.e. half.", "es"), "es");
         assert_eq!(detect_lang("ok", "ru"), "ru");
         assert_eq!(detect_lang("ok", "tlh"), "en");
+    }
+
+    #[test]
+    fn voices_follow_explicit_then_per_language_then_builtin() {
+        let mut map = std::collections::BTreeMap::new();
+        assert_eq!(voice_for("", "ru", &map), "M1");
+        assert_eq!(voice_for("Milena", "en", &map), "F1", "not a preset: the language decides");
+        assert_eq!(voice_for("f3", "ru", &map), "F3");
+        map.insert("ru".to_string(), "M4".to_string());
+        map.insert("de".to_string(), "nonsense".to_string());
+        assert_eq!(voice_for("", "ru", &map), "M4");
+        assert_eq!(voice_for("", "de", &map), "F1");
+    }
+
+    #[test]
+    fn language_switches_split_and_strip() {
+        let t = format!("Он сказал {}Guten Tag{} и ушёл.", lang_tag("de"), lang_tag("ru"));
+        assert_eq!(
+            split_lang(&t, "ru"),
+            vec![
+                ("ru".to_string(), "Он сказал ".to_string()),
+                ("de".to_string(), "Guten Tag".to_string()),
+                ("ru".to_string(), " и ушёл.".to_string()),
+            ]
+        );
+        assert_eq!(strip_lang_tags(&t), "Он сказал Guten Tag и ушёл.");
+        assert_eq!(split_lang("plain", "en"), vec![("en".to_string(), "plain".to_string())]);
     }
 
     #[test]

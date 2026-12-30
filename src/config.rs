@@ -3128,6 +3128,13 @@ pub struct LocalTtsConfig {
     /// 3.28 VL-E — mark Russian stress from the installed dictionary before
     /// synthesis (default `true`). The marks never reach the manuscript.
     pub russian_stress: bool,
+    /// 3.28 VL-D — the voice per language (`{ ru: "M1", de: "F2" }`), used
+    /// when `editor.tts.voice` is not a preset. Unlisted languages use the
+    /// built-in choice: M1 for Russian, F1 for the rest.
+    pub voices: std::collections::BTreeMap<String, String>,
+    /// 3.28 VL-D — a book's own voice, by book slug (`{ "the-salt-road": "M2" }`).
+    /// It wins over `editor.tts.voice` for that book's paragraphs.
+    pub book_voices: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for LocalTtsConfig {
@@ -3140,6 +3147,8 @@ impl Default for LocalTtsConfig {
             pause_secs: 0.3,
             fallback_language: "en".into(),
             russian_stress: true,
+            voices: std::collections::BTreeMap::new(),
+            book_voices: std::collections::BTreeMap::new(),
         }
     }
 }

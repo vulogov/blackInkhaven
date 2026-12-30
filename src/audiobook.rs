@@ -63,6 +63,7 @@ pub fn typst_to_plain(body: &str) -> String {
         fallback_lang: "en",
         citations: crate::speech::aloud::Citations::Silent,
         expand: false,
+        segments: false,
     };
     crate::speech::aloud::build(body, &opts, None).text
 }

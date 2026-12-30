@@ -24129,7 +24129,7 @@ impl App {
             }
         };
         // 3.28 VL-F — markup, footnotes and citations out; numbers spelt.
-        let body = self.aloud_text(&source);
+        let body = self.aloud_text_in(&source, true);
         if body.is_empty() {
             self.status = "TTS: paragraph is empty".into();
             return;
@@ -24166,11 +24166,9 @@ impl App {
         }
 
         // ── 5 — pick voice + speak ──────────────────
+        let voice_resolved = self.tts_voice_for_open();
+        let voice_label = voice_resolved.clone().unwrap_or_else(|| self.tts_default_voice_label());
         let cfg = &self.cfg.editor.tts;
-        let voice_resolved = self.tts.resolve_voice(&cfg.voice);
-        let voice_label = voice_resolved
-            .clone()
-            .unwrap_or_else(|| "engine default".to_string());
         let voice_arg = voice_resolved.unwrap_or_default();
         // Convert speed multiplier to words-per-minute.
         // 180 wpm is the canonical "normal" reading rate;
@@ -25151,6 +25149,20 @@ impl App {
     /// the System backend running, users can use the
     /// picker to browse + download Piper voices.
     fn open_tts_voice_picker(&mut self) {
+        // 3.28 VL-D — the built-in voice: its ten presets, no catalog.
+        if self.tts.kind() == crate::tui::tts::EngineKind::Local {
+            let cfg = &self.cfg.editor.tts;
+            let lang = crate::speech::book_language(&self.cfg.language).unwrap_or("en");
+            let dir = crate::speech::model_dir(cfg.local.model_dir.as_deref()).unwrap_or_default();
+            let installed = crate::speech::installed_voices(&dir);
+            let current = crate::speech::voice_for(&cfg.voice, lang, &cfg.local.voices);
+            let state = super::voice_picker::TtsVoicePickerState::supertonic(&installed, lang, current);
+            self.modal = super::modal::Modal::TtsVoicePicker { state };
+            self.status = format!(
+                "voice picker (Supertonic 3 · {lang}): ↑↓ select · p / Space sample · Enter use · Esc closes"
+            );
+            return;
+        }
         use super::piper::catalog::Catalog;
         use super::piper::download::curl_get_json;
         let cfg = &self.cfg.editor.tts;
@@ -25329,6 +25341,24 @@ impl App {
                 state.pop_filter_char();
                 true
             }
+            // 3.28 VL-D — the built-in voice: sample, use; nothing to download.
+            KeyCode::Char('p') | KeyCode::Char(' ') if state.local.is_some() => {
+                self.tts_voice_picker_sample();
+                true
+            }
+            KeyCode::Enter if state.local.is_some() => {
+                if let Some(key) = state.selected_entry().map(|e| e.key.clone()) {
+                    self.cfg.editor.tts.voice = key.clone();
+                    self.tts.stop();
+                    self.modal = super::modal::Modal::None;
+                    self.status = format!(
+                        "voice picker: runtime voice `{key}` for every language (persist with `inkhaven config`; \
+                         one language only: editor.tts.local.voices)"
+                    );
+                }
+                true
+            }
+            KeyCode::Char('d') | KeyCode::Char('D') if state.local.is_some() => true,
             KeyCode::Char('d') | KeyCode::Char('D') => {
                 // Remove the selected voice's files + update LRU.
                 self.tts_voice_picker_remove();
@@ -25339,6 +25369,26 @@ impl App {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// 3.28 VL-D — play the picker's sample sentence, in the book's language,
+    /// with the selected preset.
+    fn tts_voice_picker_sample(&mut self) {
+        let super::modal::Modal::TtsVoicePicker { state } = &self.modal else {
+            return;
+        };
+        let (Some(lang), Some(key)) = (state.local.clone(), state.selected_entry().map(|e| e.key.clone())) else {
+            return;
+        };
+        let text = format!("{}{}", crate::speech::lang_tag(&lang), crate::speech::sample_sentence(&lang));
+        let wpm = ((180.0 * self.cfg.editor.tts.speed.max(0.1)).round() as i32).clamp(80, 400) as u16;
+        let msg = match self.tts.speak(&text, &key, Some(wpm)) {
+            Ok(()) => format!("sample: {key} ({lang}) · p again or ↑↓ for another voice"),
+            Err(e) => format!("sample failed: {e}"),
+        };
+        if let super::modal::Modal::TtsVoicePicker { state } = &mut self.modal {
+            state.status = msg;
         }
     }
 
@@ -26156,7 +26206,7 @@ impl App {
                 return;
             }
         };
-        let body = self.aloud_text(&source);
+        let body = self.aloud_text_in(&source, true);
         if body.is_empty() {
             self.status = "TTS save: paragraph is empty".into();
             return;
@@ -26200,13 +26250,9 @@ impl App {
         for c in dest.to_string_lossy().chars() {
             input.insert_char(c);
         }
+        let voice = self.tts_voice_for_open().unwrap_or_default();
+        let voice_label = if voice.is_empty() { self.tts_default_voice_label() } else { voice.clone() };
         let cfg = &self.cfg.editor.tts;
-        let voice = self.tts.resolve_voice(&cfg.voice).unwrap_or_default();
-        let voice_label = if voice.is_empty() {
-            "engine default".to_string()
-        } else {
-            voice.clone()
-        };
         let wpm = ((180.0 * cfg.speed.max(0.1)).round() as i32)
             .clamp(80, 400) as u16;
         let status_label = voice_label.clone();
@@ -26301,20 +26347,63 @@ impl App {
     /// style or left out (`editor.tts.citations`), and — for the local voice —
     /// numbers, dates and abbreviations spelt in the text's language.
     fn aloud_text(&self, body: &str) -> String {
+        self.aloud_text_in(body, false)
+    }
+
+    /// [`Self::aloud_text`] for the open paragraph's prose (`book`), which is
+    /// in the book's language (3.28 VL-D); free text (a greeting, a script's
+    /// string) is detected.
+    fn aloud_text_in(&self, body: &str, book: bool) -> String {
         use crate::speech::aloud::{build, Citations, Options};
         let cfg = &self.cfg.editor.tts;
+        let book_lang = crate::speech::book_language(&self.cfg.language);
+        let local = self.tts.kind() == crate::tui::tts::EngineKind::Local;
         let citations = Citations::parse(&cfg.citations);
         let mut linker = (citations == Citations::Spoken && body.contains('@')).then(|| {
             let entries = crate::export::bundle::collect_bib_entries(&self.layout, &self.hierarchy);
             crate::export::html::cites::CiteLinker::for_project(entries, &self.cfg, &self.layout.root).0
         });
         let opts = Options {
-            lang: None,
-            fallback_lang: &cfg.local.fallback_language,
+            lang: if book { book_lang } else { None },
+            fallback_lang: book_lang.unwrap_or(&cfg.local.fallback_language),
             citations,
-            expand: self.tts.kind() == crate::tui::tts::EngineKind::Local,
+            expand: local,
+            segments: local,
         };
         build(body, &opts, linker.as_mut()).text
+    }
+
+    /// 3.28 VL-D — what "no explicit voice" means for the status line.
+    fn tts_default_voice_label(&self) -> String {
+        if self.tts.kind() != crate::tui::tts::EngineKind::Local {
+            return "engine default".into();
+        }
+        match crate::speech::book_language(&self.cfg.language) {
+            Some(l) => format!("{} ({l})", crate::speech::voice_for("", l, &self.cfg.editor.tts.local.voices)),
+            None => "by language".into(),
+        }
+    }
+
+    /// 3.28 VL-D — the voice for the open paragraph: its book's own
+    /// (`editor.tts.local.book_voices`), else `editor.tts.voice` as the
+    /// engine resolves it ("" lets the local engine choose per language).
+    fn tts_voice_for_open(&self) -> Option<String> {
+        if self.tts.kind() == crate::tui::tts::EngineKind::Local {
+            let book = self.opened.as_ref().and_then(|d| self.hierarchy.get(d.id)).and_then(|n| {
+                self.hierarchy
+                    .ancestors(n)
+                    .into_iter()
+                    .find(|a| a.kind == crate::store::node::NodeKind::Book)
+                    .map(|b| b.slug.clone())
+            });
+            if let Some(v) = book
+                .and_then(|slug| self.cfg.editor.tts.local.book_voices.get(&slug))
+                .and_then(|v| crate::speech::preset(v))
+            {
+                return Some(v.to_string());
+            }
+        }
+        self.tts.resolve_voice(&self.cfg.editor.tts.voice)
     }
 
     /// 1.2.9+ — speak `editor.tts.greeting` at startup.

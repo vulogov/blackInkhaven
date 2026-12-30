@@ -10279,7 +10279,7 @@ impl super::super::App {
         let rect = Rect { x, y, width, height }.intersection(area);
         f.render_widget(ratatui::widgets::Clear, rect);
 
-        let title = " Piper voices ".to_string();
+        let title = if state.local.is_some() { " Supertonic voices ".to_string() } else { " Piper voices ".to_string() };
         let block = Block::default()
             .borders(Borders::ALL)
             .title(title)
@@ -10303,7 +10303,9 @@ impl super::super::App {
         let mut lines: Vec<Line<'_>> = Vec::new();
 
         // Header row: catalog status + count.
-        let header = if let Some(reason) = state.catalog_failed.as_ref() {
+        let header = if let Some(lang) = state.local.as_ref() {
+            format!(" Supertonic 3 · {} voices · samples in {lang}", state.entries.len())
+        } else if let Some(reason) = state.catalog_failed.as_ref() {
             format!(
                 " catalog: offline ({}) · {} voice(s) on disk",
                 truncate_to(reason, 40),
@@ -10404,10 +10406,12 @@ impl super::super::App {
         }
 
         // Footer keybinds.
-        lines.push(Line::from(Span::styled(
-            " ↑↓ select · / filter · Enter download/use · d remove · Esc close ",
-            dim,
-        )));
+        let footer = if state.local.is_some() {
+            " ↑↓ select · p / Space sample · / filter · Enter use · Esc close "
+        } else {
+            " ↑↓ select · / filter · Enter download/use · d remove · Esc close "
+        };
+        lines.push(Line::from(Span::styled(footer, dim)));
 
         f.render_widget(
             Paragraph::new(lines).wrap(Wrap { trim: false }),

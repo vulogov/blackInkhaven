@@ -7,7 +7,12 @@
 //! - drops the paragraph's leading heading, comments, directive blocks
 //!   (`#image(…)`, `#pagebreak()`), labels and footnotes;
 //! - keeps the words of emphasis, strong, links, `#smallcaps[…]` and any other
-//!   content call, and of `#lang` spans (VL-D refines those);
+//!   content call;
+//! - 3.28 VL-D — with `segments`, marks a `#lang` span of a real language as
+//!   that language ([`crate::speech::lang_tag`]), reads a conlang span's
+//!   romanised text in the model's language-agnostic mode (`na`, decision D4)
+//!   and drops one written in a script the model cannot read; without, spans
+//!   read as their inner text;
 //! - reads a `@key` citation as its CSL in-text form ("Hale 2021") or drops it
 //!   (`editor.tts.citations: spoken | silent`); a key the Sources book does not
 //!   know is always dropped, so nobody hears "at hale twenty twenty-one";
@@ -52,6 +57,9 @@ pub struct Options<'a> {
     /// Spell numbers, dates and abbreviations (the local engine; `say` and
     /// Piper do their own).
     pub expand: bool,
+    /// 3.28 VL-D — mark language switches (`#lang` spans, and the base
+    /// language at the start) for the local engine.
+    pub segments: bool,
 }
 
 /// The text to speak and the language it was built for.
@@ -77,7 +85,7 @@ pub fn build(body: &str, opts: &Options, cites: Option<&mut CiteLinker>) -> Alou
         _ => (body, None),
     };
     let body = drop_cites(&body);
-    let body = crate::conlang::span::unwrap(&body);
+    let body = if opts.segments { tag_spans(&body) } else { crate::conlang::span::unwrap(&body) };
 
     let mut lines: Vec<String> = Vec::new();
     for block in crate::typst_prose::split_blocks(&body) {
@@ -119,16 +127,103 @@ pub fn build(body: &str, opts: &Options, cites: Option<&mut CiteLinker>) -> Alou
         }
     }
     let joined = out.join("\n");
+    // The base language: the book's, else detected from the text outside the
+    // spans of other languages.
     let lang = match opts.lang.filter(|l| crate::speech::BOOK_LANGS.contains(l)) {
         Some(l) => crate::speech::BOOK_LANGS.iter().copied().find(|b| *b == l).unwrap_or("en"),
-        None => crate::speech::detect_lang(&joined, opts.fallback_lang),
+        None => {
+            let base: String = crate::speech::split_lang(&joined, BASE)
+                .into_iter()
+                .filter(|(l, _)| l == BASE)
+                .map(|(_, t)| t)
+                .collect();
+            crate::speech::detect_lang(&base, opts.fallback_lang)
+        }
     };
-    let text = if opts.expand {
-        joined.lines().map(|l| super::normalise::expand(l, lang)).collect::<Vec<_>>().join("\n")
-    } else {
-        joined
-    };
+    if !opts.segments {
+        let text = if opts.expand {
+            joined.lines().map(|l| super::normalise::expand(l, lang)).collect::<Vec<_>>().join("\n")
+        } else {
+            joined
+        };
+        return Aloud { text, lang };
+    }
+    let mut text = crate::speech::lang_tag(lang);
+    for (l, piece) in crate::speech::split_lang(&joined, BASE) {
+        let l = if l == BASE { lang.to_string() } else { l };
+        let piece = if opts.expand {
+            piece.split('\n').map(|line| super::normalise::expand(line, &l)).collect::<Vec<_>>().join("\n")
+        } else {
+            piece
+        };
+        if !text.ends_with(&crate::speech::lang_tag(&l)) {
+            text.push_str(&crate::speech::lang_tag(&l));
+        }
+        text.push_str(&piece);
+    }
     Aloud { text, lang }
+}
+
+/// The switch back to the base language, resolved once it is known.
+const BASE: &str = "=";
+
+/// The model language of a `#lang` key when it names a real language
+/// (`de`, `de-AT`, `german`); `None` for a conlang.
+fn span_language(key: &str) -> Option<&'static str> {
+    let k = key.trim().to_lowercase();
+    let primary = k.split(['-', '_']).next().unwrap_or("");
+    if primary != "na" {
+        if let Some(l) = crate::speech::text::MODEL_LANGS.iter().copied().find(|l| *l == primary) {
+            return Some(l);
+        }
+    }
+    match crate::prose::ProseLanguage::from_label(&k) {
+        crate::prose::ProseLanguage::Other(_) => None,
+        // `from_label("")` is English; an empty key is no language.
+        _ if k.is_empty() => None,
+        l => crate::speech::BOOK_LANGS.iter().copied().find(|b| *b == l.as_code()),
+    }
+}
+
+/// Replace each `#lang(…)[…]` span by its inner text between language
+/// switches: the span's language for a real one, `na` for a romanised conlang
+/// span; a conlang span in another script is left out (the model reads Latin
+/// and the book languages' scripts only).
+fn tag_spans(body: &str) -> String {
+    let spans = crate::conlang::span::find_spans(body);
+    if spans.is_empty() {
+        return body.to_string();
+    }
+    let mut out = String::with_capacity(body.len() + 16);
+    let mut at = 0;
+    for sp in spans {
+        out.push_str(&body[at..sp.start]);
+        let inner = sp.inner(body);
+        match span_language(&sp.key) {
+            Some(l) => {
+                out.push_str(&crate::speech::lang_tag(l));
+                out.push_str(inner);
+                out.push_str(&crate::speech::lang_tag(BASE));
+            }
+            None if is_readable_romanisation(inner) => {
+                out.push_str(&crate::speech::lang_tag("na"));
+                out.push_str(inner);
+                out.push_str(&crate::speech::lang_tag(BASE));
+            }
+            None => {}
+        }
+        at = sp.end;
+    }
+    out.push_str(&body[at..]);
+    out
+}
+
+/// Latin letters (with diacritics) only, apart from marks and punctuation.
+fn is_readable_romanisation(s: &str) -> bool {
+    s.chars().any(char::is_alphabetic)
+        && s.chars().filter(|c| c.is_alphabetic()).all(|c| {
+            c.is_ascii_alphabetic() || ('\u{00C0}'..='\u{024F}').contains(&c) || ('\u{1E00}'..='\u{1EFF}').contains(&c)
+        })
 }
 
 static BLOCK_COMMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)/\*.*?\*/").unwrap());
@@ -389,7 +484,7 @@ mod tests {
     use super::*;
 
     fn plain(body: &str) -> String {
-        let o = Options { lang: Some("en"), fallback_lang: "en", citations: Citations::Silent, expand: false };
+        let o = Options { lang: Some("en"), fallback_lang: "en", citations: Citations::Silent, expand: false, segments: false };
         build(body, &o, None).text
     }
 
@@ -438,7 +533,7 @@ mod tests {
             ..Default::default()
         }];
         let mut linker = CiteLinker::legacy(entries, false);
-        let o = Options { lang: Some("en"), fallback_lang: "en", citations: Citations::Spoken, expand: true };
+        let o = Options { lang: Some("en"), fallback_lang: "en", citations: Citations::Spoken, expand: true, segments: false };
         let a = build("As @hale2021[p. 3] says, and @nobody too.", &o, Some(&mut linker));
         assert_eq!(a.text, "As (Hale twenty twenty-one, page three) says, and too.");
         // A numeric citation has nothing to say and is dropped.
@@ -452,12 +547,55 @@ mod tests {
 
     #[test]
     fn expansion_uses_the_given_or_detected_language() {
-        let o = Options { lang: None, fallback_lang: "en", citations: Citations::Silent, expand: true };
+        let o = Options { lang: None, fallback_lang: "en", citations: Citations::Silent, expand: true, segments: false };
         let a = build("В 1984 году он вернулся домой, и это было очень давно, т. е. до войны.", &o, None);
         assert_eq!(a.lang, "ru");
         assert_eq!(a.text, "В тысяча девятьсот восемьдесят четвёртом году он вернулся домой, и это было очень давно, то есть до войны.");
         let o = Options { lang: Some("de"), ..o };
         assert_eq!(build("Am 5. März.", &o, None).text, "Am fünften März.");
+    }
+
+    #[test]
+    fn lang_spans_become_language_switches() {
+        use crate::speech::lang_tag;
+        let o = Options { lang: Some("ru"), fallback_lang: "en", citations: Citations::Silent, expand: true, segments: true };
+        let a = build("Он сказал #lang(\"de\")[Guten Tag, Nr. 5] и ушёл в 1984 году.", &o, None);
+        assert_eq!(
+            a.text,
+            format!(
+                "{}Он сказал {}Guten Tag, Nummer fünf{} и ушёл в тысяча девятьсот восемьдесят четвёртом году.",
+                lang_tag("ru"),
+                lang_tag("de"),
+                lang_tag("ru")
+            )
+        );
+        // A romanised conlang span is read as `na`; one in its own script is left out.
+        let a = build("The ferryman said #lang(\"kel\")[katan sino] and #lang(\"kel\")[\u{E010}\u{E011}] left.", &Options { lang: Some("en"), ..o }, None);
+        assert_eq!(
+            a.text,
+            format!("{}The ferryman said {}katan sino{} and left.", lang_tag("en"), lang_tag("na"), lang_tag("en"))
+        );
+        // Without segments the spans read as their inner text, as before.
+        let flat = Options { segments: false, ..o };
+        assert_eq!(build("Он сказал #lang(\"de\")[Guten Tag].", &flat, None).text, "Он сказал Guten Tag.");
+    }
+
+    #[test]
+    fn the_base_language_is_detected_outside_foreign_spans() {
+        let o = Options { lang: None, fallback_lang: "en", citations: Citations::Silent, expand: false, segments: true };
+        let a = build("Река всё лето была низкой, и он сказал #lang(\"en\")[good morning to you, my dear friend] тихо.", &o, None);
+        assert_eq!(a.lang, "ru");
+    }
+
+    #[test]
+    fn span_languages() {
+        assert_eq!(span_language("de"), Some("de"));
+        assert_eq!(span_language("de-AT"), Some("de"));
+        assert_eq!(span_language("German"), Some("de"));
+        assert_eq!(span_language("it"), Some("it"));
+        assert_eq!(span_language("kel"), None);
+        assert_eq!(span_language("art-x-kel"), None);
+        assert_eq!(span_language(""), None);
     }
 
     #[test]
