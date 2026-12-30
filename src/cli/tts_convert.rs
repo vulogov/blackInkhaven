@@ -16,6 +16,7 @@ use std::time::Instant;
 use anyhow::{anyhow, bail, Result};
 
 use crate::speech::convert::{self, Chapter};
+use crate::speech::mp3::{Settings as Mp3Settings, Tags};
 
 pub struct Args {
     pub input: PathBuf,
@@ -29,6 +30,10 @@ pub struct Args {
     pub resume: bool,
     pub dry_run: bool,
     pub rate: Option<u16>,
+    /// 3.28 VL-K — MP3 CBR bitrate.
+    pub bitrate: Option<u32>,
+    /// 3.28 VL-K — MP3 VBR quality 0–9.
+    pub vbr: Option<u8>,
 }
 
 /// A chapter ready to synthesise.
@@ -46,11 +51,16 @@ const CHAPTER_PAUSE_SECS: f32 = 1.5;
 pub fn run(project: &Path, a: &Args) -> Result<()> {
     let cfg = super::tts::load_config(project);
     let local = &cfg.editor.tts.local;
-    match a.format.trim().to_lowercase().as_str() {
-        "wav" => {}
-        "mp3" => bail!("MP3 output is not built yet (VL-K); use --format wav"),
-        f => bail!("unknown --format {f:?}: use wav"),
-    }
+    let (ext, mp3) = match a.format.trim().to_lowercase().as_str() {
+        "wav" => {
+            if a.bitrate.is_some() || a.vbr.is_some() {
+                bail!("--bitrate and --vbr are for --format mp3");
+            }
+            ("wav", None)
+        }
+        "mp3" => ("mp3", Some(Mp3Settings::parse(a.bitrate, a.vbr).map_err(|e| anyhow!(e))?)),
+        f => bail!("unknown --format {f:?}: use wav or mp3"),
+    };
     let forced = match a.lang.as_deref().map(|l| l.trim().to_lowercase()) {
         None => None,
         Some(l) => Some(
@@ -69,15 +79,16 @@ pub fn run(project: &Path, a: &Args) -> Result<()> {
     };
 
     // 1. The chapters.
-    let ext = a.input.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    let in_ext = a.input.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
     let stem = a.input.file_stem().and_then(|s| s.to_str()).unwrap_or("audio").to_string();
-    let (book_title, chapters, many) = match ext.as_str() {
+    let (book_title, author, chapters, many) = match in_ext.as_str() {
         "epub" => {
             if a.split || a.split_regex.is_some() {
                 bail!("--split is for TXT files; an EPUB is split by its chapters");
             }
-            let (title, ch) = convert::epub_chapters(&a.input)?;
-            (if title.trim().is_empty() { stem.clone() } else { title }, ch, !a.single)
+            let book = convert::epub_chapters(&a.input)?;
+            let title = if book.title.trim().is_empty() { stem.clone() } else { book.title };
+            (title, book.author, book.chapters, !a.single)
         }
         "txt" | "text" | "md" => {
             if a.single {
@@ -92,7 +103,7 @@ pub fn run(project: &Path, a: &Args) -> Result<()> {
                 .then(|| convert::split_regex(a.split_regex.as_deref()))
                 .transpose()?;
             let many = split.is_some();
-            (stem.clone(), convert::text_chapters(&text, &stem, split.as_ref()), many)
+            (stem.clone(), None, convert::text_chapters(&text, &stem, split.as_ref()), many)
         }
         _ => bail!("{}: give a .txt or .epub file", a.input.display()),
     };
@@ -155,13 +166,13 @@ pub fn run(project: &Path, a: &Args) -> Result<()> {
     let total = planned.len();
     let targets: Vec<PathBuf> = if many {
         let dir = a.output.clone().unwrap_or_else(|| a.input.with_file_name(&stem));
-        if dir.extension().is_some_and(|e| e.eq_ignore_ascii_case("wav")) {
+        if dir.extension().is_some_and(|e| e.eq_ignore_ascii_case("wav") || e.eq_ignore_ascii_case("mp3")) {
             bail!("{}: one file per chapter needs a directory for -o (or use --single)", dir.display());
         }
-        planned.iter().enumerate().map(|(i, p)| dir.join(convert::file_name(i + 1, total, &p.title, "wav"))).collect()
+        planned.iter().enumerate().map(|(i, p)| dir.join(convert::file_name(i + 1, total, &p.title, ext))).collect()
     } else {
-        let file = a.output.clone().unwrap_or_else(|| a.input.with_extension("wav"));
-        let file = if file.is_dir() { file.join(format!("{stem}.wav")) } else { file };
+        let file = a.output.clone().unwrap_or_else(|| a.input.with_extension(ext));
+        let file = if file.is_dir() { file.join(format!("{stem}.{ext}")) } else { file };
         vec![file]
     };
     let speed = crate::speech::speed_from_wpm(a.rate);
@@ -188,6 +199,9 @@ pub fn run(project: &Path, a: &Args) -> Result<()> {
         );
     }
     println!("total:    {words} words, ~{}", hours(convert::estimated_minutes(words, speed)));
+    if let Some(m) = mp3 {
+        println!("format:   MP3, {}", m.label());
+    }
     if a.dry_run {
         if !many {
             println!("output:   {}", targets[0].display());
@@ -226,7 +240,16 @@ pub fn run(project: &Path, a: &Args) -> Result<()> {
     let mut progress = Progress::new(planned.iter().map(|p| p.text.chars().count()).sum());
     let mut written: Vec<(PathBuf, u64, f64)> = Vec::new();
     let mut kept = 0usize;
-    let mut single: Option<(crate::speech::wav::WavWriter, PathBuf)> = None;
+    let mut single: Option<(Sink, PathBuf)> = None;
+    let voices: std::collections::BTreeSet<String> = planned.iter().map(|p| voice_of(p.lang)).collect();
+    let credit = crate::speech::mp3::voice_credit(&voices.iter().cloned().collect::<Vec<_>>().join(", "));
+    let tags_for = |i: usize, p: &Planned| Tags {
+        title: Some(if many { p.title.clone() } else { book_title.clone() }),
+        album: Some(book_title.clone()),
+        artist: author.clone(),
+        track: many.then_some((i as u32 + 1, total as u32)),
+        comment: Some(if many { crate::speech::mp3::voice_credit(&voice_of(p.lang)) } else { credit.clone() }),
+    };
     for (i, p) in planned.iter().enumerate() {
         let target = &targets[if many { i } else { 0 }];
         if many && a.resume && target.is_file() {
@@ -242,7 +265,7 @@ pub fn run(project: &Path, a: &Args) -> Result<()> {
                 w.write(&chapter_gap).map_err(|e| anyhow!("{}: {e}", path.display()))?;
                 w
             }
-            _ => crate::speech::wav::WavWriter::create(&part, sr).map_err(|e| anyhow!("{}: {e}", part.display()))?,
+            _ => Sink::create(&part, sr, mp3, &tags_for(i, p)).map_err(|e| anyhow!("{}: {e}", part.display()))?,
         };
         let pieces = crate::tui::local_tts::pieces(&p.text, &voice, local);
         let n = pieces.len();
@@ -266,7 +289,7 @@ pub fn run(project: &Path, a: &Args) -> Result<()> {
         }
         if many {
             let secs = writer.samples() as f64 / f64::from(sr);
-            let bytes = writer.finish(sr).map_err(|e| anyhow!("{}: {e}", part.display()))?;
+            let bytes = writer.finish(sr, &tags_for(i, p)).map_err(|e| anyhow!("{}: {e}", part.display()))?;
             std::fs::rename(&part, target).map_err(|e| anyhow!("{}: {e}", target.display()))?;
             written.push((target.clone(), bytes, secs));
         } else {
@@ -275,14 +298,13 @@ pub fn run(project: &Path, a: &Args) -> Result<()> {
     }
     if let Some((w, part)) = single {
         let secs = w.samples() as f64 / f64::from(sr);
-        let bytes = w.finish(sr).map_err(|e| anyhow!("{}: {e}", part.display()))?;
+        let bytes = w.finish(sr, &tags_for(0, &planned[0])).map_err(|e| anyhow!("{}: {e}", part.display()))?;
         std::fs::rename(&part, &targets[0]).map_err(|e| anyhow!("{}: {e}", targets[0].display()))?;
         written.push((targets[0].clone(), bytes, secs));
     }
     progress.clear();
 
     // 6. The summary names the synthetic voice (D9).
-    let voices: std::collections::BTreeSet<String> = planned.iter().map(|p| voice_of(p.lang)).collect();
     let audio: f64 = written.iter().map(|w| w.2).sum();
     for (path, bytes, secs) in &written {
         println!("wrote:    {} ({}, {})", path.display(), mb(*bytes), clock(*secs));
@@ -297,6 +319,122 @@ pub fn run(project: &Path, a: &Args) -> Result<()> {
     );
     println!("audio:    {} in {}", clock(audio), clock(started.elapsed().as_secs_f64()));
     Ok(())
+}
+
+/// 3.28 VL-K — `inkhaven tts encode`: WAV files into MP3, in process.
+/// A file's own `LIST INFO` tags (as `tts convert` writes them) come
+/// first; a name like `03 - Title.wav` gives the title and track, and the
+/// directory the album.
+pub fn encode(input: &Path, output: Option<&Path>, bitrate: Option<u32>, vbr: Option<u8>) -> Result<()> {
+    let settings = Mp3Settings::parse(bitrate, vbr).map_err(|e| anyhow!(e))?;
+    let is_wav = |p: &Path| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("wav"));
+    let (sources, dir_input) = if input.is_dir() {
+        let mut v: Vec<PathBuf> = std::fs::read_dir(input)
+            .map_err(|e| anyhow!("{}: {e}", input.display()))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_file() && is_wav(p))
+            .collect();
+        v.sort();
+        if v.is_empty() {
+            bail!("{}: no .wav files", input.display());
+        }
+        (v, true)
+    } else if input.is_file() {
+        (vec![input.to_path_buf()], false)
+    } else {
+        bail!("{}: no such file or directory", input.display());
+    };
+    let targets: Vec<PathBuf> = match output {
+        Some(o) if dir_input || o.is_dir() || o.extension().is_none() => {
+            std::fs::create_dir_all(o).map_err(|e| anyhow!("{}: {e}", o.display()))?;
+            sources.iter().map(|s| o.join(s.with_extension("mp3").file_name().unwrap_or_default())).collect()
+        }
+        Some(o) => vec![o.to_path_buf()],
+        None => sources.iter().map(|s| s.with_extension("mp3")).collect(),
+    };
+    let album = if dir_input {
+        std::fs::canonicalize(input).ok().and_then(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()))
+    } else {
+        None
+    };
+    println!("format:   MP3, {}", settings.label());
+    let started = Instant::now();
+    let (mut audio, mut bytes_all) = (0f64, 0u64);
+    for (src, dest) in sources.iter().zip(&targets) {
+        let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let (track, title) = numbered(&stem);
+        let fallback = Tags {
+            title: Some(title),
+            album: album.clone(),
+            artist: None,
+            track: track.map(|n| (n, if dir_input { sources.len() as u32 } else { 0 })),
+            comment: None,
+        };
+        let part = part_path(dest);
+        let (bytes, secs) = crate::speech::mp3::encode_wav(src, &part, settings, fallback)
+            .map_err(|e| {
+                let _ = std::fs::remove_file(&part);
+                anyhow!("{}: {e}", src.display())
+            })?;
+        std::fs::rename(&part, dest).map_err(|e| anyhow!("{}: {e}", dest.display()))?;
+        println!("wrote:    {} ({}, {})", dest.display(), mb(bytes), clock(secs));
+        audio += secs;
+        bytes_all += bytes;
+    }
+    if sources.len() > 1 {
+        println!("total:    {} file(s), {}, {}", sources.len(), mb(bytes_all), clock(audio));
+    }
+    eprintln!("encoded in {:.1}s", started.elapsed().as_secs_f32());
+    Ok(())
+}
+
+/// `03 - The Ferry` → (3, "The Ferry"); anything else is its own title.
+fn numbered(stem: &str) -> (Option<u32>, String) {
+    if let Some((n, rest)) = stem.split_once(" - ")
+        && let Ok(n) = n.trim().parse::<u32>()
+        && !rest.trim().is_empty()
+    {
+        return (Some(n), rest.trim().to_string());
+    }
+    (None, stem.to_string())
+}
+
+/// Where a chapter's audio goes: a WAV or (VL-K) an MP3.
+enum Sink {
+    Wav(crate::speech::wav::WavWriter),
+    Mp3(crate::speech::mp3::Mp3Writer),
+}
+
+impl Sink {
+    fn create(path: &Path, sr: u32, mp3: Option<Mp3Settings>, tags: &Tags) -> std::io::Result<Self> {
+        Ok(match mp3 {
+            Some(m) => Self::Mp3(crate::speech::mp3::Mp3Writer::create(path, sr, 1, m, tags)?),
+            None => Self::Wav(crate::speech::wav::WavWriter::create(path, sr)?),
+        })
+    }
+
+    fn write(&mut self, samples: &[f32]) -> std::io::Result<()> {
+        match self {
+            Self::Wav(w) => w.write(samples),
+            Self::Mp3(w) => w.write(samples),
+        }
+    }
+
+    fn samples(&self) -> u64 {
+        match self {
+            Self::Wav(w) => w.samples(),
+            Self::Mp3(w) => w.samples(),
+        }
+    }
+
+    /// The WAV gets the same tags as a `LIST INFO` chunk, so a later
+    /// `tts encode` carries them into the MP3.
+    fn finish(self, sr: u32, tags: &Tags) -> std::io::Result<u64> {
+        match self {
+            Self::Wav(w) => w.finish_tagged(sr, tags),
+            Self::Mp3(w) => w.finish(),
+        }
+    }
 }
 
 /// `03 - Title.wav` → `03 - Title.wav.part`.
@@ -379,5 +517,37 @@ mod tests {
         assert_eq!(hours(30.0), "30 min");
         assert_eq!(hours(130.0), "2 h 10 min");
         assert_eq!(part_path(Path::new("d/01 - A.wav")), PathBuf::from("d/01 - A.wav.part"));
+    }
+
+    #[test]
+    fn a_numbered_file_name_gives_the_track_and_title() {
+        assert_eq!(numbered("03 - The Ferry"), (Some(3), "The Ferry".into()));
+        assert_eq!(numbered("kniga"), (None, "kniga".into()));
+        assert_eq!(numbered("Act - One"), (None, "Act - One".into()));
+    }
+
+    #[test]
+    fn encode_turns_a_directory_of_wavs_into_tagged_mp3s() {
+        let d = tempfile::tempdir().unwrap();
+        let book = d.path().join("River");
+        std::fs::create_dir(&book).unwrap();
+        for name in ["01 - One.wav", "02 - Two.wav"] {
+            let mut w = crate::speech::wav::WavWriter::create(&book.join(name), 44_100).unwrap();
+            w.write(&vec![0.1; 44_100]).unwrap();
+            w.finish(44_100).unwrap();
+        }
+        std::fs::write(book.join("notes.txt"), "x").unwrap();
+        encode(&book, None, Some(96), None).unwrap();
+        let mp3 = std::fs::read(book.join("02 - Two.mp3")).unwrap();
+        assert_eq!(&mp3[..3], b"ID3");
+        let u16le = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+        let has = |needle: &[u8]| mp3.windows(needle.len()).any(|w| w == needle);
+        assert!(has(&u16le("Two")) && has(&u16le("2/2")) && has(&u16le("River")));
+        assert!(book.join("01 - One.mp3").is_file());
+        assert!(!book.join("notes.mp3").exists());
+        let out = d.path().join("out");
+        encode(&book.join("01 - One.wav"), Some(&out), None, Some(5)).unwrap();
+        assert!(out.join("01 - One.mp3").is_file());
+        assert!(encode(&book, None, Some(100), None).is_err());
     }
 }

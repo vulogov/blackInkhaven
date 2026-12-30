@@ -1350,6 +1350,9 @@ pub(super) enum Modal {
         voice: String,
         wpm: u16,
         voice_label: String,
+        /// 3.28 VL-K — the engine writes WAV, so Tab can switch the
+        /// path between `.wav` and `.mp3` (encoded in process).
+        mp3_ok: bool,
     },
     /// 1.2.9+ — TTS playback modal.  Opens when
     /// `Ctrl+B S` successfully kicks off speech via

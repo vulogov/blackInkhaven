@@ -14,7 +14,7 @@ downloaded, no external program and no network is needed. The same
 engine turns any TXT or EPUB file into WAV or MP3, one file per
 chapter._
 
-**Status:** proposed 2026-12-28 for 3.28.0 · phases VL-A … VL-K in four strands · decisions D1–D10 **confirmed 2026-12-28 as proposed** · VL-A, VL-B built 2026-12-28 · VL-C, VL-F, VL-E built 2026-12-29 · VL-D built 2026-12-30
+**Status:** proposed 2026-12-28 for 3.28.0 · phases VL-A … VL-K in four strands · decisions D1–D10 **confirmed 2026-12-28 as proposed** · VL-A, VL-B built 2026-12-28 · VL-C, VL-F, VL-E built 2026-12-29 · VL-D built 2026-12-30 · VL-G, VL-J, VL-K built 2026-12-30
 
 ## Spike (28 Dec 2026, outside the repository)
 
@@ -196,6 +196,8 @@ macOS `afinfo` reads all three as valid MPEG Layer III files, 1 ch, 44.1 kHz, wi
 - **Tags.** Each file gets a minimal ID3v2 tag written by Inkhaven: title, album (the book's title), artist (the EPUB author), track number and a comment naming the synthetic voice (D9).
 - **A second pass on its own.** `inkhaven tts encode <in.wav|dir> [-o …] [--bitrate …]` converts existing WAV files, including earlier `convert` output and save-as-audio files.
 - **No `ffmpeg`, no LAME,** and no external encoder on any platform.
+
+**Built 2026-12-30.** `src/speech/mp3.rs`: `Mp3Writer` streams PCM through `rusty_mp3` 1.8 (CBR frames leave the bit-reservoir assembler as they are made, so memory stays flat) after an ID3v2.3 tag written by Inkhaven (UTF-16 text: TIT2, TALB, TPE1, TRCK, COMM, TSSE), and writes the completed Info/Xing frame over the first frame at `finish`. `speech::wav` gained a `LIST INFO` chunk on `convert`'s WAV files and a streaming `Reader` (8/16/24/32-bit PCM and float, mono or stereo) that `tts encode` uses, so tags carry from WAV to MP3. `tts convert --format mp3 [--bitrate | --vbr]`; `tts encode <wav|dir> [-o] [--bitrate | --vbr]`. In the TUI, save-as-audio defaults to `.wav` with the local voice or Piper (it wrote WAV data under an `.aiff` name before) and Tab switches to `.mp3`; `say` keeps AIFF. Checked: MP3s decode to the input length (rusty_mp3's own decoder in the tests; macOS `afinfo` on real chapters).
 
 ## Dependency and cost posture
 - **Crates:** one new, `rusty_mp3` (Apache-2.0, pure Rust, no dependencies). `ort`, `ndarray`, `rodio`, `rayon`, `regex`, `unicode-normalization`, `whatlang` and `encoding_rs` are already in the tree.

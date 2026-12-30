@@ -269,6 +269,8 @@ unicode-normalization = "0.1"
 # `editor.prompt_language_detection_min_chars` of non-whitespace
 # text — whatlang is unreliable on very short inputs.
 whatlang = "0.16"
+# 3.28 VL-K — pure-Rust MP3 encoder (Apache-2.0, no dependencies).
+rusty_mp3 = "1.8"
 # Markdown parsing for the AI pane's rendered output, plus the
 # markdown→Typst translator that runs when the user applies an AI result to
 # a paragraph via r/i/t/b.

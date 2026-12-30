@@ -86,7 +86,8 @@ pub fn run(project: &Path, cmd: TtsCommand) -> Result<()> {
         TtsCommand::Test { phrase, voice, output } => {
             test_phrase(project, &phrase, voice.as_deref(), output.as_deref())
         }
-        TtsCommand::Convert { input, output, lang, voice, format, single, split, split_regex, resume, dry_run, rate } => {
+        TtsCommand::Encode { input, output, bitrate, vbr } => super::tts_convert::encode(&input, output.as_deref(), bitrate, vbr),
+        TtsCommand::Convert { input, output, lang, voice, format, single, split, split_regex, resume, dry_run, rate, bitrate, vbr } => {
             super::tts_convert::run(
                 project,
                 &super::tts_convert::Args {
@@ -101,6 +102,8 @@ pub fn run(project: &Path, cmd: TtsCommand) -> Result<()> {
                     resume,
                     dry_run,
                     rate,
+                    bitrate,
+                    vbr,
                 },
             )
         }

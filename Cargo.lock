@@ -4137,6 +4137,7 @@ dependencies = [
  "rust-stemmers",
  "rust_dynamic",
  "rust_multistackvm",
+ "rusty_mp3",
  "serde",
  "serde-hjson",
  "serde_json",
@@ -8362,6 +8363,12 @@ dependencies = [
  "tempfile",
  "wait-timeout",
 ]
+
+[[package]]
+name = "rusty_mp3"
+version = "1.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ad4bac13cf26ab36a6149efe2534f8e11c947b36334eb295cd6171127712d91"
 
 [[package]]
 name = "rustybuzz"

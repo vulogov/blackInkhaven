@@ -33,7 +33,14 @@ pub fn is_front_matter(title: &str) -> bool {
 
 /// The spine documents of an EPUB, in reading order. A document with no
 /// heading is titled by its position.
-pub fn epub_chapters(path: &Path) -> Result<(String, Vec<Chapter>)> {
+/// An EPUB's title, author (`dc:creator`) and spine documents.
+pub struct Book {
+    pub title: String,
+    pub author: Option<String>,
+    pub chapters: Vec<Chapter>,
+}
+
+pub fn epub_chapters(path: &Path) -> Result<Book> {
     use crate::epub_import::package::EpubArchive;
     let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
     let mut archive = EpubArchive::open(bytes)?;
@@ -48,7 +55,8 @@ pub fn epub_chapters(path: &Path) -> Result<(String, Vec<Chapter>)> {
             .unwrap_or_else(|| format!("Chapter {}", i + 1));
         out.push(Chapter { title, body });
     }
-    Ok((pkg.title, out))
+    let author = pkg.author.clone().map(|a| a.trim().to_string()).filter(|a| !a.is_empty());
+    Ok(Book { title: pkg.title, author, chapters: out })
 }
 
 fn unescape(s: &str) -> String {
@@ -284,7 +292,7 @@ mod tests {
         let x = |b: &str| format!("<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\"><body>{b}</body></html>");
         for (name, body) in [
             ("META-INF/container.xml", r#"<?xml version="1.0"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/c.opf"/></rootfiles></container>"#.to_string()),
-            ("OEBPS/c.opf", r#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>The River</dc:title></metadata><manifest><item id="t" href="t.xhtml" media-type="application/xhtml+xml"/><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="t"/><itemref idref="a"/></spine></package>"#.to_string()),
+            ("OEBPS/c.opf", r#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>The River</dc:title><dc:creator>A. Writer</dc:creator></metadata><manifest><item id="t" href="t.xhtml" media-type="application/xhtml+xml"/><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="t"/><itemref idref="a"/></spine></package>"#.to_string()),
             ("OEBPS/t.xhtml", x("<h1>Contents</h1><p>The Ferry</p>")),
             ("OEBPS/a.xhtml", x(r##"<h1>The Ferry</h1><p>He waited.<a epub:type="noteref" href="#n1">1</a> He paid.</p><aside epub:type="footnote" id="n1"><p>A real ferry.</p></aside>"##)),
         ] {
@@ -292,8 +300,10 @@ mod tests {
             z.write_all(body.as_bytes()).unwrap();
         }
         z.finish().unwrap();
-        let (title, ch) = epub_chapters(&path).unwrap();
+        let book = epub_chapters(&path).unwrap();
+        let (title, ch) = (book.title, book.chapters);
         assert_eq!(title, "The River");
+        assert_eq!(book.author.as_deref(), Some("A. Writer"));
         assert_eq!(ch.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), vec!["Contents", "The Ferry"]);
         assert!(is_front_matter(&ch[0].title));
         let opts = crate::speech::aloud::Options {

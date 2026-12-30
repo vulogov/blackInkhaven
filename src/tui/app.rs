@@ -1643,6 +1643,17 @@ fn strip_leading_typst_heading(body: &str) -> String {
 // above) — one definition shared by the editor's scene-
 // break navigation and the manuscript exporter.
 
+/// 3.28 VL-K — Tab in the save-as-audio picker: `.wav` ↔ `.mp3` (any
+/// other ending gets `.mp3`).
+fn toggle_audio_ext(path: &str) -> String {
+    let p = std::path::Path::new(path.trim());
+    let next = match p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+        Some("mp3") => "wav",
+        _ => "mp3",
+    };
+    p.with_extension(next).to_string_lossy().into_owned()
+}
+
 /// 1.2.9+ — sanitise a paragraph title into a
 /// filesystem-safe slug for the default audio path.
 /// Lowercased, ASCII-alphanumeric kept verbatim, every
@@ -26245,7 +26256,11 @@ impl App {
             .map(|d| d.title.clone())
             .unwrap_or_else(|| "paragraph".to_string());
         let slug = audio_filename_slug(&title);
-        let dest = self.layout.root.join("audio").join(format!("{slug}.aiff"));
+        // `say` writes AIFF; the local voice and Piper write WAV, which
+        // Tab turns into MP3 (3.28 VL-K).
+        let mp3_ok = matches!(self.tts.kind(), crate::tui::tts::EngineKind::Local | crate::tui::tts::EngineKind::Piper);
+        let ext = if mp3_ok { "wav" } else { "aiff" };
+        let dest = self.layout.root.join("audio").join(format!("{slug}.{ext}"));
         let mut input = TextInput::new();
         for c in dest.to_string_lossy().chars() {
             input.insert_char(c);
@@ -26262,9 +26277,11 @@ impl App {
             voice,
             wpm,
             voice_label,
+            mp3_ok,
         };
         self.status = format!(
-            "TTS save: edit path or Enter to confirm · voice={status_label} · Esc cancels",
+            "TTS save: edit path or Enter to confirm{} · voice={status_label} · Esc cancels",
+            if mp3_ok { " · Tab WAV/MP3" } else { "" },
         );
     }
 
@@ -26286,6 +26303,14 @@ impl App {
         voice_label: &str,
     ) {
         let dest = std::path::PathBuf::from(dest_raw.trim());
+        // 3.28 VL-K — an `.mp3` path: the engine writes a WAV beside it,
+        // which is encoded in process and removed.
+        let mp3 = dest.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp3"));
+        if mp3 && !matches!(self.tts.kind(), crate::tui::tts::EngineKind::Local | crate::tui::tts::EngineKind::Piper) {
+            self.status = format!("TTS save: the {} engine cannot write MP3; use .aiff", self.tts.label());
+            return;
+        }
+        let wav_dest = if mp3 { dest.with_extension("mp3.wav.part") } else { dest.clone() };
         // The blocking save dispatches through TtsEngine
         // so the System (`say -o`) and future Piper
         // (`piper > out.wav`) backends share the same
@@ -26296,9 +26321,36 @@ impl App {
             body,
             voice,
             Some(wpm),
-            &dest,
+            &wav_dest,
             std::time::Duration::from_secs(30),
         ) {
+            Ok(_) if mp3 => {
+                let book = self.opened.as_ref().and_then(|d| self.hierarchy.get(d.id)).and_then(|n| {
+                    self.hierarchy
+                        .ancestors(n)
+                        .into_iter()
+                        .find(|a| a.kind == crate::store::node::NodeKind::Book)
+                        .map(|b| b.title.clone())
+                });
+                let tags = crate::speech::mp3::Tags {
+                    title: self.opened.as_ref().map(|d| d.title.clone()),
+                    album: book,
+                    artist: None,
+                    track: None,
+                    comment: (self.tts.kind() == crate::tui::tts::EngineKind::Local)
+                        .then(|| crate::speech::mp3::voice_credit(voice_label)),
+                };
+                let r = crate::speech::mp3::encode_wav(&wav_dest, &dest, crate::speech::mp3::Settings::default(), tags);
+                let _ = std::fs::remove_file(&wav_dest);
+                self.status = match r {
+                    Ok((bytes, _)) => format!(
+                        "TTS save: wrote {} ({} KB MP3 · voice={voice_label})",
+                        dest.display(),
+                        bytes / 1024,
+                    ),
+                    Err(e) => format!("TTS save: MP3: {e}"),
+                };
+            }
             Ok(bytes) => {
                 self.status = format!(
                     "TTS save: wrote {} ({} KB · voice={voice_label})",
@@ -31711,6 +31763,7 @@ impl App {
                     voice,
                     wpm,
                     voice_label,
+                    ..
                 } = taken
                 {
                     let raw = input.as_str().to_string();
@@ -31724,7 +31777,15 @@ impl App {
                 }
                 return Ok(false);
             }
-            if let Modal::TtsSaveAsAudio { input, .. } = &mut self.modal {
+            if let Modal::TtsSaveAsAudio { input, mp3_ok, .. } = &mut self.modal {
+                if matches!(key.code, KeyCode::Tab) {
+                    if *mp3_ok {
+                        let next = toggle_audio_ext(input.as_str());
+                        let n = next.chars().count();
+                        input.set_with_cursor(next, n);
+                    }
+                    return Ok(false);
+                }
                 handle_text_input_key(input, key);
             }
             return Ok(false);
@@ -36241,6 +36302,14 @@ mod tests_audio_slug {
     fn empty_falls_back() {
         assert_eq!(audio_filename_slug(""), "paragraph");
         assert_eq!(audio_filename_slug("___"), "paragraph");
+    }
+
+    #[test]
+    fn tab_switches_the_audio_path_between_wav_and_mp3() {
+        assert_eq!(toggle_audio_ext("/p/audio/walk.wav"), "/p/audio/walk.mp3");
+        assert_eq!(toggle_audio_ext("/p/audio/walk.MP3"), "/p/audio/walk.wav");
+        assert_eq!(toggle_audio_ext("/p/audio/walk.aiff"), "/p/audio/walk.mp3");
+        assert_eq!(toggle_audio_ext("walk"), "walk.mp3");
     }
 }
 

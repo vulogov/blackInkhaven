@@ -3711,7 +3711,7 @@ pub enum TtsCommand {
         /// A preset voice (F1–F5, M1–M5). Default: the voice for the language.
         #[arg(long)]
         voice: Option<String>,
-        /// `wav` (MP3 arrives with VL-K).
+        /// `wav` or `mp3` (encoded in process; no ffmpeg).
         #[arg(long, default_value = "wav")]
         format: String,
         /// EPUB: join every chapter into one file.
@@ -3732,6 +3732,27 @@ pub enum TtsCommand {
         /// Speaking rate in words per minute (default: the model's pace).
         #[arg(long)]
         rate: Option<u16>,
+        /// MP3: constant bitrate in kbps (default 64, plenty for speech).
+        #[arg(long)]
+        bitrate: Option<u32>,
+        /// MP3: variable bitrate, quality 0 (best) to 9 (smallest).
+        #[arg(long)]
+        vbr: Option<u8>,
+    },
+    /// Encode WAV files as MP3 in process (no ffmpeg): one file, or every
+    /// `.wav` in a directory. Tags written by `tts convert` carry over.
+    Encode {
+        /// A `.wav` file or a directory of them.
+        input: PathBuf,
+        /// Output file (one input) or directory. Default: beside the input.
+        #[arg(short = 'o', long, value_name = "PATH")]
+        output: Option<PathBuf>,
+        /// Constant bitrate in kbps (default 64).
+        #[arg(long)]
+        bitrate: Option<u32>,
+        /// Variable bitrate, quality 0 (best) to 9 (smallest).
+        #[arg(long)]
+        vbr: Option<u8>,
     },
     Stress {
         /// Slug path of a book, chapter or paragraph; `.` for all books.

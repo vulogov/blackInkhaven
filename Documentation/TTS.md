@@ -190,7 +190,40 @@ inkhaven tts convert river.epub --dry-run       # chapters, languages, length
   next. The progress line shows the chapter, the sentence and the time left.
   One WAV holds at most about 13 hours; split longer books.
 - **The summary** names the synthetic voice ("Supertonic 3, voice M1").
-- MP3 (`--format mp3`) arrives with VL-K.
+- **Tags.** Each WAV carries a `LIST INFO` chunk: the chapter title, the
+  book title, the EPUB author, the track number and the voice credit.
+
+## MP3 (3.28 VL-K)
+
+MP3 is encoded in process by `rusty_mp3` (pure Rust, Apache-2.0): no
+`ffmpeg`, no LAME, nothing to install, the same on every platform.
+
+```sh
+inkhaven tts convert river.epub --format mp3             # river/01 - The Ferry.mp3, …
+inkhaven tts convert river.epub --format mp3 --vbr 4     # variable bitrate
+inkhaven tts encode river/                               # every .wav in it → .mp3
+inkhaven tts encode audio/walk.wav -o walk.mp3 --bitrate 96
+```
+
+- **Quality.** 64 kbps mono CBR by default, plenty for one voice (about
+  29 MB an hour). `--bitrate <kbps>` (32 … 320) or `--vbr <0-9>` (0 best,
+  9 smallest) changes it.
+- **Streaming.** Frames go to disk as the encoder releases them, so a long
+  chapter keeps memory flat; the Info frame at the start is completed when
+  the file is done, so players show the exact length and can seek. `--resume`
+  and `--single` work as for WAV.
+- **Tags.** Each MP3 starts with an ID3v2.3 tag: title (the chapter, or the
+  book in `--single`), album (the book), artist (the EPUB author), track
+  (`3/12`) and a comment naming the synthetic voice ("Supertonic 3, voice
+  M1 — synthetic speech").
+- **`tts encode`** converts WAV files you already have: `convert` output,
+  save-as-audio files or any 8/16/24/32-bit or float WAV, mono or stereo, at
+  an MP3 sample rate (44.1 or 48 kHz and the lower MPEG rates). The WAV's
+  own tags carry over; otherwise `03 - Title.wav` gives the title and track
+  and a directory gives the album. The WAV files are kept.
+- **In the editor.** `Ctrl+B Shift+R` (save paragraph as audio) offers a
+  `.wav` path with the local voice; Tab switches it to `.mp3` and back. The
+  MP3 is tagged with the paragraph and book titles and the voice credit.
 
 ## Licence
 

@@ -10,6 +10,7 @@
 pub mod aloud;
 pub mod install;
 pub mod model;
+pub mod mp3;
 pub mod noise;
 pub mod normalise;
 pub mod numbers;

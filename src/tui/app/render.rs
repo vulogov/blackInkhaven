@@ -930,7 +930,7 @@ impl super::App {
                 ];
                 (header, Color::Green, body)
             }
-            Modal::TtsSaveAsAudio { input, voice_label, .. } => {
+            Modal::TtsSaveAsAudio { input, voice_label, mp3_ok, .. } => {
                 let prompt = format!(
                     " Path: {}",
                     input.render_with_cursor_fit('│', fit_w.saturating_sub(7)),
@@ -944,7 +944,11 @@ impl super::App {
                         Style::default().add_modifier(Modifier::DIM),
                     )),
                     Line::from(Span::styled(
-                        " Enter writes; Esc cancels. Parent dir is created if missing.",
+                        if *mp3_ok {
+                            " Enter writes; Tab switches WAV / MP3; Esc cancels. Parent dir is created if missing."
+                        } else {
+                            " Enter writes; Esc cancels. Parent dir is created if missing."
+                        },
                         Style::default().add_modifier(Modifier::DIM),
                     )),
                 ];
