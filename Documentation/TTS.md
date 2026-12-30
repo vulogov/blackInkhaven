@@ -99,7 +99,12 @@ pause, fallback language); see [CONFIGURATION.md](CONFIGURATION.md).
   4. the Russian stress dictionary (RUAccent, about 3.2 million word forms,
      installed with the model) gives the stress. A homograph (за́мок /
      замо́к) gets the dictionary's usual reading, except after в / на, where a
-     word ending in -у / -ю takes the final stress (в году́, в лесу́);
+     word ending in -у / -ю takes the final stress (в году́, в лесу́), and
+     after a genitive preposition (у, до, из, без, для, около, …), where a
+     word ending in -и / -ы takes the genitive singular (у реки́, без воды́)
+     and a noun with no ending its genitive plural (у воро́т, not во́рот),
+     as it does right after the noun that ends a prepositional phrase (на
+     берегу́ реки́);
   5. a word the dictionary does not know (an invented name) is left to the
      model.
 
@@ -109,6 +114,18 @@ pause, fallback language); see [CONFIGURATION.md](CONFIGURATION.md).
   all of them). Fix a word by writing the mark into the prose (`за́мок`);
   `inkhaven tts test` prints the marked text it speaks. Switch the pass off
   with `editor.tts.local.russian_stress: false`.
+- **Russian as it is said** (3.28 VL-E). Even with the stress marked, the
+  model gives every Russian letter its full value: unstressed е and я come
+  out as "дье-вья-тсот", and the soft т of пятьдесят stays hard. After the
+  marks, number words (cardinal and ordinal, written or spelled from
+  digits) are rewritten closer to the pronunciation: an unstressed е
+  or я after a consonant, outside the last syllable, becomes и, ть before д
+  is read as д and ть before с as т (девятьсо́т → дивитсо́т, пятьдеся́т →
+  пидися́т, четвёртом → читвёртом). Words with no known stress, and the last
+  syllable of every word, are left as written; so is ordinary prose, which
+  sounded more foreign rewritten. `inkhaven tts test` prints
+  the rewritten text. Switch it off with
+  `editor.tts.local.russian_phonetic: false`.
 - Numbers after a genitive preposition decline: `около 21 %` → около
   двадцати одного процента, `до 5 человек` → до пяти человек.
 - **The Inner Poet** uses the same dictionary when it is installed, so

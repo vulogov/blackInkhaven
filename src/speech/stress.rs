@@ -29,11 +29,13 @@ pub const ACCENTS: &str = "stress/ru/accents.json.gz";
 pub const YO_WORDS: &str = "stress/ru/yo_words.json.gz";
 pub const HOMOGRAPHS: &str = "stress/ru/omographs.json.gz";
 
-const MAGIC: &[u8; 8] = b"INKSTRS1";
+/// Version 3: the homograph value packs the locative and genitive readings.
+const MAGIC: &[u8; 8] = b"INKSTRS3";
 const BLOCK: usize = 16;
 const ACUTE: char = '\u{301}';
-/// A homograph without a locative reading.
-const NO_LOCATIVE: u8 = u8::MAX;
+/// A homograph's value byte: the locative reading's vowel index in the low
+/// nibble, the genitive singular's in the high nibble; [`NONE`] for none.
+const NONE: u8 = 0x0F;
 const GRAVE: char = '\u{300}';
 
 fn is_vowel(c: char) -> bool {
@@ -212,17 +214,26 @@ pub fn compile(dir: &Path) -> Result<u32, String> {
     let mut homographs = Vec::new();
     for_each_entry(&dir.join(HOMOGRAPHS), |k, v| {
         let Some(key) = usable_key(&k) else { return };
-        // The value: the reading stressed on a final -у / -ю, the locative
-        // after в / на (в году́, в лесу́), or NO_LOCATIVE.
+        // The reading stressed on the final vowel: after в / на it is the
+        // locative of a word in -у / -ю (в году́, в лесу́); after a genitive
+        // preposition, the genitive singular of a word in -и / -ы (у реки́,
+        // без воды́), where the other reading is the plural (ре́ки), and the
+        // genitive plural of a noun with no ending (у воро́т, not во́рот).
         let vowels = k.chars().filter(|c| is_vowel(*c)).count();
-        let ends_u = k.ends_with('у') || k.ends_with('ю');
-        let locative = v
+        let last = k.chars().last().unwrap_or(' ');
+        let final_stress = v
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|r| r.as_str().and_then(stressed_vowel))
-            .find(|i| ends_u && usize::from(*i) + 1 == vowels);
-        homographs.push((key, locative.unwrap_or(NO_LOCATIVE)));
+            .find(|i| usize::from(*i) + 1 == vowels && *i < NONE);
+        let (locative, genitive) = match (final_stress, last) {
+            (Some(i), 'у' | 'ю') => (i, NONE),
+            (Some(i), 'и' | 'ы') => (NONE, i),
+            (Some(i), c) if zero_ending_noun(&k, c) => (NONE, i),
+            _ => (NONE, NONE),
+        };
+        homographs.push((key, genitive << 4 | locative));
     })?;
     let n = accents.len() as u32;
     let mut out = MAGIC.to_vec();
@@ -294,7 +305,8 @@ impl Stress {
             Some(t) => sources_present(dir)
                 && [ACCENTS, YO_WORDS, HOMOGRAPHS].iter().any(|p| mtime(dir.join(p)).is_some_and(|s| s > t)),
         };
-        if stale {
+        let older_format = || std::fs::read(&compiled).map(|b| b.get(..8) != Some(MAGIC.as_slice())).unwrap_or(true);
+        if stale || (sources_present(dir) && older_format()) {
             compile(dir)?;
         }
         let buf = std::fs::read(&compiled).map_err(|e| format!("{}: {e}", compiled.display()))?;
@@ -327,7 +339,12 @@ impl Stress {
 
     /// The locative reading of a homograph (в году́), if it has one.
     fn locative(&self, lower: &str) -> Option<u8> {
-        self.homographs.get(&self.buf, lower.as_bytes()).filter(|v| *v != NO_LOCATIVE)
+        self.homographs.get(&self.buf, lower.as_bytes()).map(|v| v & 0x0F).filter(|v| *v != NONE)
+    }
+
+    /// The genitive singular reading of a homograph (у реки́), if it has one.
+    fn genitive(&self, lower: &str) -> Option<u8> {
+        self.homographs.get(&self.buf, lower.as_bytes()).map(|v| v >> 4).filter(|v| *v != NONE)
     }
 
     fn yo_position(&self, lower: &str) -> Option<usize> {
@@ -339,11 +356,16 @@ impl Stress {
         let mut m = Marked { text: String::with_capacity(text.len() + text.len() / 8), ..Default::default() };
         let chars: Vec<char> = text.chars().collect();
         let mut locative = false;
+        let mut genitive = false;
+        // Inside a prepositional phrase, before its head noun.
+        let mut phrase = false;
         let mut i = 0;
         while i < chars.len() {
             if !is_cyrillic(chars[i]) {
                 if !chars[i].is_whitespace() {
                     locative = false;
+                    genitive = false;
+                    phrase = false;
                 }
                 m.text.push(chars[i]);
                 i += 1;
@@ -360,8 +382,10 @@ impl Stress {
             }
             let word: String = chars[i..j].iter().collect();
             let lower = word.to_lowercase();
-            let (marked, outcome) = match self.locative(&lower) {
-                Some(v) if locative && !word.contains(ACUTE) => (insert_mark(&word, v), Outcome::Known),
+            let authored = word.contains(ACUTE) || word.contains(GRAVE);
+            let (marked, outcome) = match (self.locative(&lower), self.genitive(&lower)) {
+                (Some(v), _) if locative && !authored => (insert_mark(&word, v), Outcome::Known),
+                (_, Some(v)) if genitive && !authored => (insert_mark(&word, v), Outcome::Known),
                 _ => self.mark_word(&word),
             };
             // в / на open a locative phrase; it runs on through number words
@@ -369,6 +393,16 @@ impl Stress {
             // восемьдесят четвёртом году́).
             locative = matches!(lower.as_str(), "в" | "во" | "на")
                 || (locative && (is_number_word(&lower) || PREPOSITIONAL_ENDINGS.iter().any(|e| lower.ends_with(e))));
+            // A genitive preposition, through feminine adjective endings
+            // (у широкой реки́).
+            // The noun that ends a prepositional phrase is often followed by
+            // a genitive (на берегу́ реки́, у края воды́).
+            let modifier = is_number_word(&lower) || ADJECTIVE_ENDINGS.iter().any(|e| lower.ends_with(e));
+            let preposition = ANY_PREPOSITIONS.contains(&lower.as_str()) || GENITIVE_PREPOSITIONS.contains(&lower.as_str());
+            genitive = GENITIVE_PREPOSITIONS.contains(&lower.as_str())
+                || (genitive && GENITIVE_FEMININE_ENDINGS.iter().any(|e| lower.ends_with(e)))
+                || (phrase && !preposition && !modifier);
+            phrase = preposition || (phrase && modifier);
             match outcome {
                 Outcome::Unknown => m.unknown.push(word.to_lowercase()),
                 Outcome::Homograph => m.homographs.push(word.to_lowercase()),
@@ -386,7 +420,8 @@ impl Stress {
             return (word.to_string(), Outcome::Author);
         }
         let vowels = word.chars().filter(|c| is_vowel(*c)).count();
-        if vowels <= 1 {
+        // Compound prepositions lean on the next word and carry no stress.
+        if vowels <= 1 || matches!(word.to_lowercase().as_str(), "из-за" | "из-под" | "по-над") {
             return (word.to_string(), Outcome::Single);
         }
         let lower = word.to_lowercase();
@@ -436,6 +471,37 @@ impl Stress {
 }
 
 const PREPOSITIONAL_ENDINGS: &[&str] = &["ом", "ем", "ём", "ой", "ей", "ых", "их"];
+
+/// Prepositions that take only the genitive. Comparatives (больше, более)
+/// and с (also instrumental) are left out.
+const GENITIVE_PREPOSITIONS: &[&str] = &[
+    "у", "до", "от", "ото", "из", "изо", "без", "безо", "для", "около", "после", "кроме", "вокруг",
+    "против", "среди", "возле", "вместо", "мимо", "вдоль", "внутри", "напротив", "ради", "из-за",
+    "из-под", "посреди", "близ", "насчёт", "вроде",
+];
+/// Genitive adjective endings, through which a genitive phrase runs on
+/// (у широкой реки́, у старых воро́т).
+const GENITIVE_FEMININE_ENDINGS: &[&str] = &["ой", "ей", "ых", "их"];
+/// A word that, after a genitive preposition, can only be a genitive plural
+/// with no ending (воро́т, доро́г): it ends in a hard consonant and not like
+/// an adjective or a dative / locative plural.
+fn zero_ending_noun(word: &str, last: char) -> bool {
+    !is_vowel(last)
+        && !matches!(last, 'й' | 'ь' | 'ъ')
+        && !ADJECTIVE_ENDINGS.iter().chain(["ам", "ям", "ах", "ях"].iter()).any(|e| word.ends_with(e))
+}
+
+/// Prepositions with other cases, which also open a phrase.
+const ANY_PREPOSITIONS: &[&str] = &[
+    "в", "во", "на", "с", "со", "к", "ко", "по", "о", "об", "обо", "за", "под", "подо", "над", "надо",
+    "перед", "передо", "при", "через", "про", "сквозь", "между",
+];
+/// Endings of adjectives, participles and pronouns, which come before the
+/// head noun of a phrase.
+const ADJECTIVE_ENDINGS: &[&str] = &[
+    "ый", "ий", "ой", "ая", "яя", "ое", "ее", "ые", "ие", "ого", "его", "ому", "ему", "ым", "им", "ом",
+    "ем", "ую", "юю", "ых", "их", "ыми", "ими", "ей",
+];
 
 /// A Russian cardinal number word (as `numbers` spells them).
 fn is_number_word(w: &str) -> bool {
@@ -580,6 +646,9 @@ mod tests {
             ("по-моему", "по-м+оему"),
             ("около", "+около"),
             ("году", "г+оду"),
+            ("реки", "р+еки"),
+            ("ворот", "в+орот"),
+            ("старших", "ст+арших"),
             ("аав", "аав"),
         ];
         // Enough words for several blocks.
@@ -590,7 +659,7 @@ mod tests {
         let accents = serde_json::to_string(&all.into_iter().collect::<std::collections::BTreeMap<_, _>>()).unwrap();
         gz_json(&d.path().join(ACCENTS), &accents);
         gz_json(&d.path().join(YO_WORDS), r#"{"четвертом": "четвёртом", "еще": "ещё"}"#);
-        gz_json(&d.path().join(HOMOGRAPHS), r#"{"замок": ["з+амок", "зам+ок"], "году": ["г+оду", "год+у"]}"#);
+        gz_json(&d.path().join(HOMOGRAPHS), r#"{"замок": ["з+амок", "зам+ок"], "году": ["г+оду", "год+у"], "реки": ["р+еки", "рек+и"], "ворот": ["в+орот", "вор+от"], "старших": ["ст+арших", "старш+их"]}"#);
         let s = Stress::load(d.path()).unwrap().unwrap();
         (d, s)
     }
@@ -599,7 +668,7 @@ mod tests {
     fn compiles_and_looks_up_every_word() {
         let (d, s) = fixture();
         assert!(d.path().join(COMPILED).is_file());
-        assert_eq!(s.len(), 109, "the entry without a `+` is skipped");
+        assert_eq!(s.len(), 112, "the entry without a `+` is skipped");
         assert_eq!(s.lookup("река"), Some(1));
         assert_eq!(s.lookup("около"), Some(0));
         assert_eq!(s.lookup("слово042а"), Some(0));
@@ -632,6 +701,33 @@ mod tests {
         // Through number words and adjective endings.
         assert_eq!(s.mark("в девятьсот четвертом году").text, "в девятьсо́т четвёртом году́");
         assert_eq!(s.mark("в реке году").text, "в реке го́ду");
+    }
+
+    #[test]
+    fn a_homograph_after_a_genitive_preposition_takes_its_genitive_reading() {
+        let (_d, s) = fixture();
+        assert_eq!(s.mark("у реки, из-за реки, реки текли").text, "у реки́, из-за реки́, ре́ки текли");
+        assert_eq!(s.mark("у широкой реки").text, "у широкой реки́");
+        assert_eq!(s.mark("у, реки").text, "у, ре́ки");
+        assert_eq!(s.mark("у ре́ки").text, "у ре́ки", "an author's mark wins");
+        // After the noun that ends a prepositional phrase.
+        assert_eq!(s.mark("на берегу реки, на старом берегу реки").text, "на берегу реки́, на старом берегу реки́");
+        assert_eq!(s.mark("на старом реки").text, "на старом ре́ки", "no head noun yet");
+        // A genitive plural with no ending; not an adjective.
+        assert_eq!(s.mark("у ворот, у старых ворот, ворот рубашки").text, "у воро́т, у старых воро́т, во́рот рубашки");
+        assert_eq!(s.mark("у старших").text, "у ста́рших");
+        assert_eq!(s.mark("Из-за реки").text, "Из-за реки́", "a compound preposition is unstressed");
+    }
+
+    #[test]
+    fn an_older_compiled_file_is_rebuilt() {
+        let (d, _s) = fixture();
+        let path = d.path().join(COMPILED);
+        let mut buf = std::fs::read(&path).unwrap();
+        buf[..8].copy_from_slice(b"INKSTRS2");
+        std::fs::write(&path, &buf).unwrap();
+        let s = Stress::load(d.path()).unwrap().unwrap();
+        assert_eq!(s.mark("у реки").text, "у реки́");
     }
 
     #[test]

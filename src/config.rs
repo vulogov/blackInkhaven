@@ -3128,6 +3128,10 @@ pub struct LocalTtsConfig {
     /// 3.28 VL-E — mark Russian stress from the installed dictionary before
     /// synthesis (default `true`). The marks never reach the manuscript.
     pub russian_stress: bool,
+    /// 3.28 VL-E — write marked Russian as it is said before synthesis
+    /// (unstressed е / я → и, пятьдесят → пидисят; default `true`). Needs
+    /// `russian_stress`.
+    pub russian_phonetic: bool,
     /// 3.28 VL-D — the voice per language (`{ ru: "M1", de: "F2" }`), used
     /// when `editor.tts.voice` is not a preset. Unlisted languages use the
     /// built-in choice: M1 for Russian, F1 for the rest.
@@ -3147,6 +3151,7 @@ impl Default for LocalTtsConfig {
             pause_secs: 0.3,
             fallback_language: "en".into(),
             russian_stress: true,
+            russian_phonetic: true,
             voices: std::collections::BTreeMap::new(),
             book_voices: std::collections::BTreeMap::new(),
         }

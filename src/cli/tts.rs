@@ -742,7 +742,9 @@ fn test_phrase(
         let voice = crate::speech::voice_for(&explicit, &base, &cfg.editor.tts.local.voices);
         for (lang, part) in parts {
             let part = match (&dict, lang.as_str()) {
-                (Some(d), "ru") => d.mark(&part).text,
+                (Some(d), "ru") => {
+                    crate::speech::phonetic::prepare_ru(d, &part, cfg.editor.tts.local.russian_phonetic)
+                }
                 _ => part,
             };
             println!("  [{lang} · {voice}] {:?}", part.trim());

@@ -1799,6 +1799,7 @@ the new neural Piper backend.
         pause_secs: 0.3
         fallback_language: "en"
         russian_stress: true
+        russian_phonetic: true
         voices: { ru: "M1" }        // per language, when `voice` is not a preset
         book_voices: {}             // { "<book slug>": "M3" }
       }
@@ -1832,6 +1833,7 @@ Per-field reference:
 | `local.voices` | map | `{}` | 3.28+. Voice per language (`{ ru: "M1", de: "F2" }`) when `voice` is not a preset name. Unlisted languages: M1 for Russian, F1 for the rest. |
 | `local.book_voices` | map | `{}` | 3.28+. A book's own voice, by book slug (`{ "the-salt-road": "M3" }`); wins over `voice` for that book's paragraphs. |
 | `local.russian_stress` | bool | `true` | 3.28+. Add Russian stress marks from the dictionary installed with the model before synthesis (see [TTS.md](TTS.md)). The marks never reach the manuscript. |
+| `local.russian_phonetic` | bool | `true` | 3.28+. After the stress marks, write Russian number words as they are said for the model: unstressed е / я → и, ть before д → д (девятьсо́т → дивитсо́т, пятьдеся́т → пидися́т). Needs `local.russian_stress`. |
 | `citations` | string | `"spoken"` | 3.28+. How `@key` citations are read aloud: `spoken` reads the in-text form of the project's citation style ("Hale 2021, page 3"); `silent` leaves them out. A key the Sources book does not know, and a numeric citation such as `[2]`, are always left out. |
 
 See [TTS.md](TTS.md) for the built-in voice (3.28+: `inkhaven tts model install`, licence) and [Tutorial 56](Tutorials/56-tts-piper.md) for the

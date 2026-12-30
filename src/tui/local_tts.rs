@@ -542,7 +542,7 @@ fn for_model<'a>(dir: &Path, cfg: &LocalTtsConfig, text: &'a str, lang: &str) ->
         return std::borrow::Cow::Borrowed(text);
     }
     match speech::stress::shared(dir) {
-        Some(s) => std::borrow::Cow::Owned(s.mark(text).text),
+        Some(s) => std::borrow::Cow::Owned(speech::phonetic::prepare_ru(&s, text, cfg.russian_phonetic)),
         None => std::borrow::Cow::Borrowed(text),
     }
 }
