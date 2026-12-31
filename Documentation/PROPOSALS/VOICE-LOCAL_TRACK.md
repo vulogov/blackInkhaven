@@ -14,7 +14,7 @@ downloaded, no external program and no network is needed. The same
 engine turns any TXT or EPUB file into WAV or MP3, one file per
 chapter._
 
-**Status:** proposed 2026-12-28 for 3.28.0 · phases VL-A … VL-K in four strands · decisions D1–D10 **confirmed 2026-12-28 as proposed** · VL-A, VL-B built 2026-12-28 · VL-C, VL-F, VL-E built 2026-12-29 · VL-D built 2026-12-30 · VL-G, VL-J, VL-K, VL-H built 2026-12-30
+**Status:** proposed 2026-12-28 for 3.28.0 · phases VL-A … VL-K in four strands · decisions D1–D10 **confirmed 2026-12-28 as proposed** · VL-A, VL-B built 2026-12-28 · VL-C, VL-F, VL-E built 2026-12-29 · VL-D built 2026-12-30 · VL-G, VL-J, VL-K, VL-H built 2026-12-30 · VL-I built 2026-12-31 — track complete
 
 ## Spike (28 Dec 2026, outside the repository)
 
@@ -178,6 +178,8 @@ macOS `afinfo` reads all three as valid MPEG Layer III files, 1 ch, 44.1 kHz, wi
   - its commands still work, with a notice;
   - its code and the external player commands are removed in 3.29.
 - **`inkhaven audiobook` is unchanged** in this track (D7).
+
+**Built 2026-12-31.** `TtsEngine::resolve`: `auto` (and an unknown value) is `Local` when the model is installed, else `System`; the pre-3.28 chain (`resolve_legacy`) is gone, so a working Piper binary no longer pulls `auto` to Piper. Only `engine: "piper"` reaches it. `tui::tts::deprecation_notice` speaks for an explicit `piper`, and for a Piper voice id (`en_US-lessac-medium`) left in `editor.tts.voice` under `auto`, which would otherwise silently become a `say` voice name: the editor opens with the notice on the status line, and `tts engine`, `tts test` and `audiobook` print it. `tts binary|voice|catalog` print `PIPER_DEPRECATED` on stderr and otherwise work as before. `tts engine` looks for the Piper binary only when the engine is `piper`. The audiobook pipeline is untouched; it resolves the engine like every other surface. Removal in 3.29: `src/tui/piper/`, the Piper keys of `editor.tts`, the three CLI groups, the `Ctrl+B Shift+V` Piper catalog view and `select_play_command`.
 
 ### Strand 4 — Files to speech
 

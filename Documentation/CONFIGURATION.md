@@ -1813,7 +1813,7 @@ Per-field reference:
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `engine`              | string  | `"auto"` | Backend selector: `"auto"` (3.28+) prefers the in-process `"local"` voice when its model is installed, then Piper, then System; `"local"` forces the in-process Supertonic 3 voice (Disabled with the install command when the model is missing); `"piper"` forces Piper (errors if unresolvable); `"system"` forces the 1.2.9 macOS `say` backend. |
+| `engine`              | string  | `"auto"` | Backend selector: `"auto"` (3.28+) prefers the in-process `"local"` voice when its model is installed, then System (3.28 VL-I: Piper is no longer in the chain); `"local"` forces the in-process Supertonic 3 voice (Disabled with the install command when the model is missing); `"piper"` forces Piper (errors if unresolvable; **deprecated in 3.28, removed in 3.29** — every Piper key in this table goes with it); `"system"` forces the 1.2.9 macOS `say` backend. |
 | `voices_dir`          | string  | `".inkhaven/voices"` | Directory for the Piper voice cache + catalog snapshot, resolved relative to the project root via `crate::path_safety::resolve_within_str`.  Absolute paths + `..` traversal are rejected at startup. |
 | `auto_download`       | bool    | `true`   | When `true`, missing voices are streamed from `catalog_url` on first use.  When `false`, missing voices produce a clear "voice X is not downloaded; run `inkhaven tts voice download X`" error. |
 | `catalog_url`         | string  | Hugging Face piper-voices `voices.json` | Voice catalog URL.  Override only if you maintain a private / mirrored catalog with the same JSON shape. |

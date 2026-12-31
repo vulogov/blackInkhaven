@@ -39,8 +39,16 @@ inkhaven tts model remove         # delete the model's files (nothing else)
 ## Use
 
 `editor.tts.engine: "auto"` (the default) uses the built-in voice when the
-model is installed, then Piper, then the macOS system voice. `"local"` forces
-it. Settings live under `editor.tts.local` (threads, idle unload, steps,
+model is installed, then the macOS system voice. `"local"` forces it.
+
+**Piper is deprecated** (3.28 VL-I). `auto` no longer tries it, even when a
+Piper binary is installed. `engine: "piper"` and the `inkhaven tts binary`,
+`tts voice` and `tts catalog` commands still work, with a notice. A Piper
+voice id left in `editor.tts.voice` (`en_US-lessac-medium`) under `auto` gets
+a notice too, in the editor's status line and in `tts engine`. Piper's code,
+its settings (`binary_path`, `voices_dir`, `catalog_url`, `play_command`, …)
+and the external player commands (`afplay`, `paplay`, `aplay`, PowerShell)
+are removed in 3.29. `inkhaven audiobook` is unchanged in 3.28. Settings live under `editor.tts.local` (threads, idle unload, steps,
 pause, fallback language); see [CONFIGURATION.md](CONFIGURATION.md).
 
 - **Language** (3.28 VL-D). A paragraph is read in the book's language

@@ -69,6 +69,9 @@ pub fn run(
         .clone();
 
     // ── resolve TTS engine ────────────────────────────
+    if let Some(n) = crate::tui::tts::deprecation_notice(&cfg.editor.tts) {
+        eprintln!("audiobook: note: {n}");
+    }
     let mut engine =
         crate::tui::tts::TtsEngine::resolve(&cfg.editor.tts, &layout.root);
     engine

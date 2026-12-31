@@ -4117,10 +4117,10 @@ impl App {
         let canon_ground_ai = cfg.canon.ground_ai;
         // Resolve the TTS engine before the struct
         // literal moves `cfg` + `layout` into the App.
-        // T.1: "auto" falls through to System on every
-        // host because the Piper stub always errors.
+        // 3.28 VL-I: "auto" is the local voice, then the system voice.
         let tts =
             super::tts::TtsEngine::resolve(&cfg.editor.tts, &layout.root);
+        let tts_notice = super::tts::deprecation_notice(&cfg.editor.tts);
         // WORLD-4 — the debounced fact-checker is on when the project has a world.
         let world_hjson_exists = layout.root.join("world.hjson").exists();
         // 1.8.23 — open the shared inner_poet.db handle once (before `store` is
@@ -4306,9 +4306,12 @@ impl App {
             tree_filter: TextInput::new(),
             tree_filter_editing: false,
             output_query_input: TextInput::new(),
-            status: String::from(
-                "Tab=panes · Enter=open · Ctrl+S=save · Ctrl+B then B/C/S/P add · D delete · ↑/↓ reorder · Ctrl+Q quit",
-            ),
+            status: match tts_notice {
+                Some(n) => format!("TTS: {n}"),
+                None => String::from(
+                    "Tab=panes · Enter=open · Ctrl+S=save · Ctrl+B then B/C/S/P add · D delete · ↑/↓ reorder · Ctrl+Q quit",
+                ),
+            },
             show_results_overlay: false,
             results: Vec::new(),
             results_cursor: 0,

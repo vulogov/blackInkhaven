@@ -40,8 +40,10 @@
 //!     (the resulting engine errors at `is_ready` time).
 //!   * `"piper"` — always Piper(PiperEngine); the
 //!     constructor's error propagates through `is_ready`.
+//!     Deprecated in 3.28 (VL-I), removed in 3.29.
 //!   * `"auto"` (default) — local when the model is
-//!     installed, else Piper, else System.
+//!     installed, else System (3.28 VL-I, D5: Piper is no
+//!     longer part of the chain).
 //!
 //! A disabled config (`tts.enabled = false`) collapses
 //! every variant to `Disabled` so all the speak paths
@@ -54,6 +56,44 @@ use crate::config::TtsConfig;
 use super::local_tts::LocalEngine;
 use super::piper::PiperEngine;
 use super::say::Say;
+
+/// 3.28 VL-I — the Piper notice, shown wherever Piper is still reached.
+pub(crate) const PIPER_DEPRECATED: &str = "Piper is deprecated in 3.28 and will be removed in 3.29; \
+install the built-in voice (`inkhaven tts model install`) and set editor.tts.engine to \"auto\" or \"local\"";
+
+/// True for a Piper voice id (`en_US-lessac-medium`): a locale with an
+/// underscore, then a name and a quality joined by hyphens.
+pub(crate) fn looks_like_piper_voice(voice: &str) -> bool {
+    let mut parts = voice.trim().split('-');
+    let locale = parts.next().unwrap_or("");
+    let rest: Vec<&str> = parts.collect();
+    rest.len() >= 2
+        && rest.iter().all(|p| !p.is_empty())
+        && locale.len() == 5
+        && locale.as_bytes()[2] == b'_'
+        && locale[..2].chars().all(|c| c.is_ascii_lowercase())
+        && locale[3..].chars().all(|c| c.is_ascii_uppercase())
+}
+
+/// 3.28 VL-I — what to tell the author about Piper for this config, if
+/// anything: an explicit `engine: "piper"`, or a Piper voice id left in
+/// `editor.tts.voice` that `auto` no longer reaches.
+pub(crate) fn deprecation_notice(cfg: &TtsConfig) -> Option<String> {
+    if !cfg.enabled {
+        return None;
+    }
+    let engine = cfg.engine.trim().to_ascii_lowercase();
+    match engine.as_str() {
+        "piper" => Some(PIPER_DEPRECATED.to_string()),
+        "system" | "local" => None,
+        _ if looks_like_piper_voice(&cfg.voice) => Some(format!(
+            "editor.tts.voice = {:?} is a Piper voice, and `auto` no longer uses Piper (3.28); \
+             install the built-in voice (`inkhaven tts model install`) or pick a system voice",
+            cfg.voice.trim()
+        )),
+        _ => None,
+    }
+}
 
 /// Identifies which backend the engine is using.  Used by
 /// the diagnostic status-bar chip + the engine-status CLI.
@@ -83,7 +123,7 @@ pub(crate) enum TtsEngine {
     /// 3.28 VL-A — Supertonic 3 in process.
     Local(LocalEngine),
     System(Say),
-    #[allow(dead_code)] // T.5 will wire synthesis through this
+    /// Deprecated in 3.28 (VL-I): only an explicit `engine: "piper"`.
     Piper(PiperEngine),
     /// Either `tts.enabled = false` or no backend
     /// resolved.  Carries a diagnostic string for the
@@ -121,28 +161,13 @@ impl TtsEngine {
                 Ok(piper) => Self::Piper(piper),
                 Err(reason) => Self::Disabled(reason.to_user_message()),
             },
-            // "auto" + anything unknown (with a warning logged elsewhere)
+            // "auto" + anything unknown (with a warning logged elsewhere).
+            // 3.28 VL-I (D5): the local voice, then the macOS voice. On
+            // other hosts that `Say` reports unready at `is_ready()`.
             _ => match LocalEngine::new(cfg) {
                 Ok(local) => Self::Local(local),
-                Err(_) => Self::resolve_legacy(cfg, project_root),
+                Err(_) => Self::System(Say::default()),
             },
-        }
-    }
-
-    /// The pre-3.28 `auto` chain: Piper, then the macOS voice.
-    fn resolve_legacy(cfg: &TtsConfig, project_root: &Path) -> Self {
-        {
-            match PiperEngine::new(cfg, project_root) {
-                Ok(piper) => Self::Piper(piper),
-                Err(_piper_err) => {
-                    // Piper unavailable — fall through to
-                    // the 1.2.9 macOS backend.  On non-
-                    // macOS hosts this `Say` will report
-                    // unready at `is_ready()` time, which
-                    // is the right outcome.
-                    Self::System(Say::default())
-                }
-            }
         }
     }
 
@@ -368,11 +393,8 @@ mod tests {
 
     #[test]
     fn auto_falls_through_to_system_when_piper_unresolvable() {
-        // T.5+: "auto" tries Piper first; falls back to
-        // System when Piper construction errors (binary
-        // missing in this test harness).  cfg_with()
-        // points binary_path at a guaranteed-absent
-        // path so this test is host-independent.
+        // 3.28 VL-I: "auto" without the local model is the
+        // macOS voice; Piper is not tried.
         let cfg = cfg_with("auto", true);
         let eng = TtsEngine::resolve(&cfg, std::env::temp_dir().as_path());
         assert_eq!(eng.kind(), EngineKind::System);
@@ -401,15 +423,11 @@ mod tests {
         );
     }
 
-    /// New T.5 invariant: when Piper IS resolvable
-    /// (binary_path points at an executable file), the
-    /// auto + piper resolvers both produce a Piper
-    /// variant.  Exercised on Unix only because we
-    /// rely on chmod +x; Windows test would need a
-    /// .exe with the right ACL.
+    /// 3.28 VL-I — a working Piper binary no longer pulls `auto` to Piper;
+    /// only an explicit `engine: "piper"` reaches it. Unix only (chmod +x).
     #[cfg(unix)]
     #[test]
-    fn auto_resolves_to_piper_when_binary_present() {
+    fn auto_skips_piper_even_when_the_binary_is_present() {
         let bin_dir = tempfile::tempdir().unwrap();
         let bin = bin_dir.path().join("piper");
         std::fs::write(&bin, b"#!/bin/sh\nexit 0\n").unwrap();
@@ -425,7 +443,30 @@ mod tests {
         cfg.auto_download_binary = false;
         cfg.local.model_dir = Some("/__inkhaven_test_no_such_model__".into());
         let eng = TtsEngine::resolve(&cfg, project.path());
+        assert_eq!(eng.kind(), EngineKind::System);
+        assert!(deprecation_notice(&cfg).is_none(), "the default voice is not a Piper id");
+        cfg.engine = "piper".into();
+        let eng = TtsEngine::resolve(&cfg, project.path());
         assert_eq!(eng.kind(), EngineKind::Piper);
+        assert!(deprecation_notice(&cfg).unwrap().contains("removed in 3.29"));
+    }
+
+    #[test]
+    fn a_piper_voice_under_auto_gets_a_notice() {
+        assert!(looks_like_piper_voice("en_US-lessac-medium"));
+        assert!(looks_like_piper_voice("ru_RU-irina-medium"));
+        assert!(!looks_like_piper_voice("Milena"));
+        assert!(!looks_like_piper_voice("M1"));
+        assert!(!looks_like_piper_voice("en_US"));
+        assert!(!looks_like_piper_voice("Jacques-Grand-Ecran"));
+        let mut cfg = cfg_with("auto", true);
+        cfg.voice = "en_US-lessac-medium".into();
+        assert!(deprecation_notice(&cfg).unwrap().contains("Piper voice"));
+        cfg.engine = "system".into();
+        assert!(deprecation_notice(&cfg).is_none());
+        cfg.engine = "auto".into();
+        cfg.enabled = false;
+        assert!(deprecation_notice(&cfg).is_none());
     }
 
     /// 3.28 VL-A — a model directory with every required file makes

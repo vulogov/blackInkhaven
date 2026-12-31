@@ -60,6 +60,11 @@ use super::{
 };
 
 pub fn run(project: &Path, cmd: TtsCommand) -> Result<()> {
+    // 3.28 VL-I — the Piper binary, voice and catalog commands still work,
+    // with a notice; they leave in 3.29.
+    if matches!(cmd, TtsCommand::Binary(_) | TtsCommand::Voice(_) | TtsCommand::Catalog(_)) {
+        eprintln!("note: {}", crate::tui::tts::PIPER_DEPRECATED);
+    }
     match cmd {
         TtsCommand::Engine => engine_status(project),
         TtsCommand::Binary(TtsBinarySubcommand::Status) => {
@@ -364,11 +369,27 @@ pub(crate) fn format_engine_status(
         None => out.push_str("local model:  no per-user data directory\n"),
     }
 
+    let notice = crate::tui::tts::deprecation_notice(cfg);
+    if let Some(n) = &notice {
+        out.push_str(&format!("note:         {n}\n"));
+    }
+    // 3.28 VL-I (D5) — `auto` is the local voice, then the system voice;
+    // Piper is reached only when asked for by name.
+    if engine != "piper" {
+        let resolved = if engine == "system" {
+            "System (forced)"
+        } else {
+            "System (auto; `inkhaven tts model install` adds the built-in voice)"
+        };
+        out.push_str(&format!("\n→ effective backend: {resolved}\n"));
+        return out;
+    }
+
     let platform = match Platform::detect() {
         Ok(p) => p,
         Err(e) => {
             out.push_str(&format!(
-                "\n→ effective backend: System (Piper not supported on this platform — {})\n",
+                "\n→ effective backend: Disabled (Piper not supported on this platform — {})\n",
                 e.to_user_message(),
             ));
             return out;
@@ -385,29 +406,14 @@ pub(crate) fn format_engine_status(
         &cache_root,
         |_p, _r| Err(PiperUnavailable::BinaryNotFound(PathBuf::new())),
     );
-
     match binary_result {
         Ok(bin) => {
             out.push_str(&format!("piper binary: {}\n", bin.display()));
-            let resolved = match cfg.engine.trim() {
-                "system" => "System (forced)",
-                "piper" => "Piper",
-                _ => "Piper (auto)",
-            };
-            out.push_str(&format!(
-                "\n→ effective backend: {resolved}\n",
-            ));
+            out.push_str("\n→ effective backend: Piper (deprecated)\n");
         }
         Err(_) => {
             out.push_str("piper binary: not found on PATH or in cache\n");
-            let resolved = match cfg.engine.trim() {
-                "system" => "System",
-                "piper" => "Disabled (forced Piper but binary not found)",
-                _ => "System (auto fall-through; run `inkhaven tts binary download` to bring Piper online)",
-            };
-            out.push_str(&format!(
-                "\n→ effective backend: {resolved}\n",
-            ));
+            out.push_str("\n→ effective backend: Disabled (forced Piper but binary not found)\n");
         }
     }
     out
@@ -788,6 +794,9 @@ pub(crate) fn test_phrase(
     println!("phrase:   {phrase:?}");
     println!("voice:    {}", cfg.editor.tts.voice);
     println!("engine:   {}", cfg.editor.tts.engine);
+    if let Some(n) = crate::tui::tts::deprecation_notice(&cfg.editor.tts) {
+        println!("note:     {n}");
+    }
 
     if !cfg.editor.tts.enabled {
         println!("→ disabled (set editor.tts.enabled = true)");
@@ -1096,16 +1105,22 @@ mod tests {
     }
 
     #[test]
-    fn engine_status_advises_binary_download_when_missing() {
+    fn engine_status_auto_without_the_model_is_the_system_voice_and_forced_piper_is_deprecated() {
         let mut cfg = cfg_default();
         cfg.enabled = true;
         cfg.engine = "auto".into();
         cfg.binary_path =
             Some("/__inkhaven_test_no_such_piper__".into());
         cfg.auto_download_binary = false;
+        cfg.local.model_dir = Some("/__inkhaven_test_no_such_model__".into());
         let out = format_engine_status(&cfg, Path::new("/tmp/proj"));
+        assert!(out.contains("effective backend: System (auto"), "got: {out}");
+        assert!(!out.contains("piper binary"), "auto no longer looks for Piper: {out}");
+        cfg.engine = "piper".into();
+        let out = format_engine_status(&cfg, Path::new("/tmp/proj"));
+        assert!(out.contains("deprecated in 3.28"), "got: {out}");
         assert!(
-            out.contains("piper binary: not found") || out.contains("auto fall-through"),
+            out.contains("piper binary: not found") || out.contains("Piper not supported"),
             "got: {out}",
         );
     }
