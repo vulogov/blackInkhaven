@@ -1315,6 +1315,14 @@ pub(super) enum Modal {
         title: String,
         reason: String,
     },
+    /// 3.28 VL-H — the built-in voice is not installed and the engine is
+    /// `auto` or `local`: offer to download it (the licence is shown).
+    /// `y` starts the download in the background; `n` / Esc goes on with
+    /// the current engine for this session (`after` is then run).
+    TtsInstallOffer {
+        after: crate::tui::app::TtsAfter,
+        download: String,
+    },
     /// 1.2.9+ — writing-streak heatmap modal (Ctrl+B
     /// Shift+G).  GitHub-style 13×7 grid of the last 91
     /// days of project-wide word deltas, plus the

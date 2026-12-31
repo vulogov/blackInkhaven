@@ -2228,6 +2228,13 @@ pub(crate) struct App {
     /// Piper neural backend (lands across T.2–T.5).
     /// Resolved in `App::new` from `editor.tts.engine`.
     tts: super::tts::TtsEngine,
+    /// 3.28 VL-H — read from the cursor on through the following
+    /// paragraphs, without a modal; `None` when not reading.
+    read_on: Option<ReadOn>,
+    /// 3.28 VL-H — the install offer was answered "not now" this session.
+    tts_install_declined: bool,
+    /// 3.28 VL-H — a model download started from the TUI.
+    tts_install: Option<std::sync::Arc<std::sync::Mutex<InstallJob>>>,
     /// 1.2.9+ — session-local override for
     /// `editor.style_warnings.enabled`.  `Ctrl+V w`
     /// flips this; `true` forces overlays on regardless
@@ -2838,6 +2845,8 @@ mod save_probe;
 mod save_cost_probe;
 #[cfg(test)]
 mod dirty_probe;
+#[cfg(test)]
+mod read_on_probe;
 #[cfg(test)]
 mod undo_probe;
 #[cfg(test)]
@@ -4270,6 +4279,9 @@ impl App {
             shell_history_db: None,
             shell_ctrlb_pending: false,
             tts,
+            read_on: None,
+            tts_install_declined: false,
+            tts_install: None,
             style_warnings_toggle: None,
             echo_overlay_toggle: None,
             terms_overlay_toggle: None,
@@ -4674,6 +4686,8 @@ impl App {
             // needed).  Cheap call — single FFI
             // boolean.
             self.tts_poll_playback();
+            self.tts_poll_read_on();
+            self.tts_poll_install();
             // Drive any deferred directory import — `commit_file_pick`
             // sets `pending_import` so the splash can be drawn directly
             // via the terminal handle (which `commit_file_pick` doesn't
@@ -6236,6 +6250,22 @@ impl App {
                 return Ok(false);
             }
             self.tts_stop_playback();
+            return Ok(false);
+        }
+        // 3.28 VL-H — the install offer: y downloads, n / Esc goes on.
+        if let Modal::TtsInstallOffer { after, .. } = &self.modal {
+            let after = *after;
+            match key.code {
+                KeyCode::Char('y') | KeyCode::Char('Y') => self.tts_install_answer(true, after),
+                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => self.tts_install_answer(false, after),
+                _ => {}
+            }
+            return Ok(false);
+        }
+        // 3.28 VL-H — Esc stops a read-on session (no modal is open, so
+        // nothing else wanted this Esc more).
+        if self.read_on.is_some() && matches!(self.modal, Modal::None) && key.code == KeyCode::Esc {
+            self.tts_stop_read_on("TTS: stopped");
             return Ok(false);
         }
 
@@ -14824,6 +14854,7 @@ impl App {
             A::JumpMatchingBracket => self.editor_jump_matching_bracket(),
             A::ToggleRightPaneFullscreen => self.toggle_right_pane_fullscreen(),
             A::TtsReadParagraph => self.tts_read_paragraph(),
+            A::TtsReadFromCursor => self.tts_read_from_cursor(),
             A::TtsSaveAsAudio => self.tts_open_save_as_audio_picker(),
             A::OpenWritingStreakHeatmap => self.open_writing_streak_heatmap(),
             A::OpenDoctorPanel => self.open_doctor_panel(),
@@ -24131,6 +24162,14 @@ impl App {
     ///      polls `is_speaking()` each frame and closes
     ///      the modal when speech ends.
     fn tts_read_paragraph(&mut self) {
+        // 3.28 VL-H — the chord stops a read-on session.
+        if self.read_on.is_some() {
+            self.tts_stop_read_on("TTS: stopped");
+            return;
+        }
+        if self.tts_offer_install(TtsAfter::Read) {
+            return;
+        }
         // ── 1+2 — open paragraph + non-empty body ────
         let source: String = match self.opened.as_ref() {
             Some(doc) => doc.textarea.lines().join("\n"),
@@ -24235,6 +24274,241 @@ impl App {
         self.tts.stop();
         self.modal = Modal::None;
         self.status = "TTS: stopped".into();
+    }
+
+    /// 3.28 VL-H — the gates every speech action shares: TTS enabled and
+    /// the engine ready, else the explanation modal. `what` names the
+    /// action in it.
+    fn tts_ready_or_explain(&mut self, what: &str) -> bool {
+        if !self.cfg.editor.tts.enabled {
+            self.modal = Modal::TtsUnavailable {
+                title: " TTS disabled ".into(),
+                reason: format!(
+                    "{what} is disabled in this project.\n\n\
+                     Enable it by adding to inkhaven.hjson:\n\n  \
+                     editor: {{ tts: {{ enabled: true }} }}"
+                ),
+            };
+            return false;
+        }
+        if let Err(reason) = self.tts.is_ready() {
+            self.modal = Modal::TtsUnavailable {
+                title: " TTS unavailable ".into(),
+                reason: format!(
+                    "{reason}\n\nActive backend: {backend}.\n\n{hint}",
+                    backend = self.tts.label(),
+                    hint = local_voice_hint(),
+                ),
+            };
+            return false;
+        }
+        true
+    }
+
+    /// 3.28 VL-H — Ctrl+B ,: read aloud from the cursor, then on through
+    /// the book's following paragraphs, with no modal. The editor stays
+    /// usable; the tree marks the paragraph being read (♪). Esc or the
+    /// chord again stops.
+    fn tts_read_from_cursor(&mut self) {
+        if self.read_on.is_some() {
+            self.tts_stop_read_on("TTS: stopped");
+            return;
+        }
+        let Some(doc) = self.opened.as_ref() else {
+            self.status = "TTS: no paragraph open".into();
+            return;
+        };
+        let id = doc.id;
+        let (row, col) = doc.textarea.cursor();
+        let from = text_from_cursor(doc.textarea.lines(), row, col);
+        if self.tts_offer_install(TtsAfter::ReadOn) {
+            return;
+        }
+        if !self.tts_ready_or_explain("Read-aloud") {
+            return;
+        }
+        self.tts.stop();
+        let voice = self.tts_voice_for_open();
+        let voice_label = voice.clone().unwrap_or_else(|| self.tts_default_voice_label());
+        let wpm = ((180.0 * self.cfg.editor.tts.speed.max(0.1)).round() as i32).clamp(80, 400) as u16;
+        let queue = paragraphs_after(&self.hierarchy, id);
+        self.read_on = Some(ReadOn { current: id, queue, voice: voice.unwrap_or_default(), wpm, voice_label, read: 0 });
+        self.read_on_speak(Some((id, from)));
+    }
+
+    /// Speak `first` (a paragraph and its text), else the next paragraph
+    /// in the queue with something to say; ends the session at the end.
+    fn read_on_speak(&mut self, mut first: Option<(Uuid, String)>) {
+        loop {
+            let Some(r) = self.read_on.as_mut() else { return };
+            let (id, text) = match first.take() {
+                Some(f) => f,
+                None => match r.queue.pop_front() {
+                    Some(id) => (id, String::new()),
+                    None => {
+                        let n = r.read;
+                        self.read_on = None;
+                        self.status = format!("TTS: finished · {n} paragraph(s) read");
+                        return;
+                    }
+                },
+            };
+            let text = if text.is_empty() { self.paragraph_text(id).unwrap_or_default() } else { text };
+            let body = self.aloud_text_in(&text, true);
+            if body.trim().is_empty() {
+                continue;
+            }
+            let Some(r) = self.read_on.as_mut() else { return };
+            let (voice, wpm) = (r.voice.clone(), r.wpm);
+            r.current = id;
+            r.read += 1;
+            let left = r.queue.len();
+            let label = r.voice_label.clone();
+            if let Err(e) = self.tts.speak(&body, &voice, Some(wpm)) {
+                self.read_on = None;
+                self.status = format!("TTS: {e}");
+                return;
+            }
+            let title = self.hierarchy.get(id).map(|n| n.title.clone()).unwrap_or_default();
+            self.status = format!("♪ reading: {title} · {left} more · voice={label} · Esc stops");
+            return;
+        }
+    }
+
+    /// 3.28 VL-H — each frame: when the paragraph is done, the next.
+    pub(super) fn tts_poll_read_on(&mut self) {
+        if self.read_on.is_some() && !self.tts.is_speaking() {
+            self.read_on_speak(None);
+        }
+    }
+
+    fn tts_stop_read_on(&mut self, status: &str) {
+        self.tts.stop();
+        self.read_on = None;
+        self.status = status.into();
+    }
+
+    /// The paragraph being read aloud, for the tree's ♪ mark.
+    pub(super) fn reading_paragraph(&self) -> Option<Uuid> {
+        self.read_on.as_ref().map(|r| r.current)
+    }
+
+    /// 3.28 VL-H — the first time this session a speech action runs while
+    /// the built-in voice is missing and `editor.tts.engine` is `auto` or
+    /// `local`, offer to download it. True when the offer (or a running
+    /// download's notice) took over.
+    fn tts_offer_install(&mut self, after: TtsAfter) -> bool {
+        if let Some(job) = &self.tts_install {
+            let j = lock_job(job);
+            if j.result.is_none() {
+                self.status = format!("TTS: the built-in voice is still downloading ({})", j.line());
+                return true;
+            }
+        }
+        let cfg = &self.cfg.editor.tts;
+        let engine = cfg.engine.trim().to_ascii_lowercase();
+        if self.tts_install_declined
+            || !cfg.enabled
+            || !(engine.is_empty() || engine == "auto" || engine == "local")
+            || self.tts.kind() == crate::tui::tts::EngineKind::Local
+        {
+            return false;
+        }
+        let Some(dir) = crate::speech::model_dir(cfg.local.model_dir.as_deref()) else { return false };
+        if crate::speech::missing_files(&dir).is_empty() {
+            return false;
+        }
+        let pending: u64 = crate::speech::install::MANIFEST
+            .iter()
+            .filter(|m| crate::speech::install::check(&dir, m, false) != crate::speech::install::FileState::SizeOk)
+            .map(|m| m.size)
+            .sum();
+        self.modal = Modal::TtsInstallOffer { after, download: format!("{:.0} MB", pending as f64 / 1_000_000.0) };
+        true
+    }
+
+    /// The install offer's answer.
+    fn tts_install_answer(&mut self, yes: bool, after: TtsAfter) {
+        self.modal = Modal::None;
+        if !yes {
+            self.tts_install_declined = true;
+            match after {
+                TtsAfter::Read => self.tts_read_paragraph(),
+                TtsAfter::ReadOn => self.tts_read_from_cursor(),
+                TtsAfter::Save => self.tts_open_save_as_audio_picker(),
+            }
+            return;
+        }
+        let Some(dir) = crate::speech::model_dir(self.cfg.editor.tts.local.model_dir.as_deref()) else {
+            self.status = "TTS: no per-user data directory for the model".into();
+            return;
+        };
+        if cfg!(test) {
+            // Never a 400 MB download from a unit test or a probe.
+            self.status = "TTS: (test) the download would start here".into();
+            return;
+        }
+        let job = std::sync::Arc::new(std::sync::Mutex::new(InstallJob::default()));
+        let j2 = job.clone();
+        let spawned = std::thread::Builder::new().name("inkhaven-tts-install".into()).spawn(move || {
+            use crate::speech::install::{self, Progress};
+            let r = (|| -> Result<(), String> {
+                let rt = tokio::runtime::Runtime::new().map_err(|e| format!("async runtime: {e}"))?;
+                let mut fetcher = install::HttpFetch::new()?;
+                rt.block_on(install::install(&dir, &mut fetcher, |p| {
+                    let mut j = lock_job(&j2);
+                    match p {
+                        Progress::Skipped(m) | Progress::Finished(m) => {
+                            j.done_files += m.size;
+                            j.current = 0;
+                        }
+                        Progress::Started(m) => j.file = m.path.to_string(),
+                        Progress::Bytes { done, .. } => j.current = done,
+                    }
+                }))?;
+                lock_job(&j2).file = "compiling the Russian stress dictionary".into();
+                let _ = crate::speech::stress::Stress::load(&dir);
+                Ok(())
+            })();
+            lock_job(&j2).result = Some(r);
+        });
+        match spawned {
+            Ok(_) => {
+                self.tts_install = Some(job);
+                self.status = "TTS: downloading the built-in voice in the background…".into();
+            }
+            Err(e) => self.status = format!("TTS: cannot start the download: {e}"),
+        }
+    }
+
+    /// 3.28 VL-H — each frame: the download's progress on the status line;
+    /// when it is done, switch the engine to the built-in voice.
+    pub(super) fn tts_poll_install(&mut self) {
+        let Some(job) = self.tts_install.clone() else { return };
+        let (line, result) = {
+            let mut j = lock_job(&job);
+            (j.line(), j.result.take())
+        };
+        match result {
+            None => {
+                if self.status.starts_with("TTS: download") || self.status.starts_with("TTS: downloading") {
+                    self.status = format!("TTS: downloading the built-in voice · {line}");
+                }
+            }
+            Some(Ok(())) => {
+                self.tts_install = None;
+                self.tts.stop();
+                self.tts = super::tts::TtsEngine::resolve(&self.cfg.editor.tts, &self.layout.root);
+                self.status = format!(
+                    "TTS: the built-in voice is installed · engine {} · Ctrl+B S reads aloud",
+                    self.tts.label()
+                );
+            }
+            Some(Err(e)) => {
+                self.tts_install = None;
+                self.status = format!("TTS: download failed: {e} (run `inkhaven tts model install` to retry)");
+            }
+        }
     }
 
     /// 1.2.9+ — Ctrl+B Shift+F action: flip the
@@ -26208,6 +26482,9 @@ impl App {
     /// modal when TTS is disabled or the OS isn't
     /// macOS.
     fn tts_open_save_as_audio_picker(&mut self) {
+        if self.tts_offer_install(TtsAfter::Save) {
+            return;
+        }
         // Reuse the same enable + platform gates as
         // tts_read_paragraph.
         let source: String = match self.opened.as_ref() {
@@ -39179,6 +39456,84 @@ mod editor_widget_tests {
 
 /// 3.28 VL-B — the first-use pointer to the built-in voice, shown when speech
 /// is not ready.
+/// 3.28 VL-H — what a declined install offer goes on to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TtsAfter {
+    Read,
+    ReadOn,
+    Save,
+}
+
+/// 3.28 VL-H — a read-aloud session running on through the book.
+pub(super) struct ReadOn {
+    /// The paragraph being read.
+    current: Uuid,
+    /// The paragraphs still to read, in book order.
+    queue: std::collections::VecDeque<Uuid>,
+    voice: String,
+    wpm: u16,
+    voice_label: String,
+    /// Paragraphs read so far.
+    read: usize,
+}
+
+/// 3.28 VL-H — a model download started from the TUI, shared with its
+/// thread.
+#[derive(Default)]
+pub(super) struct InstallJob {
+    /// Bytes of finished (or already present) files.
+    done_files: u64,
+    /// Bytes of the file being fetched.
+    current: u64,
+    file: String,
+    result: Option<Result<(), String>>,
+}
+
+impl InstallJob {
+    fn line(&self) -> String {
+        let total = crate::speech::install::total_bytes().max(1);
+        let done = (self.done_files + self.current).min(total);
+        format!("{}% of {:.0} MB · {}", done * 100 / total, total as f64 / 1_000_000.0, self.file)
+    }
+}
+
+fn lock_job(j: &std::sync::Mutex<InstallJob>) -> std::sync::MutexGuard<'_, InstallJob> {
+    j.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 3.28 VL-H — the open paragraph's text from the cursor's word on. On
+/// the heading line, the whole paragraph.
+fn text_from_cursor(lines: &[String], row: usize, col: usize) -> String {
+    let Some(line) = lines.get(row) else { return String::new() };
+    if row == 0 && line.trim_start().starts_with('=') {
+        return lines.join("\n");
+    }
+    let chars: Vec<char> = line.chars().collect();
+    let mut c = col.min(chars.len());
+    while c > 0 && (chars[c - 1].is_alphanumeric() || chars[c - 1] == '\u{301}') {
+        c -= 1;
+    }
+    let mut out: String = chars[c..].iter().collect();
+    for l in &lines[row + 1..] {
+        out.push('\n');
+        out.push_str(l);
+    }
+    out
+}
+
+/// 3.28 VL-H — the prose paragraphs after `id` in its book, in order.
+fn paragraphs_after(h: &Hierarchy, id: Uuid) -> std::collections::VecDeque<Uuid> {
+    use crate::store::node::NodeKind;
+    let flat = h.flatten();
+    let Some(at) = flat.iter().position(|(n, _)| n.id == id) else { return Default::default() };
+    flat[at + 1..]
+        .iter()
+        .take_while(|(n, _)| n.kind != NodeKind::Book)
+        .filter(|(n, _)| n.kind == NodeKind::Paragraph && matches!(n.content_type.as_deref(), None | Some("typst" | "markdown")))
+        .map(|(n, _)| n.id)
+        .collect()
+}
+
 fn local_voice_hint() -> String {
     format!(
         "The built-in voice ({}, English, Russian, German, French and Spanish; \

@@ -203,7 +203,11 @@ impl super::App {
         let open_id: Option<Uuid> = self.opened.as_ref().map(|d| d.id);
         let is_open = open_id.is_some_and(|o| o == node.id);
         let is_collapsed = self.collapsed_nodes.contains(&node.id);
-        let marker = if is_open {
+        // 3.28 VL-H — the paragraph being read aloud (Ctrl+B ,).
+        let is_reading = self.reading_paragraph() == Some(node.id);
+        let marker = if is_reading {
+            "♪ "
+        } else if is_open {
             "►"
         } else {
             match node.kind {
@@ -259,6 +263,11 @@ impl super::App {
             row_style = row_style
                 .fg(self.theme.tree_open_marker)
                 .add_modifier(Modifier::BOLD);
+        }
+        if is_reading {
+            row_style = row_style
+                .fg(self.theme.tree_open_marker)
+                .add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
         }
         let is_cursor = row_idx == self.tree_cursor;
         if is_cursor {

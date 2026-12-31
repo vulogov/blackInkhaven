@@ -684,6 +684,12 @@ pub enum Action {
     /// fires with the engine-level error string.
     #[serde(rename = "editor.tts_read_paragraph")]
     TtsReadParagraph,
+    /// 3.28 VL-H — Ctrl+B , in editor scope: read aloud from the cursor
+    /// on through the following paragraphs of the book, without a modal;
+    /// the paragraph being read is marked ♪ in the tree. Esc or the
+    /// chord again stops.
+    #[serde(rename = "editor.tts_read_from_cursor")]
+    TtsReadFromCursor,
     /// Ctrl+B Shift+R (1.2.9+) — save the open paragraph
     /// as an audio file via macOS `say -o <path>`.
     /// Opens a save-as picker pre-filled with
@@ -1199,6 +1205,7 @@ impl Action {
             Action::BundShellSelection => "shell select".into(),
             Action::BundEditProjectHjson => "edit hjson".into(),
             Action::TtsReadParagraph => "read aloud".into(),
+            Action::TtsReadFromCursor => "read on from cursor".into(),
             Action::TtsSaveAsAudio => "save audio".into(),
             Action::OpenTtsVoicePicker => "voice picker".into(),
             Action::OpenReaderPace => "reader pace".into(),
@@ -1564,6 +1571,8 @@ impl Action {
                 "Open `<project>/inkhaven.hjson` in a full-screen editor (1.2.8+, Ctrl+B 0). Syntax-highlighted via the hand-rolled HJSON lexer. Ctrl+S saves; when saved bytes differ from the loaded bytes, a restart-required overlay pops up (config applies on next launch). Esc closes; unsaved-edit warnings fire on close.".into(),
             Action::TtsReadParagraph =>
                 "Read the open paragraph aloud via the OS TTS engine (1.2.9+, Ctrl+B S in editor scope). Cross-platform via `tts-rs`: AVFoundation on macOS, SAPI / WinRT on Windows, Speech Dispatcher on Linux. Gated by `editor.tts.enabled = true` in HJSON; default is off. Default voice is `Milena` (Russian female; ships free with macOS + Windows). When TTS is disabled, or the engine fails to initialise (Linux without speech-dispatcher, missing voices, etc.), a friendly explanation modal fires instead.".into(),
+            Action::TtsReadFromCursor =>
+                "Read on from the cursor (3.28 VL-H, Ctrl+B , in editor scope): the open paragraph from the cursor's word, then every following paragraph of the book in order. No modal — the editor stays usable while it plays; the paragraph being read is marked ♪ in the tree and named on the status line. Esc, Ctrl+B , or Ctrl+B S stops. Same engine, voice and speed as Ctrl+B S.".into(),
             Action::TtsSaveAsAudio =>
                 "Save the open paragraph as an audio file via macOS `say -o <path>` (1.2.9+, Ctrl+B Shift+R). Opens a path picker pre-filled with `<project>/audio/<paragraph-slug>.aiff`; Enter commits, Esc cancels. Output is AIFF by default; coerce another format with the file extension (`.m4a`, `.wav` work on macOS 13+). Same voice + rate as the configured chord-driven TTS. macOS-only; non-macOS hosts surface the same `TTS unavailable` modal as Ctrl+B S.".into(),
             Action::OpenTtsVoicePicker =>
@@ -1727,6 +1736,7 @@ impl KeyBindings {
                 // TTS read-aloud action.  Tree-scope Ctrl+B S =
                 // AddSubchapter stays.
                 entry("s", Action::TtsReadParagraph, Scope::Editor),
+                entry(",", Action::TtsReadFromCursor, Scope::Editor),
                 entry("n", Action::CreateSnapshot, Scope::Editor),
                 entry("r", Action::CycleStatus, Scope::Editor),
                 entry("f", Action::OpenFunctionPicker, Scope::Editor),

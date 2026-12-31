@@ -1012,6 +1012,33 @@ impl super::App {
                 )));
                 (title.clone(), Color::Yellow, body)
             }
+            Modal::TtsInstallOffer { download, .. } => {
+                let mut body: Vec<Line<'_>> = vec![
+                    Line::from(""),
+                    Line::from(Span::raw(format!(
+                        " The built-in voice ({}) reads English, Russian, German, French",
+                        crate::speech::MODEL_NAME
+                    ))),
+                    Line::from(Span::raw(format!(
+                        " and Spanish offline. It is not installed: {download} to download, once"
+                    ))),
+                    Line::from(Span::raw(" per user. Until then speech uses the current engine.")),
+                    Line::from(""),
+                ];
+                for line in crate::speech::install::LICENSE_NOTICE.lines() {
+                    body.push(Line::from(Span::styled(format!(" {line}"), Style::default().add_modifier(Modifier::DIM))));
+                }
+                body.push(Line::from(""));
+                body.push(Line::from(Span::styled(
+                    " y accept the licence and download in the background · n not now (this session) ",
+                    Style::default().add_modifier(Modifier::BOLD),
+                )));
+                body.push(Line::from(Span::styled(
+                    " editor.tts.engine: \"system\" stops this offer ",
+                    Style::default().add_modifier(Modifier::DIM),
+                )));
+                (" Install the built-in voice? ".into(), Color::Cyan, body)
+            }
             Modal::TtsPlayback { started_at, preview, voice_label } => {
                 let elapsed = started_at.elapsed();
                 let elapsed_str = format!(

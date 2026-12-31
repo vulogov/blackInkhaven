@@ -243,8 +243,71 @@ fn engine_status(project: &Path) -> Result<()> {
     let cfg = load_config(project);
     let tts_cfg = &cfg.editor.tts;
 
-    print!("{}", format_engine_status(tts_cfg, project));
+    let status = format_engine_status(tts_cfg, project);
+    print!("{status}");
+    // 3.28 VL-H — what the local voice will do: the voice per language,
+    // the model settings, the Russian passes and where the sound goes.
+    if status.contains("effective backend: Local") {
+        if let Some(dir) = crate::speech::model_dir(tts_cfg.local.model_dir.as_deref()) {
+            print!("\n{}", format_local_details(&cfg, &dir, &playback_device()));
+        }
+    }
     Ok(())
+}
+
+/// The default output device, as the read-aloud player will open it.
+fn playback_device() -> String {
+    use rodio::cpal::traits::{DeviceTrait, HostTrait};
+    let host = rodio::cpal::default_host();
+    match host.default_output_device() {
+        Some(d) => format!("{} ({})", d.name().unwrap_or_else(|_| "unnamed device".into()), host.id().name()),
+        None => "none — read-aloud will report no audio device; save-as-audio and `tts convert` still work".into(),
+    }
+}
+
+/// 3.28 VL-H — the local engine's settings, resolved.
+pub(crate) fn format_local_details(cfg: &crate::config::Config, dir: &Path, device: &str) -> String {
+    let t = &cfg.editor.tts;
+    let l = &t.local;
+    let mut out = String::new();
+    let book = crate::speech::book_language(&cfg.language);
+    let voice = match crate::speech::preset(&t.voice) {
+        Some(v) => format!("{v} (editor.tts.voice, every language)"),
+        None => {
+            let per: Vec<String> = crate::speech::BOOK_LANGS
+                .iter()
+                .map(|lang| format!("{lang} {}", crate::speech::voice_for("", lang, &l.voices)))
+                .collect();
+            format!("by language — {}", per.join(" · "))
+        }
+    };
+    out.push_str(&format!("voice:        {voice}\n"));
+    for (slug, v) in &l.book_voices {
+        out.push_str(&format!("book voice:   {slug} → {v}\n"));
+    }
+    out.push_str(&format!(
+        "language:     {} (fallback {})\n",
+        book.map(|b| format!("{b}, from the project")).unwrap_or_else(|| "detected per paragraph".into()),
+        l.fallback_language
+    ));
+    out.push_str(&format!(
+        "model:        {} threads · {} steps · {:.2}s between sentences · unload after {}\n",
+        l.threads.max(1),
+        l.steps,
+        l.pause_secs,
+        if l.idle_unload_secs == 0 { "never".to_string() } else { format!("{}s idle", l.idle_unload_secs) }
+    ));
+    let dict = dir.join("stress").join("ru");
+    let stress = if !l.russian_stress {
+        "off (editor.tts.local.russian_stress)".to_string()
+    } else if dict.is_dir() {
+        format!("on — dictionary in {}{}", dict.display(), if l.russian_phonetic { " · numbers as said" } else { "" })
+    } else {
+        "on, but the dictionary is not installed (`inkhaven tts model install`)".to_string()
+    };
+    out.push_str(&format!("russian:      {stress}\n"));
+    out.push_str(&format!("playback:     {device}\n"));
+    out
 }
 
 /// Pure formatter so tests can assert the output
@@ -710,7 +773,7 @@ fn catalog_refresh(project: &Path) -> Result<()> {
 
 // ── test phrase ──────────────────────────────────────
 
-fn test_phrase(
+pub(crate) fn test_phrase(
     project: &Path,
     phrase: &str,
     voice_override: Option<&str>,
@@ -994,6 +1057,25 @@ mod tests {
     }
 
     // ── format_engine_status ──────────────────────────
+
+    #[test]
+    fn local_details_name_the_voice_per_language_the_model_and_the_device() {
+        let mut cfg = crate::config::Config::default();
+        cfg.language = "russian".into();
+        cfg.editor.tts.voice = "Milena".into();
+        cfg.editor.tts.local.voices.insert("de".into(), "F2".into());
+        cfg.editor.tts.local.book_voices.insert("salt-road".into(), "M2".into());
+        let d = tempfile::tempdir().unwrap();
+        let out = format_local_details(&cfg, d.path(), "Speakers (CoreAudio)");
+        assert!(out.contains("by language — en F1 · ru M1 · de F2 · fr F1 · es F1"), "{out}");
+        assert!(out.contains("salt-road → M2"));
+        assert!(out.contains("ru, from the project"));
+        assert!(out.contains("steps"));
+        assert!(out.contains("dictionary is not installed"));
+        assert!(out.contains("playback:     Speakers (CoreAudio)"));
+        cfg.editor.tts.voice = "m3".into();
+        assert!(format_local_details(&cfg, d.path(), "x").contains("M3 (editor.tts.voice"));
+    }
 
     #[test]
     fn engine_status_reports_disabled_when_master_off() {

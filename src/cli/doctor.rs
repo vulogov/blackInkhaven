@@ -47,10 +47,19 @@ macro_rules! pl {
 /// etc.) prints the error to stderr and exits with a
 /// non-zero code so a wrapping shell pipeline can branch
 /// on the result.
-pub fn run_voices() -> Result<()> {
+pub fn run_voices(project: &Path) -> Result<()> {
     println!("inkhaven TTS voices — v{}", env!("CARGO_PKG_VERSION"));
     println!("================================================================");
+    // 3.28 VL-H — the built-in voice first: it is the default engine.
+    let model_dir = Config::load_layered(&project.join("inkhaven.hjson"))
+        .ok()
+        .and_then(|c| c.editor.tts.local.model_dir.clone());
+    let local = local_voices_report(model_dir.as_deref());
+    print!("{local}");
     if !cfg!(target_os = "macos") || !std::path::Path::new("/usr/bin/say").exists() {
+        if local.contains("presets:") {
+            return Ok(());
+        }
         eprintln!(
             "TTS unavailable: 1.2.9 ships TTS via macOS `/usr/bin/say`.  \
              Cross-platform TTS is on the roadmap."
@@ -194,7 +203,41 @@ pub fn run_filter_words_snippet() -> Result<()> {
 /// Loads HJSON config if the path looks like a project;
 /// falls back to defaults (Milena, speed 1.0) when no
 /// inkhaven.hjson is present at `project`.
+/// 3.28 VL-H — the built-in voice's presets, when its model is installed.
+fn local_voices_report(model_dir: Option<&str>) -> String {
+    let Some(dir) = crate::speech::model_dir(model_dir) else { return String::new() };
+    if !crate::speech::missing_files(&dir).is_empty() {
+        return format!(
+            "built-in voice ({}): not installed — `inkhaven tts model install`\n\n",
+            crate::speech::MODEL_NAME
+        );
+    }
+    let installed = crate::speech::installed_voices(&dir);
+    let defaults: Vec<String> = crate::speech::BOOK_LANGS
+        .iter()
+        .map(|l| format!("{l} {}", crate::speech::builtin_voice_for(l)))
+        .collect();
+    format!(
+        "built-in voice ({}, en ru de fr es) — {}\npresets: {}\ndefaults by language: {}\n\
+         Set editor.tts.voice to a preset, or editor.tts.local.voices {{ ru: \"M2\" }}.\n\n",
+        crate::speech::MODEL_NAME,
+        dir.display(),
+        installed.join(" "),
+        defaults.join(" · "),
+    )
+}
+
 pub fn run_tts_test(project: &Path, text: &str) -> Result<()> {
+    // 3.28 VL-H — with the built-in voice in use, test what the editor
+    // actually speaks through (`inkhaven tts test`), not `say`.
+    {
+        let cfg = Config::load_layered(&project.join("inkhaven.hjson")).unwrap_or_default();
+        let engine = crate::tui::tts::TtsEngine::resolve(&cfg.editor.tts, project);
+        if cfg.editor.tts.enabled && engine.kind() == crate::tui::tts::EngineKind::Local {
+            return crate::cli::tts::test_phrase(project, text, None, None)
+                .map_err(|e| crate::error::Error::Config(e.to_string()));
+        }
+    }
     println!("inkhaven TTS test — v{}", env!("CARGO_PKG_VERSION"));
     println!("project: {}", project.display());
     println!("text:    {text:?}");

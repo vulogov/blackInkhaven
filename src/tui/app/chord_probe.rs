@@ -72,7 +72,7 @@ fn fingerprint(a: &App) -> String {
 fn denied(name: &str) -> bool {
     matches!(
         name,
-        "editor.tts_read_paragraph" | "global.toggle_mouse_capture"
+        "editor.tts_read_paragraph" | "editor.tts_read_from_cursor" | "global.toggle_mouse_capture"
     )
 }
 

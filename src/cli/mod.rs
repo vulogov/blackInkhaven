@@ -7849,7 +7849,7 @@ impl Cli {
                 } else if let Some(text) = tts_test {
                     doctor::run_tts_test(&project, &text).map_err(Into::into)
                 } else if voices {
-                    doctor::run_voices().map_err(Into::into)
+                    doctor::run_voices(&project).map_err(Into::into)
                 } else if scan || json || class.is_some() || autofix {
                     // 1.2.15+ Phase D.1 + D.2 —
                     // project scan path.  `--json`,

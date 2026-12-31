@@ -28,6 +28,13 @@ inkhaven tts model remove         # delete the model's files (nothing else)
   already verified are skipped.
 - Downloads go through the same address guard as the research fetchers
   (public addresses only, redirects checked).
+- **From the editor** (3.28 VL-H). The first time in a session that you
+  read aloud, read on or save as audio while the model is missing and
+  `editor.tts.engine` is `auto` or `local`, Inkhaven offers the download and
+  shows the licence. `y` downloads in the background (progress on the status
+  line) and switches to the built-in voice when it is verified; `n` goes on
+  with the current engine and does not ask again that session.
+  `editor.tts.engine: "system"` stops the offer.
 
 ## Use
 
@@ -66,6 +73,18 @@ pause, fallback language); see [CONFIGURATION.md](CONFIGURATION.md).
   the old route (whole text to a WAV, then that command).
 - `inkhaven tts test "A phrase." [--voice M1] [-o out.wav]` tries it, and
   prints the text it actually speaks when that differs from the phrase.
+  `inkhaven doctor --tts-test` does the same when the built-in voice is in
+  use, and `doctor --voices` lists its presets before the macOS voices.
+- **Read on from the cursor** (3.28 VL-H, `Ctrl+B ,` in the editor). Reading
+  starts at the cursor's word and goes on through the following paragraphs
+  of the book, in order, with no modal: you can keep moving, reading and
+  editing while it plays. The paragraph being read is marked `♪` in the tree
+  and named on the status line. `Esc`, `Ctrl+B ,` or `Ctrl+B S` stops it.
+  It works with every engine.
+- **`inkhaven tts engine`** reports, for the built-in voice, the voice for
+  each language and any book voices, the project language, threads, steps,
+  pause and idle unload, the Russian stress dictionary, and the audio device
+  read-aloud will play on.
 - **What is read** (3.28 VL-F). Every speech path (read-aloud, save-as-audio,
   `ink.tts.speak`, the greeting and goodbye, `tts test`, the audiobook) reads
   the same text:

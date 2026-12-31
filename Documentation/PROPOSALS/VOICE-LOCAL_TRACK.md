@@ -14,7 +14,7 @@ downloaded, no external program and no network is needed. The same
 engine turns any TXT or EPUB file into WAV or MP3, one file per
 chapter._
 
-**Status:** proposed 2026-12-28 for 3.28.0 · phases VL-A … VL-K in four strands · decisions D1–D10 **confirmed 2026-12-28 as proposed** · VL-A, VL-B built 2026-12-28 · VL-C, VL-F, VL-E built 2026-12-29 · VL-D built 2026-12-30 · VL-G, VL-J, VL-K built 2026-12-30
+**Status:** proposed 2026-12-28 for 3.28.0 · phases VL-A … VL-K in four strands · decisions D1–D10 **confirmed 2026-12-28 as proposed** · VL-A, VL-B built 2026-12-28 · VL-C, VL-F, VL-E built 2026-12-29 · VL-D built 2026-12-30 · VL-G, VL-J, VL-K, VL-H built 2026-12-30
 
 ## Spike (28 Dec 2026, outside the repository)
 
@@ -170,6 +170,8 @@ macOS `afinfo` reads all three as valid MPEG Layer III files, 1 ch, 44.1 kHz, wi
   - `inkhaven tts test`.
 - **Read from the cursor.** It continues through the following paragraphs, highlights the paragraph being read, and keeps the editor usable while it plays. `Esc` or the read-aloud chord again stops it.
 - **`inkhaven tts engine`** reports the model, the voice, the thread count and the playback device.
+
+**Built 2026-12-30.** Every surface already went through `TtsEngine`; `doctor --tts-test` now hands over to `tts test` when the engine is local, and `doctor --voices` lists the presets first. Read from the cursor is **`Ctrl+B ,`** in the editor (D8: `Ctrl+B D` is LANG-3 translate in the editor, so the free `,` was taken; it can be rebound as `editor.tts_read_from_cursor`): the text from the cursor's word, then the book's following prose paragraphs (`App::read_on`, polled each frame), no modal, `♪` on the tree row, Esc / `Ctrl+B ,` / `Ctrl+B S` stop. `tts engine` adds the voice per language and book voices, language, threads, steps, pause, idle unload, the stress dictionary and the default output device (cpal through rodio). The VL-B "prompt on first use" is the `TtsInstallOffer` modal: once a session, when the model is missing and the engine is `auto` or `local`; `y` downloads on a background thread (progress on the status line) and re-resolves the engine when verified.
 
 #### VL-I — The external engines step back
 - **`auto` resolves local, then the macOS system voice** (D5). The Piper binary path is deprecated in 3.28:
