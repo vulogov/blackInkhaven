@@ -46,7 +46,7 @@ fn esc_stops_a_session_and_the_tree_marks_the_paragraph_being_read() {
     let (_t, mut a, pid) = probe_app();
     open_para(&mut a, pid);
     let next = paragraphs_after(&a.hierarchy, pid);
-    a.read_on = Some(ReadOn { current: next[0], queue: next, voice: String::new(), wpm: 180, voice_label: "v".into(), read: 1 });
+    a.read_on = Some(ReadOn { current: next[0], queue: next, voice: String::new(), wpm: 180, voice_label: "v".into(), read: 1, say: Default::default() });
     assert_eq!(a.reading_paragraph().map(|id| title(&a, id)).as_deref(), Some("Para Two"));
     let row = a.rows.iter().position(|(id, _)| Some(*id) == a.reading_paragraph()).unwrap();
     let text: String = a.tree_row_lines(row, 60).iter().flat_map(|l| l.spans.iter().map(|s| s.content.to_string())).collect();
@@ -102,4 +102,15 @@ fn an_explicit_system_engine_is_never_offered_the_download() {
     });
     open_para(&mut a, pid);
     assert!(!a.tts_offer_install(TtsAfter::Read));
+}
+
+/// 3.28 audit P4 — a read-on session hands its prebuilt `say:` rules to
+/// every paragraph instead of reading them from the store again.
+#[test]
+fn read_on_uses_the_say_rules_built_for_the_session() {
+    let (_t, a, _pid) = probe_app();
+    let say = crate::speech::say::Say::from_pairs([("Mara".to_string(), "Marah".to_string())]);
+    assert!(a.aloud_text_with("Mara left.", true, Some(&say)).contains("Marah"));
+    // The probe project has no `say:` rules of its own.
+    assert!(!a.aloud_text_in("Mara left.", true).contains("Marah"));
 }

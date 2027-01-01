@@ -24364,7 +24364,11 @@ impl App {
         let voice_label = voice.clone().unwrap_or_else(|| self.tts_default_voice_label());
         let wpm = ((180.0 * self.cfg.editor.tts.speed.max(0.1)).round() as i32).clamp(80, 400) as u16;
         let queue = paragraphs_after(&self.hierarchy, id);
-        self.read_on = Some(ReadOn { current: id, queue, voice: voice.unwrap_or_default(), wpm, voice_label, read: 0 });
+        // 3.28 audit P4 — the `say:` rules are read once for the session,
+        // not rebuilt from the store for every paragraph.
+        let say = std::sync::Arc::new(crate::speech::say::Say::from_project(&self.store, &self.hierarchy));
+        self.read_on =
+            Some(ReadOn { current: id, queue, voice: voice.unwrap_or_default(), wpm, voice_label, read: 0, say });
         self.read_on_speak(Some((id, from)));
     }
 
@@ -24372,13 +24376,15 @@ impl App {
     /// in the queue with something to say; ends the session at the end.
     fn read_on_speak(&mut self, mut first: Option<(Uuid, String)>) {
         loop {
-            let Some(r) = self.read_on.as_mut() else { return };
+            if self.read_on.is_none() {
+                return;
+            }
             let (id, text) = match first.take() {
                 Some(f) => f,
-                None => match r.queue.pop_front() {
+                None => match self.read_on.as_mut().and_then(|r| r.queue.pop_front()) {
                     Some(id) => (id, String::new()),
                     None => {
-                        let n = r.read;
+                        let n = self.read_on.as_ref().map_or(0, |r| r.read);
                         self.read_on = None;
                         self.status = format!("TTS: finished · {n} paragraph(s) read");
                         return;
@@ -24390,7 +24396,8 @@ impl App {
             if text.trim().is_empty() {
                 continue;
             }
-            let body = self.aloud_text_in(&text, true);
+            let Some(say) = self.read_on.as_ref().map(|r| std::sync::Arc::clone(&r.say)) else { return };
+            let body = self.aloud_text_with(&text, true, Some(&say));
             if body.trim().is_empty() {
                 continue;
             }
@@ -26778,6 +26785,13 @@ impl App {
     /// in the book's language (3.28 VL-D); free text (a greeting, a script's
     /// string) is detected.
     fn aloud_text_in(&self, body: &str, book: bool) -> String {
+        self.aloud_text_with(body, book, None)
+    }
+
+    /// [`Self::aloud_text_in`] with the `say:` rules already built (3.28
+    /// audit P4 — read-on builds them once per session); `None` reads them
+    /// from the store when `book`.
+    fn aloud_text_with(&self, body: &str, book: bool, prebuilt: Option<&crate::speech::say::Say>) -> String {
         use crate::speech::aloud::{build, Citations, Options};
         let cfg = &self.cfg.editor.tts;
         let book_lang = crate::speech::book_language(&self.cfg.language);
@@ -26796,8 +26810,10 @@ impl App {
             say: None,
         };
         // 3.28 VL-G — the manuscript's names as the author says them.
-        let say = book.then(|| crate::speech::say::Say::from_project(&self.store, &self.hierarchy));
-        let opts = Options { say: say.as_ref().filter(|s| !s.is_empty()), ..opts };
+        let built = (book && prebuilt.is_none())
+            .then(|| crate::speech::say::Say::from_project(&self.store, &self.hierarchy));
+        let say = if book { prebuilt.or(built.as_ref()) } else { None };
+        let opts = Options { say: say.filter(|s| !s.is_empty()), ..opts };
         build(body, &opts, linker.as_mut()).text
     }
 
@@ -39570,6 +39586,8 @@ pub(super) struct ReadOn {
     voice_label: String,
     /// Paragraphs read so far.
     read: usize,
+    /// 3.28 audit P4 — the project's `say:` rules, built once per session.
+    say: std::sync::Arc<crate::speech::say::Say>,
 }
 
 /// 3.28 VL-K / audit C15 — finish a save: for an `.mp3` path encode the
