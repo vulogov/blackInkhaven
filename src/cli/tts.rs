@@ -297,7 +297,7 @@ pub(crate) fn format_local_details(cfg: &crate::config::Config, dir: &Path, devi
     ));
     out.push_str(&format!(
         "model:        {} threads · {} steps · {:.2}s between sentences · unload after {}\n",
-        l.threads.max(1),
+        crate::speech::model::clamp_threads(l.threads),
         l.steps,
         l.pause_secs,
         if l.idle_unload_secs == 0 { "never".to_string() } else { format!("{}s idle", l.idle_unload_secs) }

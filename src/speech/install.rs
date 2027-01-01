@@ -191,8 +191,23 @@ impl<W: Write> Write for HashingWriter<W> {
     }
 }
 
+/// The pre-audit temp name, still removed by [`remove`].
 fn part_path(dir: &Path, m: &ModelFile) -> PathBuf {
     dir.join(format!("{}.part", m.path))
+}
+
+fn unique_part_path(dir: &Path, m: &ModelFile) -> PathBuf {
+    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    dir.join(format!("{}.{}-{n}.part", m.path, std::process::id()))
+}
+
+/// 3.28 audit S6 — `remove` deletes by name, so it first makes sure `dir`
+/// is a model directory: the default name, or one of the small manifest
+/// files present and matching its pinned hash.
+fn is_model_dir(dir: &Path) -> bool {
+    dir.file_name().is_some_and(|n| n == "supertonic-3")
+        || MANIFEST.iter().filter(|m| m.size < 1_000_000).any(|m| check(dir, m, true) == FileState::Verified)
 }
 
 /// Install every missing or damaged manifest file into `dir`.
@@ -209,14 +224,23 @@ pub async fn install<F: Fetch>(
         let dest = dir.join(m.path);
         let parent = dest.parent().unwrap_or(dir);
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-        let part = part_path(dir, m);
-        let file = std::fs::File::create(&part).map_err(|e| format!("{}: {e}", part.display()))?;
+        // 3.28 audit C6 — a temp file of this installer's own: a second
+        // installer (the CLI while the TUI downloads) cannot truncate it or
+        // write into it, so the hash checked is the file renamed.
+        let part = unique_part_path(dir, m);
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&part)
+            .map_err(|e| format!("{}: {e}", part.display()))?;
         let mut w = HashingWriter { inner: std::io::BufWriter::new(file), hash: Sha256::new(), written: 0 };
         progress(Progress::Started(m));
         let result = fetcher
             .fetch(&url_for(m), &mut w, m.size, &mut |done| progress(Progress::Bytes { file: m, done }))
             .await
-            .and_then(|()| w.flush().map_err(|e| format!("{}: {e}", part.display())));
+            .and_then(|()| w.flush().map_err(|e| format!("{}: {e}", part.display())))
+            // 3.28 audit C22 — on disk before the rename makes it visible.
+            .and_then(|()| w.inner.get_ref().sync_all().map_err(|e| format!("{}: {e}", part.display())));
         let digest = hex(&w.hash.clone().finalize());
         let written = w.written;
         drop(w);
@@ -236,6 +260,10 @@ pub async fn install<F: Fetch>(
             return Err(e);
         }
         std::fs::rename(&part, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+        // The rename itself (not possible on every platform; best effort).
+        if let Ok(d) = std::fs::File::open(parent) {
+            let _ = d.sync_all();
+        }
         progress(Progress::Finished(m));
     }
     Ok(())
@@ -245,9 +273,29 @@ pub async fn install<F: Fetch>(
 /// the `onnx/`, `voice_styles/` and `dir` itself if they are left empty.
 /// Returns the bytes freed.  Anything else in `dir` stays.
 pub fn remove(dir: &Path) -> Result<u64, String> {
+    if !is_model_dir(dir) {
+        return Err(format!(
+            "{} does not look like a Supertonic model directory (no verified manifest file); nothing was removed",
+            dir.display()
+        ));
+    }
     let mut freed = 0;
     for m in MANIFEST {
-        for p in [dir.join(m.path), part_path(dir, m)] {
+        let dest = dir.join(m.path);
+        let mut temps = vec![part_path(dir, m)];
+        // This build's temp files: `<name>.<pid>-<n>.part` beside it.
+        if let (Some(parent), Some(name)) = (dest.parent(), dest.file_name().and_then(|n| n.to_str())) {
+            if let Ok(rd) = std::fs::read_dir(parent) {
+                temps.extend(rd.flatten().map(|e| e.path()).filter(|p| {
+                    p.file_name().and_then(|f| f.to_str()).is_some_and(|f| {
+                        f.len() > name.len() + 1 && f.starts_with(name) && f[name.len()..].starts_with('.') && f.ends_with(".part")
+                    })
+                }));
+            }
+        }
+        temps.sort();
+        temps.dedup();
+        for p in std::iter::once(dest).chain(temps) {
             if let Ok(md) = std::fs::symlink_metadata(&p) {
                 if md.is_file() || md.file_type().is_symlink() {
                     std::fs::remove_file(&p).map_err(|e| format!("{}: {e}", p.display()))?;
@@ -391,6 +439,8 @@ mod tests {
         assert!(err.contains("SHA-256 mismatch"), "{err}");
         assert!(!d.path().join(first.path).exists());
         assert!(!part_path(d.path(), first).exists());
+        let left: Vec<_> = std::fs::read_dir(d.path()).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert!(left.iter().all(|f| !f.to_string_lossy().ends_with(".part")), "{left:?}");
     }
 
     #[test]
@@ -404,7 +454,16 @@ mod tests {
 
     #[test]
     fn check_and_remove_touch_only_manifest_files() {
-        let d = tempfile::tempdir().unwrap();
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("supertonic-3");
+        std::fs::create_dir(&dir).unwrap();
+        struct D(PathBuf);
+        impl D {
+            fn path(&self) -> &Path {
+                &self.0
+            }
+        }
+        let d = D(dir);
         let m = MANIFEST.iter().find(|m| m.path == "onnx/tts.json").unwrap();
         assert_eq!(check(d.path(), m, false), FileState::Missing);
         std::fs::create_dir_all(d.path().join("onnx")).unwrap();
@@ -420,6 +479,16 @@ mod tests {
         assert!(!d.path().join(m.path).exists());
         assert!(d.path().join("notes.txt").exists(), "foreign files stay");
         assert!(d.path().join("onnx/other.bin").exists());
+    }
+
+    /// 3.28 audit S6 — a directory that is not a model directory is left
+    /// alone, even when names match.
+    #[test]
+    fn remove_refuses_a_directory_that_is_not_a_model_directory() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("LICENSE"), b"the author's own licence").unwrap();
+        assert!(remove(d.path()).unwrap_err().contains("does not look like"));
+        assert!(d.path().join("LICENSE").exists());
     }
 
     #[test]

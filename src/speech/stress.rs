@@ -99,6 +99,10 @@ fn decode_table(buf: &[u8], at: usize) -> Option<(Table, usize)> {
     let count = read_u32(buf, at)?;
     let nblocks = read_u32(buf, at + 4)? as usize;
     let len = read_u32(buf, at + 8)? as usize;
+    // 3.28 audit S4 — bound the reservation by what the file can hold.
+    if nblocks > buf.len().saturating_sub(at + 12) / 4 {
+        return None;
+    }
     let mut blocks = Vec::with_capacity(nblocks);
     let mut p = at + 12;
     for _ in 0..nblocks {
@@ -106,10 +110,41 @@ fn decode_table(buf: &[u8], at: usize) -> Option<(Table, usize)> {
         p += 4;
     }
     let data = p..p.checked_add(len)?;
-    if data.end > buf.len() || blocks.iter().any(|b| *b as usize >= len.max(1)) {
+    if data.end > buf.len() || !entries_valid(&buf[data.clone()], &blocks, count) {
         return None;
     }
     Some((Table { count, blocks, data: data.clone() }, data.end))
+}
+
+/// 3.28 audit S4 — walk every entry once, so `Table::get` can index
+/// without checks: each entry fits, a shared prefix never exceeds the key
+/// before it, every block starts on an entry with `shared = 0`, and the
+/// count matches. A corrupt file reads as "not installed", not a panic.
+fn entries_valid(data: &[u8], blocks: &[u32], count: u32) -> bool {
+    let mut next_block = blocks.iter().map(|b| *b as usize).peekable();
+    let (mut o, mut n_entries, mut prev_len) = (0usize, 0u64, 0usize);
+    while o < data.len() {
+        let (Some(&shared), Some(&n)) = (data.get(o), data.get(o + 1)) else {
+            return false;
+        };
+        let (shared, n) = (shared as usize, n as usize);
+        let at_block = next_block.peek() == Some(&o);
+        if at_block {
+            next_block.next();
+            if shared != 0 {
+                return false;
+            }
+        } else if n_entries == 0 || shared > prev_len {
+            return false;
+        }
+        if o + 3 + n > data.len() {
+            return false;
+        }
+        prev_len = shared + n;
+        n_entries += 1;
+        o += 3 + n;
+    }
+    next_block.next().is_none() && n_entries == count as u64 && (count == 0) == blocks.is_empty()
 }
 
 impl Table {
@@ -241,7 +276,14 @@ pub fn compile(dir: &Path) -> Result<u32, String> {
     encode_table(&mut yo, &mut out);
     encode_table(&mut homographs, &mut out);
     let dest = dir.join(COMPILED);
-    let tmp = dest.with_extension("bin.part");
+    // 3.28 audit C12 — a name of its own, so two compiles (the install
+    // thread and a synthesis) cannot interleave in one file.
+    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let tmp = dest.with_extension(format!(
+        "bin.{}.{}.part",
+        std::process::id(),
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     std::fs::write(&tmp, &out).map_err(|e| format!("{}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
     Ok(n)
@@ -305,7 +347,12 @@ impl Stress {
             Some(t) => sources_present(dir)
                 && [ACCENTS, YO_WORDS, HOMOGRAPHS].iter().any(|p| mtime(dir.join(p)).is_some_and(|s| s > t)),
         };
-        let older_format = || std::fs::read(&compiled).map(|b| b.get(..8) != Some(MAGIC.as_slice())).unwrap_or(true);
+        // 3.28 audit P8 — the 8-byte header, not the whole file.
+        let older_format = || {
+            use std::io::Read;
+            let mut head = [0u8; 8];
+            std::fs::File::open(&compiled).and_then(|mut f| f.read_exact(&mut head)).map(|_| &head != MAGIC).unwrap_or(true)
+        };
         if stale || (sources_present(dir) && older_format()) {
             compile(dir)?;
         }
@@ -541,24 +588,40 @@ fn insert_mark(word: &str, n: u8) -> String {
 }
 
 /// The dictionary of a model directory, loaded once per directory and kept
-/// for the session (about 20 MB). `None` when it is not installed or cannot
-/// be read (logged once).
-pub fn shared(dir: &Path) -> Option<Stress> {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Option<Stress>>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
-    guard
-        .entry(dir.to_path_buf())
-        .or_insert_with(|| match Stress::load(dir) {
-            Ok(s) => s,
-            Err(e) => {
-                tracing::warn!(target: "inkhaven::speech", "Russian stress dictionary unavailable: {e}");
-                None
-            }
-        })
-        .clone()
+/// for the session (about 24 MB), shared as an `Arc` (3.28 audit P2: a
+/// clone copied ~800 KB of block offsets per call). `None` when it is not
+/// installed — not cached, so an install during the session is seen (audit
+/// C12) — or cannot be read (cached and logged once, until [`forget`]).
+pub fn shared(dir: &Path) -> Option<Arc<Stress>> {
+    if let Some(hit) = cached(dir) {
+        return hit;
+    }
+    // Loaded outside the lock: a first compile takes seconds.
+    let loaded = match Stress::load(dir) {
+        Ok(None) => return None,
+        Ok(Some(s)) => Some(Arc::new(s)),
+        Err(e) => {
+            tracing::warn!(target: "inkhaven::speech", "Russian stress dictionary unavailable: {e}");
+            None
+        }
+    };
+    cache().lock().unwrap_or_else(|p| p.into_inner()).entry(dir.to_path_buf()).or_insert(loaded).clone()
+}
+
+type Cache = std::sync::Mutex<std::collections::HashMap<PathBuf, Option<Arc<Stress>>>>;
+
+fn cache() -> &'static Cache {
+    static CACHE: std::sync::OnceLock<Cache> = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+fn cached(dir: &Path) -> Option<Option<Arc<Stress>>> {
+    cache().lock().unwrap_or_else(|p| p.into_inner()).get(dir).cloned()
+}
+
+/// Drop a directory's cached dictionary (after an install or a remove).
+pub fn forget(dir: &Path) {
+    cache().lock().unwrap_or_else(|p| p.into_inner()).remove(dir);
 }
 
 /// The model directory the poetry tools look in: the local engine's, once it
@@ -572,12 +635,34 @@ pub fn remember_dir(dir: &Path) {
 
 /// 3.28 VL-E — the dictionary for the Inner Poet's Russian metre and rhyme,
 /// if installed. Never in unit tests, so they do not depend on the machine.
-pub fn for_poetry() -> Option<Stress> {
+///
+/// 3.28 audit P2 — the Inner Poet runs on the UI thread, so this never
+/// compiles: until a fresh compiled file exists (speech compiles it on its
+/// own thread), it is `None`.
+pub fn for_poetry() -> Option<Arc<Stress>> {
     if cfg!(test) {
         return None;
     }
     let dir = POETRY_DIR.get().cloned().or_else(super::default_model_dir)?;
+    if let Some(hit) = cached(&dir) {
+        return hit;
+    }
+    if !compiled_is_fresh(&dir) {
+        return None;
+    }
     shared(&dir)
+}
+
+/// The compiled file exists, is of this format and is not older than its
+/// sources (so loading it will not compile).
+fn compiled_is_fresh(dir: &Path) -> bool {
+    use std::io::Read;
+    let compiled = dir.join(COMPILED);
+    let mtime = |p: PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let Some(t) = mtime(compiled.clone()) else { return false };
+    let mut head = [0u8; 8];
+    let same_format = std::fs::File::open(&compiled).and_then(|mut f| f.read_exact(&mut head)).is_ok() && &head == MAGIC;
+    same_format && ![ACCENTS, YO_WORDS, HOMOGRAPHS].iter().any(|p| mtime(dir.join(p)).is_some_and(|s| s > t))
 }
 
 impl Stress {
@@ -662,6 +747,35 @@ mod tests {
         gz_json(&d.path().join(HOMOGRAPHS), r#"{"замок": ["з+амок", "зам+ок"], "году": ["г+оду", "год+у"], "реки": ["р+еки", "рек+и"], "ворот": ["в+орот", "вор+от"], "старших": ["ст+арших", "старш+их"]}"#);
         let s = Stress::load(d.path()).unwrap().unwrap();
         (d, s)
+    }
+
+    /// 3.28 audit S4 — a corrupt table is refused at load, never indexed.
+    #[test]
+    fn a_corrupt_table_is_refused_not_indexed() {
+        let mut entries: Vec<(Vec<u8>, u8)> =
+            (0..40).map(|i| (format!("слово{i:03}").into_bytes(), 1)).collect();
+        let mut buf = Vec::new();
+        encode_table(&mut entries, &mut buf);
+        let (t, end) = decode_table(&buf, 0).expect("a good table decodes");
+        assert_eq!(end, buf.len());
+        assert_eq!(t.get(&buf, "слово007".as_bytes()), Some(1));
+        // A suffix length that runs past the end.
+        let data_at = 12 + 4 * t.blocks.len();
+        let mut bad = buf.clone();
+        bad[data_at + 1] = 255;
+        assert!(decode_table(&bad, 0).is_none());
+        // A block offset in the middle of an entry.
+        let mut bad = buf.clone();
+        bad[16] = bad[16].wrapping_add(1);
+        assert!(decode_table(&bad, 0).is_none());
+        // A block count the file cannot hold is not reserved.
+        let mut bad = buf.clone();
+        bad[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(decode_table(&bad, 0).is_none());
+        // A wrong entry count.
+        let mut bad = buf;
+        bad[0] = bad[0].wrapping_add(1);
+        assert!(decode_table(&bad, 0).is_none());
     }
 
     #[test]

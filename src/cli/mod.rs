@@ -3688,11 +3688,6 @@ pub enum TtsCommand {
         #[arg(short = 'o', long, value_name = "PATH")]
         output: Option<PathBuf>,
     },
-    /// 3.28 VL-E — `inkhaven tts stress <path>|--text "<phrase>" [--json]`:
-    /// the Russian text as the voice reads it, stress marks added, then the
-    /// words the dictionary does not know and the homographs it guessed,
-    /// most frequent first. `<path>` is a book, chapter or paragraph slug
-    /// path (`.` for every user book).
     /// 3.28 VL-J — `inkhaven tts convert <file.txt|file.epub>`: read a text
     /// or an EPUB aloud into WAV files with the local voice. Needs no
     /// project. An EPUB gives one file per chapter (`01 - <title>.wav`) in
@@ -3754,6 +3749,11 @@ pub enum TtsCommand {
         #[arg(long)]
         vbr: Option<u8>,
     },
+    /// 3.28 VL-E — `inkhaven tts stress <path>|--text "<phrase>" [--json]`:
+    /// the Russian text as the voice reads it, stress marks added, then the
+    /// words the dictionary does not know and the homographs it guessed,
+    /// most frequent first. `<path>` is a book, chapter or paragraph slug
+    /// path (`.` for every user book).
     Stress {
         /// Slug path of a book, chapter or paragraph; `.` for all books.
         target: Option<String>,

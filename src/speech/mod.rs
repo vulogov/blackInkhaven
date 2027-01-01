@@ -121,20 +121,50 @@ pub fn split_lang(text: &str, default: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut lang = default.to_string();
     let mut rest = text;
+    let mut pending = String::new();
     while let Some(i) = rest.find(LANG_OPEN) {
         let after = &rest[i + LANG_OPEN.len_utf8()..];
-        let Some(j) = after.find(LANG_CLOSE) else { break };
-        if !rest[..i].is_empty() {
-            out.push((lang.clone(), rest[..i].to_string()));
+        // 3.28 audit S3 — only a short code is a switch; a stray marker is
+        // dropped, not allowed to swallow the text up to the next one.
+        let code = after.find(LANG_CLOSE).map(|j| &after[..j]).filter(|c| is_tag_code(c));
+        let Some(code) = code else {
+            pending.push_str(&rest[..i]);
+            rest = after;
+            continue;
+        };
+        pending.push_str(&rest[..i]);
+        if !pending.is_empty() {
+            out.push((lang.clone(), std::mem::take(&mut pending)));
         }
-        lang = after[..j].to_string();
-        rest = &after[j + LANG_CLOSE.len_utf8()..];
+        lang = code.to_string();
+        rest = &after[code.len() + LANG_CLOSE.len_utf8()..];
     }
+    pending.push_str(rest);
+    let rest = pending.as_str();
     if !rest.is_empty() {
         out.push((lang, rest.to_string()));
     }
     out.retain(|(_, t)| !t.trim().is_empty() || t.contains('\n'));
     out
+}
+
+/// A language switch's code: `ru`, `de-AT`, `na`, `=`.
+fn is_tag_code(c: &str) -> bool {
+    (1..=12).contains(&c.len()) && c.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '=' | '_'))
+}
+
+/// 3.28 audit S3 — text with the Unicode noncharacters (U+FDD0–U+FDEF)
+/// removed, so prose, an escape or a `say:` value cannot forge a switch.
+pub fn strip_nonchars(s: &str) -> std::borrow::Cow<'_, str> {
+    if s.chars().any(is_nonchar) {
+        std::borrow::Cow::Owned(s.chars().filter(|c| !is_nonchar(*c)).collect())
+    } else {
+        std::borrow::Cow::Borrowed(s)
+    }
+}
+
+fn is_nonchar(c: char) -> bool {
+    ('\u{FDD0}'..='\u{FDEF}').contains(&c)
 }
 
 /// The per-user default model directory.
@@ -315,4 +345,15 @@ mod tests {
         let peak = a.iter().fold(0.0f32, |p, s| p.max(s.abs()));
         assert!(peak > 0.05 && peak <= 1.5, "peak {peak}");
     }
+
+    /// 3.28 audit S3 — a stray marker neither switches language nor
+    /// swallows text; a forged one in prose is removed first.
+    #[test]
+    fn a_stray_language_marker_swallows_nothing() {
+        let t = format!("one {LANG_OPEN} two three {}four", lang_tag("de"));
+        let parts = split_lang(&t, "en");
+        assert_eq!(parts, vec![("en".to_string(), "one  two three ".to_string()), ("de".to_string(), "four".to_string())]);
+        assert_eq!(strip_nonchars(&format!("a{LANG_OPEN}b")), "ab");
+    }
+
 }

@@ -2235,6 +2235,9 @@ pub(crate) struct App {
     tts_install_declined: bool,
     /// 3.28 VL-H — a model download started from the TUI.
     tts_install: Option<std::sync::Arc<std::sync::Mutex<InstallJob>>>,
+    /// 3.28 audit P1 — a local-voice save-as-audio running on its own
+    /// thread; the status line it ends with.
+    tts_save: Option<std::sync::Arc<std::sync::Mutex<Option<String>>>>,
     /// 1.2.9+ — session-local override for
     /// `editor.style_warnings.enabled`.  `Ctrl+V w`
     /// flips this; `true` forces overlays on regardless
@@ -4282,6 +4285,7 @@ impl App {
             read_on: None,
             tts_install_declined: false,
             tts_install: None,
+            tts_save: None,
             style_warnings_toggle: None,
             echo_overlay_toggle: None,
             terms_overlay_toggle: None,
@@ -4691,6 +4695,7 @@ impl App {
             self.tts_poll_playback();
             self.tts_poll_read_on();
             self.tts_poll_install();
+            self.tts_poll_save();
             // Drive any deferred directory import — `commit_file_pick`
             // sets `pending_import` so the splash can be drawn directly
             // via the terminal handle (which `commit_file_pick` doesn't
@@ -6256,7 +6261,12 @@ impl App {
             return Ok(false);
         }
         // 3.28 VL-H — the install offer: y downloads, n / Esc goes on.
-        if let Modal::TtsInstallOffer { after, .. } = &self.modal {
+        // (3.28 audit C17: Ctrl+Q falls through to the hard quit below.)
+        let ctrl_q = key.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(key.code, KeyCode::Char('q') | KeyCode::Char('Q'));
+        if let Modal::TtsInstallOffer { after, .. } = &self.modal
+            && !ctrl_q
+        {
             let after = *after;
             match key.code {
                 KeyCode::Char('y') | KeyCode::Char('Y') => self.tts_install_answer(true, after),
@@ -6265,9 +6275,23 @@ impl App {
             }
             return Ok(false);
         }
-        // 3.28 VL-H — Esc stops a read-on session (no modal is open, so
-        // nothing else wanted this Esc more).
-        if self.read_on.is_some() && matches!(self.modal, Modal::None) && key.code == KeyCode::Esc {
+        // 3.28 VL-H — Esc stops a read-on session when nothing else wants
+        // this Esc: no modal, no pending prefix (3.28 audit C2: `Ctrl+B`
+        // then Esc must cancel the prefix, not leave it armed), no filter
+        // being typed, no chat selection or search, no link-pick or marks.
+        if self.read_on.is_some()
+            && matches!(self.modal, Modal::None)
+            && key.code == KeyCode::Esc
+            && !self.meta_pending
+            && !self.view_pending
+            && !self.bund_pending
+            && !self.tree_filter_editing
+            && self.tree_filter.is_empty()
+            && self.chat_selection.is_none()
+            && self.chat_search.is_none()
+            && self.link_pick_for.is_none()
+            && self.tree_marked.is_empty()
+        {
             self.tts_stop_read_on("TTS: stopped");
             return Ok(false);
         }
@@ -24266,7 +24290,12 @@ impl App {
         }
         if !self.tts.is_speaking() {
             self.modal = Modal::None;
-            self.status = "TTS: finished".into();
+            // 3.28 audit C3 — the local voice reports a failed model load or
+            // a missing output device here, not as "finished".
+            self.status = match self.tts.take_last_error() {
+                Some(e) => format!("TTS: {e}"),
+                None => "TTS: finished".into(),
+            };
         }
     }
 
@@ -24357,6 +24386,10 @@ impl App {
                 },
             };
             let text = if text.is_empty() { self.paragraph_text(id).unwrap_or_default() } else { text };
+            // 3.28 audit P4 — a blank paragraph needs no read-aloud build.
+            if text.trim().is_empty() {
+                continue;
+            }
             let body = self.aloud_text_in(&text, true);
             if body.trim().is_empty() {
                 continue;
@@ -24381,6 +24414,13 @@ impl App {
     /// 3.28 VL-H — each frame: when the paragraph is done, the next.
     pub(super) fn tts_poll_read_on(&mut self) {
         if self.read_on.is_some() && !self.tts.is_speaking() {
+            // 3.28 audit C3 — a failure ends the session instead of failing
+            // again on every following paragraph.
+            if let Some(e) = self.tts.take_last_error() {
+                self.read_on = None;
+                self.status = format!("TTS: read-on stopped: {e}");
+                return;
+            }
             self.read_on_speak(None);
         }
     }
@@ -24401,12 +24441,10 @@ impl App {
     /// `local`, offer to download it. True when the offer (or a running
     /// download's notice) took over.
     fn tts_offer_install(&mut self, after: TtsAfter) -> bool {
-        if let Some(job) = &self.tts_install {
-            let j = lock_job(job);
-            if j.result.is_none() {
-                self.status = format!("TTS: the built-in voice is still downloading ({})", j.line());
-                return true;
-            }
+        // 3.28 audit C11 — while the download runs, the current engine
+        // speaks (the offer promised as much); no second offer.
+        if self.tts_install.as_ref().is_some_and(|job| lock_job(job).result.is_none()) {
+            return false;
         }
         let cfg = &self.cfg.editor.tts;
         let engine = cfg.engine.trim().to_ascii_lowercase();
@@ -24455,7 +24493,9 @@ impl App {
         let j2 = job.clone();
         let spawned = std::thread::Builder::new().name("inkhaven-tts-install".into()).spawn(move || {
             use crate::speech::install::{self, Progress};
-            let r = (|| -> Result<(), String> {
+            // 3.28 audit C11 — a panic must still set `result`, or speech
+            // waits on a download that will never finish.
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), String> {
                 let rt = tokio::runtime::Runtime::new().map_err(|e| format!("async runtime: {e}"))?;
                 let mut fetcher = install::HttpFetch::new()?;
                 rt.block_on(install::install(&dir, &mut fetcher, |p| {
@@ -24471,8 +24511,10 @@ impl App {
                 }))?;
                 lock_job(&j2).file = "compiling the Russian stress dictionary".into();
                 let _ = crate::speech::stress::Stress::load(&dir);
+                crate::speech::stress::forget(&dir);
                 Ok(())
-            })();
+            }))
+            .unwrap_or_else(|_| Err("the download thread panicked".into()));
             lock_job(&j2).result = Some(r);
         });
         match spawned {
@@ -25437,6 +25479,11 @@ impl App {
     /// the System backend running, users can use the
     /// picker to browse + download Piper voices.
     fn open_tts_voice_picker(&mut self) {
+        // 3.28 audit C16 — the picker plays samples through the same engine,
+        // so a read-on session ends here rather than losing its paragraph.
+        if self.read_on.is_some() {
+            self.tts_stop_read_on("TTS: read-on stopped");
+        }
         // 3.28 VL-D — the built-in voice: its ten presets, no catalog.
         if self.tts.kind() == crate::tui::tts::EngineKind::Local {
             let cfg = &self.cfg.editor.tts;
@@ -25589,6 +25636,8 @@ impl App {
         }
         match key.code {
             KeyCode::Esc => {
+                // 3.28 audit C16 — a sample still playing stops with the picker.
+                self.tts.stop();
                 self.modal = super::modal::Modal::None;
                 self.status = "voice picker: closed".into();
                 true
@@ -26590,57 +26639,95 @@ impl App {
             self.status = format!("TTS save: the {} engine cannot write MP3; use .aiff", self.tts.label());
             return;
         }
+        if self.tts_save.is_some() {
+            self.status = "TTS save: the last save is still being written".into();
+            return;
+        }
         let wav_dest = if mp3 { dest.with_extension("mp3.wav.part") } else { dest.clone() };
-        // The blocking save dispatches through TtsEngine
-        // so the System (`say -o`) and future Piper
-        // (`piper > out.wav`) backends share the same
-        // call site.  Each backend handles its own
-        // parent-dir creation, subprocess lifecycle, and
-        // timeout behaviour.
-        match self.tts.speak_to_file_blocking(
+        // 3.28 audit C4 — every engine gets its directory (`audio/` on a
+        // fresh project).
+        if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                self.status = format!("TTS save: {}: {e}", parent.display());
+                return;
+            }
+        }
+        let tags = mp3.then(|| {
+            let book = self.opened.as_ref().and_then(|d| self.hierarchy.get(d.id)).and_then(|n| {
+                self.hierarchy
+                    .ancestors(n)
+                    .into_iter()
+                    .find(|a| a.kind == crate::store::node::NodeKind::Book)
+                    .map(|b| b.title.clone())
+            });
+            crate::speech::mp3::Tags {
+                title: self.opened.as_ref().map(|d| d.title.clone()),
+                album: book,
+                artist: None,
+                track: None,
+                comment: (self.tts.kind() == crate::tui::tts::EngineKind::Local)
+                    .then(|| crate::speech::mp3::voice_credit(voice_label)),
+            }
+        });
+        // 3.28 audit P1 — the local voice synthesises (and encodes) on its
+        // own thread; read-on is stopped first, as it holds the model.
+        if let Some(job) = self.tts.file_job(body, voice, Some(wpm)) {
+            if self.read_on.is_some() {
+                self.tts_stop_read_on("TTS: read-on stopped for the save");
+            }
+            self.tts.stop();
+            let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
+            let out = slot.clone();
+            let label = voice_label.to_string();
+            let spawned = std::thread::Builder::new().name("inkhaven-speech-save".into()).spawn(move || {
+                let cancel = std::sync::atomic::AtomicBool::new(false);
+                let msg = match job.run(&wav_dest, &cancel) {
+                    Ok(bytes) => save_audio_finish(&wav_dest, &dest, tags, bytes, &label),
+                    Err(e) => {
+                        if mp3 {
+                            let _ = std::fs::remove_file(&wav_dest);
+                        }
+                        format!("TTS save: {e}")
+                    }
+                };
+                *out.lock().unwrap_or_else(|p| p.into_inner()) = Some(msg);
+            });
+            match spawned {
+                Ok(_) => {
+                    self.tts_save = Some(slot);
+                    self.status = format!("TTS save: writing {} in the background…", dest_raw.trim());
+                }
+                Err(e) => self.status = format!("TTS save: cannot start the save thread: {e}"),
+            }
+            return;
+        }
+        // The subprocess engines (`say -o`, Piper) keep their blocking call
+        // with its own timeout.
+        let r = self.tts.speak_to_file_blocking(
             body,
             voice,
             Some(wpm),
             &wav_dest,
             std::time::Duration::from_secs(30),
-        ) {
-            Ok(_) if mp3 => {
-                let book = self.opened.as_ref().and_then(|d| self.hierarchy.get(d.id)).and_then(|n| {
-                    self.hierarchy
-                        .ancestors(n)
-                        .into_iter()
-                        .find(|a| a.kind == crate::store::node::NodeKind::Book)
-                        .map(|b| b.title.clone())
-                });
-                let tags = crate::speech::mp3::Tags {
-                    title: self.opened.as_ref().map(|d| d.title.clone()),
-                    album: book,
-                    artist: None,
-                    track: None,
-                    comment: (self.tts.kind() == crate::tui::tts::EngineKind::Local)
-                        .then(|| crate::speech::mp3::voice_credit(voice_label)),
-                };
-                let r = crate::speech::mp3::encode_wav(&wav_dest, &dest, crate::speech::mp3::Settings::default(), tags);
-                let _ = std::fs::remove_file(&wav_dest);
-                self.status = match r {
-                    Ok((bytes, _)) => format!(
-                        "TTS save: wrote {} ({} KB MP3 · voice={voice_label})",
-                        dest.display(),
-                        bytes / 1024,
-                    ),
-                    Err(e) => format!("TTS save: MP3: {e}"),
-                };
-            }
-            Ok(bytes) => {
-                self.status = format!(
-                    "TTS save: wrote {} ({} KB · voice={voice_label})",
-                    dest.display(),
-                    bytes / 1024,
-                );
-            }
+        );
+        self.status = match r {
+            Ok(bytes) => save_audio_finish(&wav_dest, &dest, tags, bytes, voice_label),
             Err(e) => {
-                self.status = format!("TTS save: {e}");
+                if mp3 {
+                    let _ = std::fs::remove_file(&wav_dest);
+                }
+                format!("TTS save: {e}")
             }
+        };
+    }
+
+    /// 3.28 audit P1 — the status line of a finished background save.
+    fn tts_poll_save(&mut self) {
+        let Some(slot) = &self.tts_save else { return };
+        let done = slot.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if let Some(msg) = done {
+            self.tts_save = None;
+            self.status = msg;
         }
     }
 
@@ -26663,6 +26750,11 @@ impl App {
             return Err("empty text".into());
         }
         self.tts.is_ready()?;
+        // 3.28 audit C16 — a script's or the greeting's speech replaces a
+        // read-on session cleanly instead of cutting its paragraph short.
+        if self.read_on.is_some() {
+            self.tts_stop_read_on("TTS: read-on stopped");
+        }
         let text = self.aloud_text(text);
         if text.is_empty() {
             return Err("nothing to say once markup is removed".into());
@@ -39478,6 +39570,32 @@ pub(super) struct ReadOn {
     voice_label: String,
     /// Paragraphs read so far.
     read: usize,
+}
+
+/// 3.28 VL-K / audit C15 — finish a save: for an `.mp3` path encode the
+/// WAV beside it into `<dest>.mp3.part`, rename that over `dest` and remove
+/// the WAV. The status line to show.
+fn save_audio_finish(
+    wav_dest: &std::path::Path,
+    dest: &std::path::Path,
+    tags: Option<crate::speech::mp3::Tags>,
+    bytes: u64,
+    voice_label: &str,
+) -> String {
+    let Some(tags) = tags else {
+        return format!("TTS save: wrote {} ({} KB · voice={voice_label})", dest.display(), bytes / 1024);
+    };
+    let part = dest.with_extension("mp3.part");
+    let r = crate::speech::mp3::encode_wav(wav_dest, &part, crate::speech::mp3::Settings::default(), tags)
+        .and_then(|(bytes, _)| std::fs::rename(&part, dest).map(|_| bytes));
+    let _ = std::fs::remove_file(wav_dest);
+    match r {
+        Ok(bytes) => format!("TTS save: wrote {} ({} KB MP3 · voice={voice_label})", dest.display(), bytes / 1024),
+        Err(e) => {
+            let _ = std::fs::remove_file(&part);
+            format!("TTS save: MP3: {e}")
+        }
+    }
 }
 
 /// 3.28 VL-H — a model download started from the TUI, shared with its

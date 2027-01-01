@@ -46,8 +46,25 @@ pub fn epub_chapters(path: &Path) -> Result<Book> {
     let mut archive = EpubArchive::open(bytes)?;
     let pkg = archive.package()?;
     let mut out = Vec::new();
+    // 3.28 audit S1 — the importer's budget: 512 MiB of XHTML across the
+    // book, and each spine document once (a spine that repeats one 64 MiB
+    // entry would otherwise inflate without limit).
+    const MAX_TOTAL_XHTML_BYTES: usize = 512 * 1024 * 1024;
+    let mut total = 0usize;
+    let mut seen = std::collections::HashSet::new();
     for (i, href) in pkg.spine.iter().take(10_000).enumerate() {
+        if !seen.insert(href.clone()) {
+            continue;
+        }
         let Some(bytes) = archive.read(href) else { continue };
+        total += bytes.len();
+        if total > MAX_TOTAL_XHTML_BYTES {
+            return Err(anyhow!(
+                "{}: the book's text is larger than {} MiB",
+                path.display(),
+                MAX_TOTAL_XHTML_BYTES / (1024 * 1024)
+            ));
+        }
         let xhtml = String::from_utf8_lossy(&bytes);
         let body = crate::epub_import::import::neutralize_image_refs(&crate::epub_import::xhtml::xhtml_to_typst(&xhtml));
         let title = crate::epub_import::import::first_heading(&body)
@@ -86,6 +103,11 @@ pub fn decode_text(bytes: &[u8]) -> (String, &'static str) {
     if let Ok(t) = std::str::from_utf8(bytes) {
         return (t.to_string(), "UTF-8");
     }
+    // 3.28 audit C7 — a UTF-8 file with a few stray bytes is still UTF-8
+    // (read as Windows-1251 its Cyrillic would still look like words).
+    if mostly_utf8(bytes) {
+        return (String::from_utf8_lossy(bytes).into_owned(), "UTF-8 (with invalid bytes replaced)");
+    }
     // Read as Windows-1251, a Russian text has whole Cyrillic words; a
     // Western text has Latin words with a stray Cyrillic letter ("dйjа").
     let (cp1251, _, _) = encoding_rs::WINDOWS_1251.decode(bytes);
@@ -106,10 +128,46 @@ pub fn decode_text(bytes: &[u8]) -> (String, &'static str) {
     (cp1252.into_owned(), "windows-1252")
 }
 
+/// True when at most 1 in 1 000 bytes (and at least one multi-byte
+/// sequence is valid) breaks UTF-8.
+fn mostly_utf8(bytes: &[u8]) -> bool {
+    let (mut bad, mut multi, mut rest) = (0usize, 0usize, bytes);
+    loop {
+        match std::str::from_utf8(rest) {
+            Ok(t) => {
+                multi += t.bytes().filter(|b| *b >= 0xC0).count();
+                break;
+            }
+            Err(e) => {
+                let (good, after) = rest.split_at(e.valid_up_to());
+                multi += good.iter().filter(|b| **b >= 0xC0).count();
+                let skip = e.error_len().unwrap_or(after.len()).max(1);
+                bad += skip;
+                rest = &after[skip.min(after.len())..];
+                if rest.is_empty() {
+                    break;
+                }
+            }
+        }
+    }
+    multi > 0 && bad * 1000 <= bytes.len()
+}
+
 /// The default chapter heading: a line that is only "Chapter 3",
 /// "Глава 3", "Kapitel 3", "Chapitre 3", "Capítulo 3" (or "Part", "Часть",
 /// "Teil", "Partie", "Parte"), with an optional title after it.
-pub const DEFAULT_SPLIT: &str = r"(?i)^\s*(chapter|part|глава|часть|kapitel|teil|chapitre|partie|cap[ií]tulo|parte)\s+([0-9]+|[ivxlcdm]+|[a-zа-яё-]+)\b.{0,80}$";
+///
+/// 3.28 audit C8 — the word after the keyword is a number: digits (a title
+/// may follow), a Roman numeral, or a number or ordinal word in one of the
+/// five languages ("Chapter Three", "Глава первая", "Twenty-One"); after
+/// a numeral or a word, a title needs a separator (`.`, `:`, a dash). So
+/// "Part of me wanted to stay." and "Часть правды в этом есть." are prose.
+pub const DEFAULT_SPLIT: &str = concat!(
+    r"(?i)^\s*(chapter|part|глава|часть|kapitel|teil|chapitre|partie|cap[ií]tulo|parte)\s+",
+    r"(?:[0-9]+\b(?:\s*[.:—–-]?\s*.{0,80})?",
+    r"|(?:m{0,4}(?:cm|cd|d?c{0,3})(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})",
+    r"|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|last|final|первая|первый|вторая|второй|третья|третий|четв[её]ртая|четв[её]ртый|пятая|пятый|шестая|шестой|седьмая|седьмой|восьмая|восьмой|девятая|девятый|десятая|десятый|последняя|последний|один|два|три|четыре|пять|шесть|семь|восемь|девять|десять|eins|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn|erste|erster|zweite|zweiter|dritte|dritter|vierte|vierter|fünfte|fünfter|letzte|letzter|un|une|deux|trois|quatre|cinq|sept|huit|neuf|dix|premier|première|deuxième|troisième|quatrième|cinquième|dernier|dernière|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|primero|primera|segundo|segunda|tercero|tercera|cuarto|cuarta|quinto|quinta|último|última)(?:[- ](?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|last|final|первая|первый|вторая|второй|третья|третий|четв[её]ртая|четв[её]ртый|пятая|пятый|шестая|шестой|седьмая|седьмой|восьмая|восьмой|девятая|девятый|десятая|десятый|последняя|последний|один|два|три|четыре|пять|шесть|семь|восемь|девять|десять|eins|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn|erste|erster|zweite|zweiter|dritte|dritter|vierte|vierter|fünfte|fünfter|letzte|letzter|un|une|deux|trois|quatre|cinq|sept|huit|neuf|dix|premier|première|deuxième|troisième|quatrième|cinquième|dernier|dernière|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|primero|primera|segundo|segunda|tercero|tercera|cuarto|cuarta|quinto|quinta|último|última))?)\b(?:\s*[.:—–-]\s*.{0,80})?)\s*$",
+);
 
 /// Plain text as Typst prose: markup characters are escaped, so a `*` or
 /// `#` in the file is read as written.
@@ -206,6 +264,15 @@ pub fn file_name(n: usize, total: usize, title: &str, ext: &str) -> String {
     if t.chars().count() > 80 {
         t = t.chars().take(80).collect::<String>().trim_end().to_string();
     }
+    // 3.28 audit C18 — and at most 180 bytes, well under the 255-byte name
+    // limit once the number and `.mp3.part` are added.
+    if t.len() > 180 {
+        let mut end = 180;
+        while !t.is_char_boundary(end) {
+            end -= 1;
+        }
+        t = t[..end].trim_end().to_string();
+    }
     if t.is_empty() {
         format!("{n:0width$}.{ext}")
     } else {
@@ -242,7 +309,33 @@ mod tests {
         assert_eq!(titles, vec!["Book", "Chapter 1", "Глава 2. Дорога", "Kapitel III"]);
         assert!(ch[1].body.starts_with("Chapter 1.\n"));
         assert!(!re.is_match("The chapter was long and the night was longer than any before it, and so on and on."));
+        // 3.28 audit C8 — short prose after the keyword is not a heading.
+        for prose in ["Part of me wanted to stay.", "Chapter and verse.", "Часть правды в этом есть.", "Teil des Problems war klar.", "Part did it."] {
+            assert!(!re.is_match(prose), "{prose}");
+        }
+        for heading in ["Chapter Three", "CHAPTER TWENTY-ONE: The Yard", "Глава первая", "Часть вторая. Дорога", "Kapitel 4 Der Hof", "Chapitre premier", "Capítulo XII", "Part II — Home"] {
+            assert!(re.is_match(heading), "{heading}");
+        }
         assert_eq!(text_chapters(t, "Book", None).len(), 1);
+    }
+
+    /// 3.28 audit C7 — one stray byte does not turn Russian UTF-8 into
+    /// Windows-1251 mojibake; real cp1251 is still recognised.
+    #[test]
+    fn a_stray_byte_keeps_utf8() {
+        let mut bytes = "Глава первая. Они шли к реке, и было тихо. ".repeat(50).into_bytes();
+        bytes.insert(100, 0xFF);
+        let (t, enc) = decode_text(&bytes);
+        assert!(enc.starts_with("UTF-8"), "{enc}");
+        assert!(t.contains("Они шли к реке"));
+        let (cp, _, _) = encoding_rs::WINDOWS_1251.encode("Они шли к реке, и было тихо.");
+        assert_eq!(decode_text(&cp).1, "windows-1251");
+    }
+
+    #[test]
+    fn file_names_stay_under_the_name_limit() {
+        let name = file_name(1, 9, &"𝔄".repeat(80), "mp3");
+        assert!(name.len() + ".part".len() <= 255, "{}", name.len());
     }
 
     #[test]

@@ -65,7 +65,7 @@ const ES_MONTHS: [&str; 12] = [
 // ── ISO dates ───────────────────────────────────────────────────────────
 
 static ISO_DATE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\b(\d{4})-(\d{2})-(\d{2})\b").unwrap());
+    LazyLock::new(|| Regex::new(r"\b([0-9]{4})-([0-9]{2})-([0-9]{2})\b").unwrap());
 
 /// `2021-03-05` → the date as the language writes it, for the later rules.
 fn iso_dates(t: &str, lang: &str) -> String {
@@ -101,6 +101,29 @@ enum When {
     BeforeName,
     /// May end a sentence (`etc.`): keep a full stop when it does.
     Ends,
+    /// 3.28 audit C10 — Russian `им.` (имени): only before an initial or a
+    /// name in the genitive (им. Пушкина, им. М. В. Ломоносова, им.
+    /// Горького), so the pronoun ending a sentence ("сказал им. Потом")
+    /// stays a pronoun.
+    BeforeGenitiveName,
+    /// 3.28 audit C10 — Russian `см.` (смотри): not after a number, where
+    /// it is centimetres ("5 см." is not "пять смотри").
+    NotAfterNumber,
+}
+
+/// A capitalised initial (`М.`) or a word with a genitive ending.
+fn genitive_name(next: &str) -> bool {
+    let word: String = next.chars().take_while(|c| c.is_alphabetic() || *c == '-').collect();
+    let first_upper = word.chars().next().is_some_and(char::is_uppercase);
+    if !first_upper {
+        return false;
+    }
+    let n = word.chars().count();
+    if n == 1 {
+        return next[word.len()..].starts_with('.');
+    }
+    // Not -ой: "сказал им. Длиной…" is far commoner than им. Крупской.
+    n >= 4 && ["а", "я", "ого", "его"].iter().any(|e| word.ends_with(e))
 }
 
 /// (written, spoken, when), longest first where one is a prefix of another.
@@ -147,11 +170,11 @@ fn abbreviation_table(lang: &str) -> &'static [(&'static str, &'static str, When
             ("т. н.", "так называемый", Any),
             ("т.н.", "так называемый", Any),
             ("напр.", "например", Any),
-            ("см.", "смотри", Any),
+            ("см.", "смотри", NotAfterNumber),
             ("ср.", "сравни", Any),
             ("проф.", "профессор", Any),
             ("акад.", "академик", Any),
-            ("им.", "имени", Any),
+            ("им.", "имени", BeforeGenitiveName),
             ("ул.", "улица", Any),
             ("стр.", "страница", BeforeNumber),
             ("с.", "страница", BeforeNumber),
@@ -256,6 +279,8 @@ fn abbreviations(t: &str, lang: &str) -> String {
                 When::Any | When::Ends => true,
                 When::BeforeNumber => next_word.chars().next().is_some_and(|c| c.is_ascii_digit()),
                 When::BeforeName => spaced && next_word.chars().next().is_some_and(char::is_uppercase),
+                When::BeforeGenitiveName => spaced && genitive_name(next_word),
+                When::NotAfterNumber => !out[..start].trim_end_matches(is_space).ends_with(|c: char| c.is_ascii_digit()),
             };
             res.push_str(&out[pos..start]);
             if left_ok && right_ok && cond_ok {
@@ -301,16 +326,16 @@ static EN_ST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(^|[^\w])St\.\s*(\
 // ── Written dates ───────────────────────────────────────────────────────
 
 static EN_MONTH_DAY: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:(,?\s+)(\d{4})\b)?").unwrap()
+    Regex::new(r"\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+([0-9]{1,2})(?:st|nd|rd|th)?\b(?:(,?\s+)([0-9]{4})\b)?").unwrap()
 });
 static EN_DAY_MONTH: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b(\d{1,2})(?:st|nd|rd|th)?\s+(January|February|March|April|May|June|July|August|September|October|November|December)\b(?:\s+(\d{4})\b)?").unwrap()
+    Regex::new(r"\b([0-9]{1,2})(?:st|nd|rd|th)?\s+(January|February|March|April|May|June|July|August|September|October|November|December)\b(?:\s+([0-9]{4})\b)?").unwrap()
 });
 static RU_DATE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?:(\w+)\s+)?\b(\d{1,2})\s+(января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря)\b(?:\s+(\d{3,4})(?:\s*(?:года\b|г\.))?)?").unwrap()
+    Regex::new(r"(?:(\w+)\s+)?\b([0-9]{1,2})\s+(января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря)\b(?:\s+([0-9]{3,4})(?:\s*(?:года\b|г\.))?)?").unwrap()
 });
 static DE_DATE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b(\d{1,2})\.\s*(Januar|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember)\b").unwrap()
+    Regex::new(r"\b([0-9]{1,2})\.\s*(Januar|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember)\b").unwrap()
 });
 
 fn written_dates(t: &str, lang: &str) -> String {
@@ -373,18 +398,18 @@ fn written_dates(t: &str, lang: &str) -> String {
 
 // ── Ordinals ────────────────────────────────────────────────────────────
 
-static EN_ORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(\d+)(st|nd|rd|th)\b").unwrap());
-static FR_ORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(\d+)(ère|re|er|ème|eme|e)\b").unwrap());
-static ES_ORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(\d+)\.?([ºª])").unwrap());
+static EN_ORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b([0-9]+)(st|nd|rd|th)\b").unwrap());
+static FR_ORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b([0-9]+)(ère|re|er|ème|eme|e)\b").unwrap());
+static ES_ORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b([0-9]+)\.?([ºª])").unwrap());
 static RU_ORD: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b(\d+)-(ыми|ими|ми|ого|его|го|ому|ему|му|ый|ий|ой|й|ая|яя|я|ое|ее|ые|ие|е|ых|их|х|ом|ем|м|ым|им)\b(\s+год)?").unwrap()
+    Regex::new(r"\b([0-9]+)-(ыми|ими|ми|ого|его|го|ому|ему|му|ый|ий|ой|й|ая|яя|я|ое|ее|ые|ие|е|ых|их|х|ом|ем|м|ым|им)\b(\s+год)?").unwrap()
 });
 static RU_YEAR: LazyLock<Regex> = LazyLock::new(|| {
     // Three or four digits: "2 года" is two years, not the second year.
-    Regex::new(r"(?:(\w+)\s+)?\b(\d{3,4})\s*(?:(годом|году|года|год)\b|(гг?\.))").unwrap()
+    Regex::new(r"(?:(\w+)\s+)?\b([0-9]{3,4})\s*(?:(годом|году|года|год)\b|(гг?\.))").unwrap()
 });
 static RU_SCALE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\b(\d+)\s*(млрд|млн|тыс)\b\.?").unwrap());
+    LazyLock::new(|| Regex::new(r"\b([0-9]+)\s*(млрд|млн|тыс)\b\.?").unwrap());
 
 fn ordinals(t: &str, lang: &str) -> String {
     match lang {
@@ -450,7 +475,11 @@ fn ordinals(t: &str, lang: &str) -> String {
             });
             RU_SCALE
                 .replace_all(&t, |c: &Captures| {
-                    let n: u64 = c[1].parse().unwrap_or(0);
+                    // 3.28 audit C1 — past MAX (or past u64) leave it to the
+                    // digit reading below instead of "ноль тысяч".
+                    let Some(n) = c[1].parse::<u64>().ok().filter(|n| *n <= numbers::MAX) else {
+                        return c[0].to_string();
+                    };
                     let (g, forms) = match &c[2] {
                         "млрд" => (RuGender::Masc, ["миллиард", "миллиарда", "миллиардов"]),
                         "млн" => (RuGender::Masc, ["миллион", "миллиона", "миллионов"]),
@@ -470,7 +499,7 @@ fn ordinals(t: &str, lang: &str) -> String {
 
 // ── Times and ranges ────────────────────────────────────────────────────
 
-static TIME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b([01]?\d|2[0-3]):([0-5]\d)\b").unwrap());
+static TIME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b([01]?[0-9]|2[0-3]):([0-5][0-9])\b").unwrap());
 
 fn times(t: &str, lang: &str) -> String {
     TIME.replace_all(t, |c: &Captures| {
@@ -507,7 +536,7 @@ fn times(t: &str, lang: &str) -> String {
     .into_owned()
 }
 
-static RANGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d)\s*[–-]\s*(\d)").unwrap());
+static RANGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([0-9])\s*[–-]\s*([0-9])").unwrap());
 
 /// `1914–1918` → "1914 to 1918". Russian keeps the dash, read as a pause.
 fn ranges(t: &str, lang: &str) -> String {
@@ -526,9 +555,9 @@ fn ranges(t: &str, lang: &str) -> String {
 /// The integer part (with the language's grouping) and an optional fraction.
 fn number_pattern(lang: &str) -> &'static str {
     match lang {
-        "en" => r"(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?",
-        "de" | "es" => r"(\d{1,3}(?:\.\d{3})+|\d+)(?:[.,](\d+))?",
-        _ => r"(\d{1,3}(?:[\x{00A0}\x{202F}\x{2009}]\d{3})+|\d+)(?:[.,](\d+))?",
+        "en" => r"([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.([0-9]+))?",
+        "de" | "es" => r"([0-9]{1,3}(?:\.[0-9]{3})+|[0-9]+)(?:[.,]([0-9]+))?",
+        _ => r"([0-9]{1,3}(?:[\x{00A0}\x{202F}\x{2009}][0-9]{3})+|[0-9]+)(?:[.,]([0-9]+))?",
     }
 }
 
@@ -612,10 +641,10 @@ fn spell(n: &Num, lang: &str) -> String {
 }
 
 static MONEY_BEFORE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"([$€£₽])\s?(\d{1,3}(?:[,.\x{00A0}\x{202F}]\d{3})+|\d+)(?:[.,](\d{2}))?\b").unwrap()
+    Regex::new(r"([$€£₽])\s?([0-9]{1,3}(?:[,.\x{00A0}\x{202F}][0-9]{3})+|[0-9]+)(?:[.,]([0-9]{2}))?\b").unwrap()
 });
 static MONEY_AFTER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b(\d{1,3}(?:[,.\x{00A0}\x{202F}]\d{3})+|\d+)(?:[.,](\d{2}))?\s?(€|\$|£|₽|руб\.|EUR\b|USD\b)").unwrap()
+    Regex::new(r"\b([0-9]{1,3}(?:[,.\x{00A0}\x{202F}][0-9]{3})+|[0-9]+)(?:[.,]([0-9]{2}))?\s?(€|\$|£|₽|руб\.|EUR\b|USD\b)").unwrap()
 });
 
 #[derive(Clone, Copy)]
@@ -866,6 +895,20 @@ mod tests {
         assert_eq!(expand("т. е. книги, журналы и т. д. Потом", "ru"), "то есть книги, журналы и так далее. Потом");
         assert_eq!(expand("см. с. 12", "ru"), "смотри страница двенадцать");
         assert_eq!(expand("3 млн жителей", "ru"), "три миллиона жителей");
+        // 3.28 audit C20 — non-ASCII digits are left as written, not
+        // dropped or read as zero.
+        assert_eq!(expand("١٢٣ млн", "ru"), "١٢٣ млн");
+        assert!(!expand("١٢٣", "en").is_empty());
+        // 3.28 audit C10 — the pronoun and centimetres stay.
+        assert_eq!(expand("Я сказал им. Потом ушёл.", "ru"), "Я сказал им. Потом ушёл.");
+        assert!(expand("Я сказал им. Длиной в метр.", "ru").starts_with("Я сказал им."));
+        assert!(expand("театр им. Пушкина", "ru").contains("имени Пушкина"));
+        assert!(expand("университет им. М. В. Ломоносова", "ru").contains("имени"));
+        assert!(!expand("длиной 5 см.", "ru").contains("смотри"));
+        assert!(expand("см. главу 3", "ru").starts_with("смотри"));
+        // 3.28 audit C1 — this panicked (RU_HUNDREDS[10]).
+        let huge = expand("1000000000000 тыс. рублей", "ru");
+        assert!(!huge.contains("ноль тысяч"), "{huge}");
         assert_eq!(expand("рост на 21 %", "ru"), "рост на двадцать один процент");
         assert_eq!(expand("5 руб.", "ru"), "пять рублей");
         assert_eq!(expand("в 7:30", "ru"), "в семь часов тридцать минут");

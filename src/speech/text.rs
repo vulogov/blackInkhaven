@@ -155,6 +155,16 @@ fn split_long(sentence: &str, max: usize, chunks: &mut Vec<String>) {
         if clen(&piece) > max {
             flush(&mut current, chunks);
             for word in piece.split_whitespace() {
+                // 3.28 audit P3 — one "word" past the cap (a URL, base64)
+                // is cut into pieces, or it reaches the model whole.
+                if clen(word) > max {
+                    flush(&mut current, chunks);
+                    let cs: Vec<char> = word.chars().collect();
+                    for piece in cs.chunks(max.max(1)) {
+                        chunks.push(piece.iter().collect());
+                    }
+                    continue;
+                }
                 if !current.is_empty() && clen(&current) + 1 + clen(word) > max {
                     flush(&mut current, chunks);
                 }
@@ -272,6 +282,10 @@ mod tests {
         assert!(sentences("  ").is_empty());
         let long = "word ".repeat(200);
         assert!(sentences(&long).iter().all(|s| s.chars().count() <= MAX_CHUNK_CHARS));
+        // 3.28 audit P3 — a single 5 000-char word is cut too.
+        let blob = "x".repeat(5_000);
+        let parts = sentences(&blob);
+        assert!(parts.len() >= 17 && parts.iter().all(|s| s.chars().count() <= MAX_CHUNK_CHARS));
     }
 
     #[test]

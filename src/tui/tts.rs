@@ -299,6 +299,21 @@ impl TtsEngine {
         }
     }
 
+    /// 3.28 audit P1 — for the local voice, the file synthesis as a job the
+    /// caller runs off the UI thread. `None` for the subprocess engines,
+    /// which keep their blocking call and their own timeout.
+    pub(crate) fn file_job(
+        &self,
+        text: &str,
+        voice: &str,
+        rate_wpm: Option<u16>,
+    ) -> Option<super::local_tts::FileJob> {
+        match self {
+            Self::Local(l) => Some(l.file_job(text, voice, rate_wpm)),
+            _ => None,
+        }
+    }
+
     /// True while a `speak` subprocess is still running.
     /// Cheap; non-blocking.
     pub(crate) fn is_speaking(&mut self) -> bool {

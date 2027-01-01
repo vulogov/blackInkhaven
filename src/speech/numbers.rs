@@ -165,6 +165,15 @@ const RU_HUNDREDS: [&str; 10] = [
     "девятьсот",
 ];
 
+/// Each digit as its own word, for numbers past [`MAX`].
+fn ru_digits(n: u64, ones: [&str; 20]) -> String {
+    n.to_string()
+        .bytes()
+        .map(|b| ones[(b - b'0') as usize])
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn ru_below_1000(n: u64, g: RuGender) -> Vec<&'static str> {
     let mut w = Vec::new();
     let (h, r) = (n / 100, n % 100);
@@ -191,6 +200,11 @@ fn ru_below_1000(n: u64, g: RuGender) -> Vec<&'static str> {
 pub fn ru_cardinal(n: u64, g: RuGender) -> String {
     if n == 0 {
         return "ноль".into();
+    }
+    // 3.28 audit C1 — above MAX the billions group passes 999 and would
+    // index past the tables; read such a number digit by digit.
+    if n > MAX {
+        return ru_digits(n, RU_ONES_M);
     }
     let groups: [(u64, RuGender, [&str; 3]); 3] = [
         (1_000_000_000, RuGender::Masc, ["миллиард", "миллиарда", "миллиардов"]),
@@ -250,6 +264,9 @@ fn ru_below_1000_gen(n: u64, g: RuGender) -> Vec<&'static str> {
 pub fn ru_cardinal_gen(n: u64, g: RuGender) -> String {
     if n == 0 {
         return "ноля".into();
+    }
+    if n > MAX {
+        return ru_digits(n, RU_ONES_GEN);
     }
     let groups: [(u64, RuGender, [&str; 2]); 3] = [
         (1_000_000_000, RuGender::Masc, ["миллиарда", "миллиардов"]),
@@ -868,4 +885,12 @@ mod tests {
         assert_eq!(digits("007", "en"), "zero zero seven");
         assert_eq!(digits("12", "ru"), "один два");
     }
+
+    #[test]
+    fn russian_cardinals_past_max_are_read_digit_by_digit_not_panicking() {
+        assert_eq!(ru_cardinal(MAX + 1, RuGender::Masc).split(' ').count(), 13);
+        assert!(ru_cardinal(u64::MAX, RuGender::Fem).starts_with("один восемь"));
+        assert!(ru_cardinal_gen(u64::MAX, RuGender::Masc).starts_with("одного восьми"));
+    }
+
 }

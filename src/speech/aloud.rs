@@ -74,7 +74,9 @@ pub struct Aloud {
 /// Build the spoken text of a Typst body. `cites` resolves `@key` citations
 /// when [`Citations::Spoken`]; without it every citation is dropped.
 pub fn build(body: &str, opts: &Options, cites: Option<&mut CiteLinker>) -> Aloud {
-    let body = drop_leading_heading(body);
+    let body = crate::speech::strip_nonchars(body);
+    let body = compose_cyrillic(&body);
+    let body = drop_leading_heading(&body);
     let body = BLOCK_COMMENT.replace_all(&body, "").into_owned();
     let body = CITE_CALL
         .replace_all(&body, |c: &regex::Captures| match c.get(2) {
@@ -132,8 +134,9 @@ pub fn build(body: &str, opts: &Options, cites: Option<&mut CiteLinker>) -> Alou
     if let Some(say) = opts.say {
         joined = say.apply(&joined);
         if !opts.segments {
-            // Only the local voice reads stress marks.
-            joined.retain(|c| c != '\u{301}' && c != '\u{300}');
+            // Only the local voice reads stress marks. 3.28 audit C19 —
+            // only marks on Cyrillic letters: a decomposed French é stays.
+            joined = strip_cyrillic_stress(&joined);
         }
     }
     // The base language: the book's, else detected from the text outside the
@@ -327,15 +330,83 @@ fn drop_cites(s: &str) -> String {
     out
 }
 
+/// 3.28 audit C19 — decomposed й and ё (pasted text, some macOS sources)
+/// as single letters, so a word is not split at U+0306 / U+0308. Only
+/// these two: full NFC would also fold an author's grave stress mark into
+/// ѐ / ѝ.
+fn compose_cyrillic(s: &str) -> std::borrow::Cow<'_, str> {
+    if !s.contains(['\u{306}', '\u{308}']) {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        let prev = out.chars().next_back();
+        let composed = match (prev, c) {
+            (Some('и'), '\u{306}') => Some('й'),
+            (Some('И'), '\u{306}') => Some('Й'),
+            (Some('е'), '\u{308}') => Some('ё'),
+            (Some('Е'), '\u{308}') => Some('Ё'),
+            _ => None,
+        };
+        match composed {
+            Some(k) => {
+                out.pop();
+                out.push(k);
+            }
+            None => out.push(c),
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
+/// Acute and grave marks after a Cyrillic letter removed; others kept.
+fn strip_cyrillic_stress(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        let after_cyrillic = out.chars().next_back().is_some_and(|p| matches!(p, '\u{0400}'..='\u{04FF}'));
+        if matches!(c, '\u{301}' | '\u{300}') && after_cyrillic {
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// Typst inline markup to its spoken words.
 fn strip_inline(s: &str) -> String {
     let chars: Vec<char> = s.chars().collect();
     let mut out = String::with_capacity(s.len());
-    inline_into(&chars, &mut out);
+    inline_into(&chars, &mut out, 0);
     out
 }
 
-fn inline_into(chars: &[char], out: &mut String) {
+/// 3.28 audit P6 — nesting past this is read as text (an untrusted body of
+/// `#e[#e[#e[…` would otherwise recurse until the thread's stack overflows).
+const MAX_DEPTH: usize = 64;
+/// 3.28 audit P6 — how far a call's brackets are searched for their match,
+/// so a line full of unclosed `#name(` is not rescanned to its end each time.
+const MAX_CALL_SPAN: usize = 20_000;
+
+fn inline_into(chars: &[char], out: &mut String, depth: usize) {
+    if depth > MAX_DEPTH {
+        // The words only: no call names, brackets or emphasis marks.
+        let mut k = 0;
+        while k < chars.len() {
+            let c = chars[k];
+            if c == '#' {
+                k += 1;
+                while k < chars.len() && (chars[k].is_alphanumeric() || matches!(chars[k], '_' | '-' | '.')) {
+                    k += 1;
+                }
+                continue;
+            }
+            if !matches!(c, '[' | ']' | '(' | ')' | '*' | '_' | '`' | '$') {
+                out.push(c);
+            }
+            k += 1;
+        }
+        return;
+    }
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
@@ -346,7 +417,12 @@ fn inline_into(chars: &[char], out: &mut String) {
                     Some('u') if chars.get(i + 2) == Some(&'{') => {
                         if let Some(end) = chars[i + 3..].iter().position(|&c| c == '}') {
                             let hex: String = chars[i + 3..i + 3 + end].iter().collect();
-                            if let Some(ch) = u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+                            // 3.28 audit S3 — never a language-switch marker.
+                            if let Some(ch) = u32::from_str_radix(&hex, 16)
+                                .ok()
+                                .and_then(char::from_u32)
+                                .filter(|c| !('\u{FDD0}'..='\u{FDEF}').contains(c))
+                            {
                                 out.push(ch);
                             }
                             i += 4 + end;
@@ -399,7 +475,7 @@ fn inline_into(chars: &[char], out: &mut String) {
                 Some((name, contents, end)) => {
                     if name != "footnote" {
                         for content in contents {
-                            inline_into(content, out);
+                            inline_into(content, out, depth + 1);
                         }
                     }
                     i = end;
@@ -456,7 +532,8 @@ fn matching(chars: &[char], open: usize, l: char, r: char) -> Option<usize> {
     let mut depth = 0usize;
     let mut in_str = false;
     let mut k = open;
-    while k < chars.len() {
+    let stop = chars.len().min(open.saturating_add(MAX_CALL_SPAN));
+    while k < stop {
         let c = chars[k];
         if c == '\\' {
             k += 2;
@@ -504,6 +581,26 @@ mod tests {
             plain(body),
             "Helena paused at the door. She knew it.\nThe yard\nSee the map and Rome."
         );
+    }
+
+    /// 3.28 audit P6 — deep nesting is read as text past MAX_DEPTH instead
+    /// of recursing once per level.
+    #[test]
+    fn deep_nesting_is_cut_off_not_recursed() {
+        let n = 1_500;
+        let body = format!("{}word{}", "#emph[".repeat(n), "]".repeat(n));
+        assert_eq!(plain(&body), "word");
+        let open = format!("Start {} tail", "#f(".repeat(2_000));
+        assert!(plain(&open).ends_with("tail"));
+    }
+
+    /// 3.28 audit C19 — Russian stress marks go for `say`, a decomposed
+    /// French accent stays, and a decomposed й is one letter.
+    #[test]
+    fn only_cyrillic_stress_marks_are_stripped() {
+        assert_eq!(strip_cyrillic_stress("река\u{301} cafe\u{301}"), "река cafe\u{301}");
+        assert_eq!(compose_cyrillic("мои\u{306} е\u{308}ж"), "мой ёж");
+        assert_eq!(compose_cyrillic("plain"), "plain");
     }
 
     #[test]

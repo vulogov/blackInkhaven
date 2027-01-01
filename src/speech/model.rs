@@ -97,11 +97,32 @@ impl std::fmt::Debug for Model {
     }
 }
 
+/// 3.28 audit P3 — the most text ids one chunk sends to the model.
+const MAX_IDS: usize = 2 * text::MAX_CHUNK_CHARS + 64;
+
+/// 3.28 audit S2 — the longest pause between sentences a config may ask for.
+pub const MAX_PAUSE_SECS: f32 = 5.0;
+
+/// Samples of silence for `secs` at `sr`, clamped to [0, MAX_PAUSE_SECS];
+/// NaN and infinity read as the 0.3 s default. A project can set the key,
+/// so `1e6` must not ask for 176 GB.
+pub fn pause_samples(secs: f32, sr: u32) -> usize {
+    let secs = if secs.is_finite() { secs.clamp(0.0, MAX_PAUSE_SECS) } else { 0.3 };
+    (secs * sr as f32) as usize
+}
+
+/// 3.28 audit S2 — ONNX threads per session: at least 1, at most the
+/// machine's parallelism (a project can set the key).
+pub fn clamp_threads(threads: usize) -> usize {
+    let cap = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    threads.clamp(1, cap)
+}
+
 fn session(path: &Path, threads: usize) -> Result<Session, String> {
     let what = path.display().to_string();
     Session::builder()
         .map_err(ort_err(&what))?
-        .with_intra_threads(threads.max(1))
+        .with_intra_threads(clamp_threads(threads))
         .map_err(|e| format!("{what}: {e}"))?
         .commit_from_file(path)
         .map_err(|e| format!("{what}: {e}"))
@@ -175,7 +196,7 @@ impl Model {
         mut sink: impl FnMut(&[f32]) -> bool,
     ) -> Result<(), String> {
         let chunks = text::chunk(req.text, text::MAX_CHUNK_CHARS);
-        let pause = vec![0.0f32; (req.pause_secs.max(0.0) * self.sample_rate() as f32) as usize];
+        let pause = vec![0.0f32; pause_samples(req.pause_secs, self.sample_rate())];
         for (i, chunk) in chunks.iter().enumerate() {
             if cancel.load(Ordering::Relaxed) {
                 return Ok(());
@@ -198,7 +219,10 @@ impl Model {
 
     fn infer_chunk(&mut self, chunk: &str, req: &Request<'_>, cancel: &AtomicBool) -> Result<Vec<f32>, String> {
         let prepared = text::prepare(chunk, req.lang)?;
-        let ids = self.ids(&prepared);
+        let mut ids = self.ids(&prepared);
+        // 3.28 audit P3 — NFKD can lengthen a chunk (U+FDFA is 18 code
+        // points); the encoder's cost grows with n², so cap what it gets.
+        ids.truncate(MAX_IDS);
         let n = ids.len();
         if n == 0 {
             return Ok(Vec::new());
@@ -286,5 +310,23 @@ impl Model {
         let out = self.voc.run(ort::inputs! {"latent" => &latent_v}).map_err(ort_err("vocoder"))?;
         let (_, wav) = out["wav_tts"].try_extract_tensor::<f32>().map_err(ort_err("wav"))?;
         Ok(wav[..wav_len.min(wav.len())].to_vec())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 3.28 audit S2 — a project's config cannot ask for 176 GB of silence
+    /// or a 100 000-thread pool.
+    #[test]
+    fn pause_and_threads_are_clamped() {
+        assert_eq!(pause_samples(0.3, 1000), 300);
+        assert_eq!(pause_samples(1e6, 1000), 5000);
+        assert_eq!(pause_samples(f32::INFINITY, 1000), 300);
+        assert_eq!(pause_samples(f32::NAN, 1000), 300);
+        assert_eq!(pause_samples(-1.0, 1000), 0);
+        assert_eq!(clamp_threads(0), 1);
+        assert!(clamp_threads(100_000) <= std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4));
     }
 }

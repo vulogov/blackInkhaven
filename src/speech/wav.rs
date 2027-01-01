@@ -37,6 +37,17 @@ pub fn write(path: &Path, samples: &[f32], sample_rate: u32) -> std::io::Result<
     Ok(bytes.len() as u64)
 }
 
+/// 3.28 audit S5 — [`write`], but only to a file that does not exist yet
+/// (`O_EXCL`: a planted file or symlink in a shared temp directory is
+/// refused, never followed or truncated).
+pub fn write_new(path: &Path, samples: &[f32], sample_rate: u32) -> std::io::Result<u64> {
+    let bytes = encode(samples, sample_rate);
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    f.write_all(&bytes)?;
+    f.flush()?;
+    Ok(bytes.len() as u64)
+}
+
 /// 3.28 VL-J — a WAV written as it is synthesised, so a long book keeps
 /// memory flat. The header's sizes are filled in by [`WavWriter::finish`].
 pub struct WavWriter {
@@ -59,6 +70,14 @@ impl WavWriter {
     }
 
     pub fn write(&mut self, samples: &[f32]) -> std::io::Result<()> {
+        // 3.28 audit C9 — fail when the limit is reached, not after the
+        // whole book has been synthesised (64 KiB kept for the tags).
+        let bytes = (self.samples + samples.len() as u64) * 2;
+        if 44 + bytes + MAX_INFO_BYTES > u64::from(u32::MAX) {
+            return Err(std::io::Error::other(
+                "audio longer than a WAV can hold (4 GiB, about 13 hours); use --format mp3 or one file per chapter",
+            ));
+        }
         for &s in samples {
             let v = if s.is_finite() { (s.clamp(-1.0, 1.0) * 32767.0) as i16 } else { 0 };
             self.file.write_all(&v.to_le_bytes())?;
@@ -91,7 +110,8 @@ impl WavWriter {
         self.file.flush()?;
         let mut f = self.file.into_inner().map_err(|e| e.into_error())?;
         let mut h = header(data_len, sample_rate);
-        let riff = 36u32.saturating_add(data_len).saturating_add(info.len() as u32);
+        let riff = u32::try_from(36 + u64::from(data_len) + info.len() as u64)
+            .map_err(|_| std::io::Error::other("audio longer than a WAV can hold (4 GiB); split it"))?;
         h[4..8].copy_from_slice(&riff.to_le_bytes());
         f.seek(std::io::SeekFrom::Start(0))?;
         f.write_all(&h)?;
@@ -99,6 +119,9 @@ impl WavWriter {
         Ok(44 + u64::from(data_len) + info.len() as u64)
     }
 }
+
+/// Room kept below the RIFF limit for the `LIST INFO` chunk.
+const MAX_INFO_BYTES: u64 = 64 * 1024;
 
 /// A `LIST INFO` chunk; empty when there are no tags.
 fn info_chunk(tags: &Tags) -> Vec<u8> {

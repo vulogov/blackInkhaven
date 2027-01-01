@@ -72,7 +72,20 @@ const NUMBER_STEMS: &[&str] = &[
     "двест", "двухсот", "трист", "трёхсот", "четырест", "четырёхсот", "пятьсот", "пятисот", "шестьсот",
     "шестисот", "семьсот", "семисот", "восемьсот", "восьмисот", "девятьсот", "девятисот", "двенадцат",
     "четыр", "четвёрт", "четверт", "пят", "шест", "семь", "семи", "седьм", "семнадцат", "восем",
-    "восьм", "девят", "десят",
+    "восьм", "девят", "десят", "одиннадцат", "тринадцат", "четырнадцат", "пятнадцат", "шестнадцат",
+    "восемнадцат", "девятнадцат",
+];
+
+/// 3.28 audit C21 — what may follow a stem in a number word: the case
+/// endings of cardinals, ordinals and `-ый` / `-овой` / `-ный` forms. A
+/// bare prefix caught пятно́, семина́р, шестерня́.
+const NUMBER_ENDINGS: &[&str] = &[
+    "", "ь", "и", "ью", "а", "у", "е", "о", "ем", "ём", "ёх", "ех", "ьмя", "ям", "ями", "ях", "ами",
+    "ам", "ах", "ей", "ов", "ы", "ом", "ой", "ый", "ий", "ая", "ое", "ую", "ые", "ых", "ым", "ыми",
+    "ого", "ому", "ового", "овому", "овым", "овом", "овой", "овая", "овое", "овую", "овые", "овых",
+    "овыми", "ный", "ная", "ное", "ную", "ного", "ному", "ным", "ном", "ной", "ные", "ных", "ными",
+    // Collectives: пя́теро, шестеры́х, се́меро.
+    "еро", "ерых", "ерым", "ерыми",
 ];
 
 fn is_number_word(word: &[char]) -> bool {
@@ -80,7 +93,9 @@ fn is_number_word(word: &[char]) -> bool {
         word.iter().filter(|c| **c != ACUTE && **c != GRAVE).flat_map(|c| c.to_lowercase()).collect();
     // A stem in ь (семь) is not a number before a vowel (семья́, семьи́).
     NUMBER_STEMS.iter().any(|s| {
-        plain.strip_prefix(s).is_some_and(|rest| !(s.ends_with('ь') && rest.chars().next().is_some_and(is_vowel)))
+        plain.strip_prefix(s).is_some_and(|rest| {
+            NUMBER_ENDINGS.contains(&rest) && !(s.ends_with('ь') && rest.chars().next().is_some_and(is_vowel))
+        })
     })
 }
 
@@ -177,4 +192,17 @@ mod tests {
         assert_eq!(respell("Девятьсо́т"), "Дивитсо́т");
         assert_eq!(respell("Пятьдеся́т"), "Пидися́т");
     }
+
+    /// 3.28 audit C21 — a stem is a number word only with a number's ending.
+    #[test]
+    fn only_number_words_are_number_words() {
+        let w = |s: &str| super::is_number_word(&s.chars().collect::<Vec<_>>());
+        for yes in ["пять", "пяти", "пятого", "пятнадцати", "двадцатью", "тысячами", "сорокового", "девяносто", "четырьмя", "миллионный"] {
+            assert!(w(yes), "{yes}");
+        }
+        for no in ["пятно", "пятница", "семинар", "шестерня", "десятки", "семья"] {
+            assert!(!w(no), "{no}");
+        }
+    }
+
 }

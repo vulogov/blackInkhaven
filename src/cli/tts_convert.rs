@@ -94,8 +94,14 @@ pub fn run(project: &Path, a: &Args) -> Result<()> {
             if a.single {
                 bail!("--single is for EPUB files; a TXT file is one file unless --split");
             }
+            // 3.28 audit P5 — a text file is read whole; refuse a huge one.
+            let len = std::fs::metadata(&a.input).map_err(|e| anyhow!("{}: {e}", a.input.display()))?.len();
+            if len > MAX_TXT_BYTES {
+                bail!("{}: {} is larger than the {} MiB a text file may be", a.input.display(), mb(len), MAX_TXT_BYTES >> 20);
+            }
             let bytes = std::fs::read(&a.input).map_err(|e| anyhow!("{}: {e}", a.input.display()))?;
             let (text, encoding) = convert::decode_text(&bytes);
+            drop(bytes);
             if encoding != "UTF-8" {
                 println!("encoding: {encoding}");
             }
@@ -175,6 +181,15 @@ pub fn run(project: &Path, a: &Args) -> Result<()> {
         let file = if file.is_dir() { file.join(format!("{stem}.{ext}")) } else { file };
         vec![file]
     };
+    // 3.28 audit C13 — never write over the input.
+    if targets.iter().any(|t| same_file(t, &a.input)) {
+        bail!("{}: the output would replace the input; give another -o", a.input.display());
+    }
+    // 3.28 audit C14 — --resume keeps finished chapter files; one file has
+    // nothing to keep.
+    if a.resume && !many {
+        bail!("--resume keeps finished chapter files, so it needs one file per chapter (an EPUB without --single, or a TXT with --split)");
+    }
     let speed = crate::speech::speed_from_wpm(a.rate);
     let voice_of = |lang: &str| crate::speech::voice_for(&voice, lang, &local.voices).to_string();
 
@@ -201,6 +216,18 @@ pub fn run(project: &Path, a: &Args) -> Result<()> {
     println!("total:    {words} words, ~{}", hours(convert::estimated_minutes(words, speed)));
     if let Some(m) = mp3 {
         println!("format:   MP3, {}", m.label());
+    }
+    // 3.28 audit C9 — a single WAV holds about 13 hours; say so before
+    // hours of synthesis, not after.
+    if !many && mp3.is_none() && convert::estimated_minutes(words, speed) > WAV_MAX_MINUTES {
+        let msg = format!(
+            "~{} is more than one WAV file can hold (about 13 hours); use --format mp3, or drop --single for one file per chapter",
+            hours(convert::estimated_minutes(words, speed))
+        );
+        if !a.dry_run {
+            bail!(msg);
+        }
+        println!("warning:  {msg}");
     }
     if a.dry_run {
         if !many {
@@ -234,13 +261,15 @@ pub fn run(project: &Path, a: &Args) -> Result<()> {
     eprintln!("{:.1}s", started.elapsed().as_secs_f32());
     let sr = model.sample_rate();
     let cancel = AtomicBool::new(false);
-    let gap = vec![0.0f32; (local.pause_secs.max(0.0) * sr as f32) as usize];
+    let gap = vec![0.0f32; crate::speech::model::pause_samples(local.pause_secs, sr)];
     let chapter_gap = vec![0.0f32; (CHAPTER_PAUSE_SECS * sr as f32) as usize];
 
     let mut progress = Progress::new(planned.iter().map(|p| p.text.chars().count()).sum());
     let mut written: Vec<(PathBuf, u64, f64)> = Vec::new();
     let mut kept = 0usize;
     let mut single: Option<(Sink, PathBuf)> = None;
+    // 3.28 audit C14 — an error leaves no `.part` behind.
+    let mut single_guard = PartGuard(None);
     let voices: std::collections::BTreeSet<String> = planned.iter().map(|p| voice_of(p.lang)).collect();
     let credit = crate::speech::mp3::voice_credit(&voices.iter().cloned().collect::<Vec<_>>().join(", "));
     let tags_for = |i: usize, p: &Planned| Tags {
@@ -267,6 +296,11 @@ pub fn run(project: &Path, a: &Args) -> Result<()> {
             }
             _ => Sink::create(&part, sr, mp3, &tags_for(i, p)).map_err(|e| anyhow!("{}: {e}", part.display()))?,
         };
+        // One guard per chapter file; the single file's lives across the loop.
+        let mut guard = PartGuard(many.then(|| part.clone()));
+        if !many && single_guard.0.is_none() {
+            single_guard.0 = Some(part.clone());
+        }
         let pieces = crate::tui::local_tts::pieces(&p.text, &voice, local);
         let n = pieces.len();
         for (k, piece) in pieces.iter().enumerate() {
@@ -291,6 +325,7 @@ pub fn run(project: &Path, a: &Args) -> Result<()> {
             let secs = writer.samples() as f64 / f64::from(sr);
             let bytes = writer.finish(sr, &tags_for(i, p)).map_err(|e| anyhow!("{}: {e}", part.display()))?;
             std::fs::rename(&part, target).map_err(|e| anyhow!("{}: {e}", target.display()))?;
+            guard.0 = None;
             written.push((target.clone(), bytes, secs));
         } else {
             single = Some((writer, part));
@@ -300,6 +335,7 @@ pub fn run(project: &Path, a: &Args) -> Result<()> {
         let secs = w.samples() as f64 / f64::from(sr);
         let bytes = w.finish(sr, &tags_for(0, &planned[0])).map_err(|e| anyhow!("{}: {e}", part.display()))?;
         std::fs::rename(&part, &targets[0]).map_err(|e| anyhow!("{}: {e}", targets[0].display()))?;
+        single_guard.0 = None;
         written.push((targets[0].clone(), bytes, secs));
     }
     progress.clear();
@@ -352,6 +388,10 @@ pub fn encode(input: &Path, output: Option<&Path>, bitrate: Option<u32>, vbr: Op
         Some(o) => vec![o.to_path_buf()],
         None => sources.iter().map(|s| s.with_extension("mp3")).collect(),
     };
+    // 3.28 audit C13 — an MP3 must not replace its own WAV.
+    if let Some((src, _)) = sources.iter().zip(&targets).find(|(s, t)| same_file(t, s)) {
+        bail!("{}: the output would replace the input; give another -o", src.display());
+    }
     let album = if dir_input {
         std::fs::canonicalize(input).ok().and_then(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()))
     } else {
@@ -438,6 +478,36 @@ impl Sink {
 }
 
 /// `03 - Title.wav` → `03 - Title.wav.part`.
+/// A text file larger than this is refused (it is read whole).
+const MAX_TXT_BYTES: u64 = 256 << 20;
+/// A little under the 13 hours a 16-bit mono WAV at 44.1 kHz can hold.
+const WAV_MAX_MINUTES: f64 = 12.0 * 60.0;
+
+/// Removes its `.part` file when dropped, unless disarmed (`.0 = None`).
+struct PartGuard(Option<PathBuf>);
+
+impl Drop for PartGuard {
+    fn drop(&mut self) {
+        if let Some(p) = self.0.take() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// True when `a` and `b` name the same file (or would: `a` may not exist).
+fn same_file(a: &Path, b: &Path) -> bool {
+    let canon = |p: &Path| {
+        p.canonicalize().ok().or_else(|| {
+            let parent = p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            Some(parent.canonicalize().ok()?.join(p.file_name()?))
+        })
+    };
+    match (canon(a), canon(b)) {
+        (Some(x), Some(y)) => x == y,
+        _ => false,
+    }
+}
+
 fn part_path(target: &Path) -> PathBuf {
     let mut s = target.as_os_str().to_owned();
     s.push(".part");
@@ -549,5 +619,18 @@ mod tests {
         encode(&book.join("01 - One.wav"), Some(&out), None, Some(5)).unwrap();
         assert!(out.join("01 - One.mp3").is_file());
         assert!(encode(&book, None, Some(100), None).is_err());
+        // 3.28 audit C13 — not over its own input.
+        let one = book.join("01 - One.wav");
+        assert!(encode(&one, Some(&one), None, None).is_err());
+        assert!(one.is_file());
+    }
+
+    #[test]
+    fn same_file_sees_a_path_that_does_not_exist_yet() {
+        let d = tempfile::tempdir().unwrap();
+        let a = d.path().join("a.epub");
+        std::fs::write(&a, b"x").unwrap();
+        assert!(same_file(&a, &d.path().join(".").join("a.epub")));
+        assert!(!same_file(&d.path().join("b.wav"), &a));
     }
 }

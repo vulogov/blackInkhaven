@@ -84,7 +84,7 @@ fn synthesize_all(
     speed: f32,
     cancel: &AtomicBool,
 ) -> Result<Vec<f32>, String> {
-    let gap = vec![0.0f32; (cfg.pause_secs.max(0.0) * m.sample_rate() as f32) as usize];
+    let gap = vec![0.0f32; model::pause_samples(cfg.pause_secs, m.sample_rate())];
     let mut all = Vec::new();
     for (i, p) in pieces.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
@@ -98,6 +98,34 @@ fn synthesize_all(
         }
     }
     Ok(all)
+}
+
+/// 3.28 audit P1 — a whole text to one WAV file, runnable on any thread.
+pub(crate) struct FileJob {
+    slot: Arc<Mutex<Slot>>,
+    dir: PathBuf,
+    cfg: LocalTtsConfig,
+    parts: Vec<Piece>,
+    speed: f32,
+}
+
+impl FileJob {
+    /// Synthesise and write `dest` (its directory is created); the bytes
+    /// written. `cancel` stops between sentences.
+    pub(crate) fn run(self, dest: &Path, cancel: &AtomicBool) -> Result<u64, String> {
+        let FileJob { slot, dir, cfg, parts, speed } = self;
+        let (samples, sr) = LocalEngine::with_model(&slot, &dir, &cfg, |m| {
+            Ok((synthesize_all(m, &parts, (&dir, &cfg), speed, cancel)?, m.sample_rate()))
+        })?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err("speech synthesis was cancelled".into());
+        }
+        // 3.28 audit C4 — `audio/` does not exist on a fresh project.
+        if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        speech::wav::write(dest, &samples, sr).map_err(|e| format!("{}: {e}", dest.display()))
+    }
 }
 
 /// Shared between the generator and the player of one `speak`.
@@ -230,9 +258,11 @@ impl LocalEngine {
         std::thread::Builder::new()
             .name("inkhaven-speech-gen".into())
             .spawn(move || {
-                let r = Self::with_model(&slot, &dir, &cfg, |m| {
+                // 3.28 audit C5 — a panic here must still end the session
+                // (gen_done + cancel below), or the player waits forever.
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Self::with_model(&slot, &dir, &cfg, |m| {
                     gs.sample_rate.store(m.sample_rate(), Ordering::Relaxed);
-                    let gap = vec![0.0f32; (pause.max(0.0) * m.sample_rate() as f32) as usize];
+                    let gap = vec![0.0f32; model::pause_samples(pause, m.sample_rate())];
                     while let Some(i) = gs.next_missing() {
                         if gc.load(Ordering::Relaxed) {
                             break;
@@ -258,7 +288,8 @@ impl LocalEngine {
                         gs.ready.notify_all();
                     }
                     Ok(())
-                });
+                })))
+                .unwrap_or_else(|p| Err(format!("speech synthesis panicked: {}", panic_text(&*p))));
                 if let Err(e) = r {
                     tracing::warn!(target: "inkhaven::tts", "local speech failed: {e}");
                     *lock(&errors) = Some(e);
@@ -330,12 +361,20 @@ impl LocalEngine {
                     if c2.load(Ordering::Relaxed) || samples.is_empty() {
                         return Ok(());
                     }
-                    let wav = std::env::temp_dir().join(format!(
-                        "inkhaven-speech-{}-{}.wav",
-                        std::process::id(),
-                        NONCE.fetch_add(1, Ordering::Relaxed)
-                    ));
-                    speech::wav::write(&wav, &samples, sr).map_err(|e| format!("{}: {e}", wav.display()))?;
+                    // 3.28 audit S5 — a name nobody else holds (create_new).
+                    let mut attempt = 0;
+                    let wav = loop {
+                        let wav = std::env::temp_dir().join(format!(
+                            "inkhaven-speech-{}-{}.wav",
+                            std::process::id(),
+                            NONCE.fetch_add(1, Ordering::Relaxed)
+                        ));
+                        match speech::wav::write_new(&wav, &samples, sr) {
+                            Ok(_) => break wav,
+                            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 16 => attempt += 1,
+                            Err(e) => return Err(format!("{}: {e}", wav.display())),
+                        }
+                    };
                     let played = play(&wav, play_cmd.as_deref(), &c2, &p2);
                     let _ = std::fs::remove_file(&wav);
                     played
@@ -374,16 +413,25 @@ impl LocalEngine {
                 std::thread::sleep(Duration::from_millis(50));
             }
         });
-        let (dir, cfg) = (self.model_dir.clone(), self.cfg.clone());
-        let r = Self::with_model(&self.slot, &self.model_dir, &self.cfg, |m| {
-            Ok((synthesize_all(m, &parts, (&dir, &cfg), speed, &cancel)?, m.sample_rate()))
-        });
+        let job = FileJob { slot: self.slot.clone(), dir: self.model_dir.clone(), cfg: self.cfg.clone(), parts, speed };
+        let r = job.run(dest, &cancel);
         done.store(true, Ordering::Relaxed);
-        let (samples, sr) = r?;
         if cancel.load(Ordering::Relaxed) {
             return Err(format!("speech synthesis timed out after {}s", timeout.as_secs()));
         }
-        speech::wav::write(dest, &samples, sr).map_err(|e| format!("{}: {e}", dest.display()))
+        r
+    }
+
+    /// 3.28 audit P1 — the same file synthesis, packed up to run on another
+    /// thread (the editor's save-as-audio), with no timeout of its own.
+    pub(crate) fn file_job(&self, text: &str, voice: &str, rate_wpm: Option<u16>) -> FileJob {
+        FileJob {
+            slot: self.slot.clone(),
+            dir: self.model_dir.clone(),
+            cfg: self.cfg.clone(),
+            parts: pieces(text, voice, &self.cfg),
+            speed: speech::speed_from_wpm(rate_wpm),
+        }
     }
 
     pub(crate) fn is_speaking(&mut self) -> bool {
@@ -563,6 +611,15 @@ fn spawn_janitor(slot: Weak<Mutex<Slot>>, idle: Duration) {
             return;
         }
     });
+}
+
+
+/// The message of a caught panic.
+fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
+    p.downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| p.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown panic".into())
 }
 
 #[cfg(test)]
