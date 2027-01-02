@@ -24272,7 +24272,9 @@ impl App {
         }
 
         // ── 6 — playback modal ─────────────────────
-        let preview: String = body.chars().take(80).collect();
+        // 3.28 — the preview shows the words, not the language markers the
+        // local engine reads (VL-D).
+        let preview: String = crate::speech::strip_lang_tags(&body).chars().take(80).collect();
         self.modal = Modal::TtsPlayback {
             started_at: std::time::Instant::now(),
             preview,

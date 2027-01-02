@@ -30,7 +30,7 @@ pub const YO_WORDS: &str = "stress/ru/yo_words.json.gz";
 pub const HOMOGRAPHS: &str = "stress/ru/omographs.json.gz";
 
 /// Version 3: the homograph value packs the locative and genitive readings.
-const MAGIC: &[u8; 8] = b"INKSTRS3";
+const MAGIC: &[u8; 8] = b"INKSTRS4";
 const BLOCK: usize = 16;
 const ACUTE: char = '\u{301}';
 /// A homograph's value byte: the locative reading's vowel index in the low
@@ -246,6 +246,10 @@ pub fn compile(dir: &Path) -> Result<u32, String> {
             }
         }
     })?;
+    // The order and the survivor of a duplicate key are `encode_table`'s.
+    accents.sort_by(|a, b| a.0.cmp(&b.0));
+    accents.dedup_by(|a, b| a.0 == b.0);
+    let by_word = |w: &str| accents.binary_search_by(|(k, _)| k.as_slice().cmp(w.as_bytes())).ok().map(|i| accents[i].1);
     let mut homographs = Vec::new();
     for_each_entry(&dir.join(HOMOGRAPHS), |k, v| {
         let Some(key) = usable_key(&k) else { return };
@@ -262,10 +266,18 @@ pub fn compile(dir: &Path) -> Result<u32, String> {
             .flatten()
             .filter_map(|r| r.as_str().and_then(stressed_vowel))
             .find(|i| usize::from(*i) + 1 == vowels && *i < NONE);
+        let readings: Vec<u8> =
+            v.as_array().into_iter().flatten().filter_map(|r| r.as_str().and_then(stressed_vowel)).collect();
         let (locative, genitive) = match (final_stress, last) {
             (Some(i), 'у' | 'ю') => (i, NONE),
-            (Some(i), 'и' | 'ы') => (NONE, i),
+            // у реки́ (река́), but у но́чи (ночь), у две́ри (дверь): the
+            // nominative decides; without one, the stressed ending.
+            (Some(i), 'и' | 'ы') => (NONE, nominative_stress(&k, by_word, &readings).unwrap_or(i)),
             (Some(i), c) if zero_ending_noun(&k, c) => (NONE, i),
+            // The genitive singular of a masculine or neuter noun in -а / -я
+            // is stressed where its nominative is: от го́рода (го́род, not
+            // the plural города́), у мо́ря (мо́ре), but у окна́ (окно́).
+            (_, 'а' | 'я') => (NONE, nominative_stress(&k, by_word, &readings).unwrap_or(NONE)),
             _ => (NONE, NONE),
         };
         homographs.push((key, genitive << 4 | locative));
@@ -447,7 +459,7 @@ impl Stress {
             let modifier = is_number_word(&lower) || ADJECTIVE_ENDINGS.iter().any(|e| lower.ends_with(e));
             let preposition = ANY_PREPOSITIONS.contains(&lower.as_str()) || GENITIVE_PREPOSITIONS.contains(&lower.as_str());
             genitive = GENITIVE_PREPOSITIONS.contains(&lower.as_str())
-                || (genitive && GENITIVE_FEMININE_ENDINGS.iter().any(|e| lower.ends_with(e)))
+                || (genitive && GENITIVE_FEMININE_ENDINGS.iter().chain(GENITIVE_MASCULINE_ENDINGS).any(|e| lower.ends_with(e)))
                 || (phrase && !preposition && !modifier);
             phrase = preposition || (phrase && modifier);
             match outcome {
@@ -494,6 +506,9 @@ impl Stress {
                 return (restored, Outcome::Yo);
             }
         }
+        if let Some(v) = preferred_reading(&lower) {
+            return (insert_mark(word, v), Outcome::Known);
+        }
         if let Some(v) = self.lookup(&lower) {
             let outcome = if self.is_homograph(&lower) { Outcome::Homograph } else { Outcome::Known };
             return (insert_mark(word, v), outcome);
@@ -517,6 +532,16 @@ impl Stress {
     }
 }
 
+/// Homographs whose dictionary default is the rare reading: the everyday
+/// one, as the index of its stressed vowel. RUAccent's default for
+/// полудня / полудню / полудне is по́лудень ("the south", archaic); prose
+/// means полдень (к полу́дню).
+const PREFERRED_READINGS: &[(&str, u8)] = &[("полудня", 1), ("полудню", 1), ("полудне", 1)];
+
+fn preferred_reading(lower: &str) -> Option<u8> {
+    PREFERRED_READINGS.iter().find(|(w, _)| *w == lower).map(|(_, v)| *v)
+}
+
 const PREPOSITIONAL_ENDINGS: &[&str] = &["ом", "ем", "ём", "ой", "ей", "ых", "их"];
 
 /// Prepositions that take only the genitive. Comparatives (больше, более)
@@ -525,13 +550,38 @@ const GENITIVE_PREPOSITIONS: &[&str] = &[
     "у", "до", "от", "ото", "из", "изо", "без", "безо", "для", "около", "после", "кроме", "вокруг",
     "против", "среди", "возле", "вместо", "мимо", "вдоль", "внутри", "напротив", "ради", "из-за",
     "из-под", "посреди", "близ", "насчёт", "вроде",
+    // с / со also take the instrumental (с ним), which never ends in -а /
+    // -я / -и / -ы, the endings the genitive readings are for (с горы́).
+    "с", "со",
 ];
 /// Genitive adjective endings, through which a genitive phrase runs on
 /// (у широкой реки́, у старых воро́т).
 const GENITIVE_FEMININE_ENDINGS: &[&str] = &["ой", "ей", "ых", "их"];
+/// Masculine and neuter genitive adjective endings (от старого го́рода).
+const GENITIVE_MASCULINE_ENDINGS: &[&str] = &["ого", "его"];
 /// A word that, after a genitive preposition, can only be a genitive plural
 /// with no ending (воро́т, доро́г): it ends in a hard consonant and not like
 /// an adjective or a dative / locative plural.
+/// The stressed vowel of the nominative singular behind a genitive
+/// singular (дома → дом, окна → окно, моря → море, края → край, учителя →
+/// учитель; реки → река, земли → земля, ночи → ночь), when it is one of
+/// the homograph's `readings`.
+fn nominative_stress(word: &str, by_word: impl Fn(&str) -> Option<u8>, readings: &[u8]) -> Option<u8> {
+    let mut chars: Vec<char> = word.chars().collect();
+    let last = chars.pop()?;
+    let stem: String = chars.into_iter().collect();
+    let candidates: &[&str] = match last {
+        'а' => &["о", ""],
+        'я' => &["е", "ь", "й"],
+        'ы' => &["а"],
+        _ => &["а", "я", "ь"],
+    };
+    candidates
+        .iter()
+        .filter_map(|end| by_word(&format!("{stem}{end}")))
+        .find(|i| readings.contains(i))
+}
+
 fn zero_ending_noun(word: &str, last: char) -> bool {
     !is_vowel(last)
         && !matches!(last, 'й' | 'ь' | 'ъ')
@@ -734,6 +784,16 @@ mod tests {
             ("реки", "р+еки"),
             ("ворот", "в+орот"),
             ("старших", "ст+арших"),
+            ("полудню", "п+олудню"),
+            ("город", "г+ород"),
+            ("города", "город+а"),
+            ("окно", "окн+о"),
+            ("окна", "+окна"),
+            ("море", "м+оре"),
+            ("моря", "мор+я"),
+            ("старого", "ст+арого"),
+            ("ночь", "н+очь"),
+            ("ночи", "н+очи"),
             ("аав", "аав"),
         ];
         // Enough words for several blocks.
@@ -744,9 +804,36 @@ mod tests {
         let accents = serde_json::to_string(&all.into_iter().collect::<std::collections::BTreeMap<_, _>>()).unwrap();
         gz_json(&d.path().join(ACCENTS), &accents);
         gz_json(&d.path().join(YO_WORDS), r#"{"четвертом": "четвёртом", "еще": "ещё"}"#);
-        gz_json(&d.path().join(HOMOGRAPHS), r#"{"замок": ["з+амок", "зам+ок"], "году": ["г+оду", "год+у"], "реки": ["р+еки", "рек+и"], "ворот": ["в+орот", "вор+от"], "старших": ["ст+арших", "старш+их"]}"#);
+        gz_json(&d.path().join(HOMOGRAPHS), r#"{"замок": ["з+амок", "зам+ок"], "году": ["г+оду", "год+у"], "реки": ["р+еки", "рек+и"], "ворот": ["в+орот", "вор+от"], "старших": ["ст+арших", "старш+их"], "полудню": ["пол+удню", "полудн+ю"], "города": ["г+орода", "город+а"], "окна": ["+окна", "окн+а"], "моря": ["м+оря", "мор+я"], "ночи": ["н+очи", "ноч+и"]}"#);
         let s = Stress::load(d.path()).unwrap().unwrap();
         (d, s)
+    }
+
+    /// The everyday reading of полдень, not the dictionary's archaic
+    /// по́лудень.
+    #[test]
+    fn noon_is_read_polUdnyu_not_the_archaic_south() {
+        let (_d, s) = fixture();
+        assert_eq!(s.mark("К полудню он вернулся.").text, "К полу\u{301}дню он вернулся.");
+    }
+
+    /// After a genitive preposition a noun in -а / -я is the genitive
+    /// singular, stressed like its nominative — not the plural.
+    #[test]
+    fn a_genitive_in_a_is_stressed_like_its_nominative() {
+        let (_d, s) = fixture();
+        let a = "\u{301}";
+        assert_eq!(s.mark("от города").text, format!("от го{a}рода"));
+        assert_eq!(s.mark("от старого города").text, format!("от ста{a}рого го{a}рода"));
+        assert_eq!(s.mark("у моря").text, format!("у мо{a}ря"));
+        // Neuter with a stressed ending: у окна́.
+        assert_eq!(s.mark("у окна").text, format!("у окна{a}"));
+        // A genitive in -и: река́ → у реки́, but ночь → до но́чи.
+        assert_eq!(s.mark("у реки").text, format!("у реки{a}"));
+        assert_eq!(s.mark("с реки").text, format!("с реки{a}"));
+        assert_eq!(s.mark("до ночи").text, format!("до но{a}чи"));
+        // Without the preposition, the dictionary's default.
+        assert_eq!(s.mark("Города стояли").text, format!("Города{a} стояли"));
     }
 
     /// 3.28 audit S4 — a corrupt table is refused at load, never indexed.
@@ -782,7 +869,7 @@ mod tests {
     fn compiles_and_looks_up_every_word() {
         let (d, s) = fixture();
         assert!(d.path().join(COMPILED).is_file());
-        assert_eq!(s.len(), 112, "the entry without a `+` is skipped");
+        assert_eq!(s.len(), 122, "the entry without a `+` is skipped");
         assert_eq!(s.lookup("река"), Some(1));
         assert_eq!(s.lookup("около"), Some(0));
         assert_eq!(s.lookup("слово042а"), Some(0));

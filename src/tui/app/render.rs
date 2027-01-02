@@ -463,11 +463,11 @@ impl super::App {
         }
 
         let width = area.width.saturating_sub(8).clamp(30, 80);
-        let height: u16 = 8;
+        // The height is set once the body is built (below): 8 rows, or as
+        // many as the body needs (3.28 — the voice install offer and a long
+        // "speech unavailable" reason were clipped to their first lines).
         let x = area.x + (area.width.saturating_sub(width)) / 2;
-        let y = area.y + (area.height.saturating_sub(height)) / 2;
-        let rect = Rect { x, y, width, height }.intersection(area);
-        f.render_widget(ratatui::widgets::Clear, rect);
+        let mut rect = Rect { x, y: area.y, width, height: 8 }.intersection(area);
 
         // 1.2.15+ Phase S.1 — the early-dispatch chain
         // above this match handles all "picker / pane"
@@ -1030,7 +1030,11 @@ impl super::App {
                 }
                 body.push(Line::from(""));
                 body.push(Line::from(Span::styled(
-                    " y accept the licence and download in the background · n not now (this session) ",
+                    " y  accept the licence and download in the background",
+                    Style::default().add_modifier(Modifier::BOLD),
+                )));
+                body.push(Line::from(Span::styled(
+                    " n  not now (this session) · Ctrl+Q quits",
                     Style::default().add_modifier(Modifier::BOLD),
                 )));
                 body.push(Line::from(Span::styled(
@@ -1300,6 +1304,11 @@ impl super::App {
                 return;
             }
         };
+        let height = (body.len() as u16).saturating_add(2).max(8).min(area.height);
+        rect.height = height;
+        rect.y = area.y + (area.height.saturating_sub(height)) / 2;
+        let rect = rect.intersection(area);
+        f.render_widget(ratatui::widgets::Clear, rect);
 
         // Generic confirms (Adding / Deleting / FindReplace / Renaming /
         // SnapshotPicker) all share this final render. Theme drives the

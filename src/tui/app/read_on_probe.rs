@@ -114,3 +114,24 @@ fn read_on_uses_the_say_rules_built_for_the_session() {
     // The probe project has no `say:` rules of its own.
     assert!(!a.aloud_text_in("Mara left.", true).contains("Marah"));
 }
+
+fn frame_text(app: &mut App, w: u16, h: u16) -> String {
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+    term.draw(|f| app.draw(f)).unwrap();
+    let buf = term.backend().buffer().clone();
+    (0..h).map(|y| (0..w).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>()).collect::<Vec<_>>().join("\n")
+}
+
+/// 3.28 — the install offer is drawn whole: the licence and the y / n keys,
+/// not clipped to the 8-row confirm box.
+#[test]
+fn the_install_offer_shows_the_licence_and_its_keys() {
+    let (_t, mut a, _pid) = probe_app();
+    a.modal = Modal::TtsInstallOffer { after: TtsAfter::Read, download: "423 MB".into() };
+    let text = frame_text(&mut a, 120, 45);
+    assert!(text.contains("y  accept the licence"), "{text}");
+    assert!(text.contains("n  not now"), "{text}");
+    assert!(text.contains("RUAccent"), "{text}");
+    // A short terminal still draws (clipped), without a panic.
+    let _ = frame_text(&mut a, 90, 16);
+}
